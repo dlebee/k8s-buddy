@@ -822,6 +822,9 @@ async function alertsView(scope) {
 let doctorPoll;
 // Finding groups start collapsed; remember the ones the user opened across re-renders and re-runs.
 const doctorOpen = new Set();
+// How findings are listed: grouped by check, or one list by when they were first seen. Remembered.
+let doctorOrder = 'check';
+try { doctorOrder = localStorage.getItem('buddy.doctor.order') || 'check'; } catch { /* no storage */ }
 // Beta features: turned on in Settings; their nav items stay hidden until then.
 let beta = new Set();
 async function loadBeta() {
@@ -874,6 +877,12 @@ async function doctor() {
   const fresh = (x) => x.firstSeen && new Date(x.firstSeen) >= new Date(rep.startedAt);
   const isNew = rep.findings.some((x) => !fresh(x)) || (rep.resolved || []).length ? fresh : () => false;
   const clusters = [...new Set(rep.findings.map((x) => x.cluster))].sort();
+  const checkTitle = (id) => rep.checks.find((c) => c.id === id)?.title || id;
+  const row = (x, withCheck) => `<div class="finding"><div class="what">${isNew(x) ? '<span class="pill notice">new</span> ' : ''}${esc(x.name)} <span class="muted" style="font-weight:400">· ${esc(x.cluster)}${x.namespace ? ' / ' + esc(x.namespace) : ''}${x.firstSeen ? ` · since ${ago(x.firstSeen)} ago` : ''}</span></div>
+          <div class="msg">${withCheck ? `<b>${esc(checkTitle(x.check))}</b> · ` : ''}${esc(x.message)}</div>
+          <div class="act"><button class="btn sm primary" data-finding="${rep.findings.indexOf(x)}">Open</button></div></div>`;
+  const t = (x) => (x.firstSeen ? new Date(x.firstSeen).getTime() : 0);
+  const byTime = [...findings].sort((a, b) => (doctorOrder === 'newest' ? t(b) - t(a) : t(a) - t(b)));
   document.getElementById('navDoctor').textContent = ran ? String(rep.findings.length) : '';
   view.innerHTML = `
     ${head('Doctor', 'A checkup for things that are quietly wrong: runs on its own a few times a day (Settings), or whenever you like.')}
@@ -885,17 +894,16 @@ async function doctor() {
       <div class="spacer"></div>
       <button class="btn primary" id="runDoctor" ${rep.running ? 'disabled' : ''}>${rep.running ? '<span class="spinner"></span>Running…' : ran ? 'Run again' : 'Run checkup'}</button>
     </div>
-    ${ran && clusters.length ? `<div class="toolbar" style="margin-top:16px">${PICKERS}${findings.length !== rep.findings.length ? `<span class="muted">${findings.length} of ${rep.findings.length} findings in scope</span>` : ''}</div>` : ''}
+    ${ran && clusters.length ? `<div class="toolbar" style="margin-top:16px"><div class="seg" id="docOrder">${[['check', 'By check'], ['newest', 'Newest first'], ['oldest', 'Oldest first']].map(([v, l]) => `<button data-v="${v}" class="${doctorOrder === v ? 'on' : ''}">${l}</button>`).join('')}</div>${PICKERS}${findings.length !== rep.findings.length ? `<span class="muted">${findings.length} of ${rep.findings.length} findings in scope</span>` : ''}</div>` : ''}
     ${Object.keys(rep.errors || {}).length ? `<p class="muted" style="margin-top:12px">Some checks were skipped: ${Object.entries(rep.errors).map(([c, e]) => `<b>${esc(c)}</b> (${esc(e)})`).join(', ')}</p>` : ''}
-    ${ran ? rep.checks.map((c) => {
+    ${ran && doctorOrder !== 'check' ? `<div class="card check" style="padding-top:4px">${byTime.length ? byTime.map((x) => row(x, true)).join('') : '<div class="finding muted">Nothing found.</div>'}</div>` : ''}
+    ${ran && doctorOrder === 'check' ? rep.checks.map((c) => {
       const list = byCheck[c.id] || [];
       const worst = list.reduce((m, x) => Math.max(m, RANK[x.severity]), -1);
       return `<details class="card check" data-check="${esc(c.id)}" ${list.length && doctorOpen.has(c.id) ? 'open' : ''}>
         <summary><span class="pill ${!list.length ? 'ok' : worst >= 2 ? 'warn' : worst === 1 ? 'notice' : ''}">${list.length || '✓'}</span>
           <div><div class="t">${esc(c.title)}</div><div class="d">${esc(c.description)}</div></div><span class="chev">›</span></summary>
-        ${list.map((x) => `<div class="finding"><div class="what">${isNew(x) ? '<span class="pill notice">new</span> ' : ''}${esc(x.name)} <span class="muted" style="font-weight:400">· ${esc(x.cluster)}${x.namespace ? ' / ' + esc(x.namespace) : ''}${x.firstSeen ? ` · since ${ago(x.firstSeen)} ago` : ''}</span></div>
-          <div class="msg">${esc(x.message)}</div>
-          <div class="act"><button class="btn sm primary" data-finding="${rep.findings.indexOf(x)}">Open</button></div></div>`).join('')}
+        ${list.map((x) => row(x)).join('')}
       </details>`;
     }).join('') : ''}
     ${ran && resolved.length ? `<details class="card check" data-check="resolved" ${doctorOpen.has('resolved') ? 'open' : ''}>
@@ -905,6 +913,11 @@ async function doctor() {
         <div class="msg">${esc(rep.checks.find((c) => c.id === x.check)?.title || x.check)}: resolved ${ago(x.resolvedAt)} ago${x.firstSeen ? `, first seen ${ago(x.firstSeen)} ago` : ''}. ${esc(x.message)}</div></div>`).join('')}
     </details>` : ''}`;
   view.querySelectorAll('details.check').forEach((d) => d.ontoggle = () => { d.open ? doctorOpen.add(d.dataset.check) : doctorOpen.delete(d.dataset.check); });
+  view.querySelectorAll('#docOrder button').forEach((b) => b.onclick = () => {
+    doctorOrder = b.dataset.v;
+    try { localStorage.setItem('buddy.doctor.order', doctorOrder); } catch { /* no storage */ }
+    doctor();
+  });
   view.querySelector('#runDoctor').onclick = async () => { await post('/api/doctor'); doctor(); };
   mountPickers(view, clusters, [...new Set(rep.findings.map((x) => x.namespace).filter(Boolean))].sort());
   view.querySelectorAll('[data-copy]').forEach((b) => b.onclick = () => copyCmd(b.dataset.copy));
