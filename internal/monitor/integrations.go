@@ -396,6 +396,7 @@ func (c *cluster) detectCertManager() []alert.Alert {
 		hint := strings.Join([]string{
 			kubectl(c.name, ns, "describe certificate.cert-manager.io/"+name),
 			kubectl(c.name, ns, "get certificaterequests,orders.acme.cert-manager.io,challenges.acme.cert-manager.io"),
+			kubectl(c.name, "", "get pods -A -l app.kubernetes.io/name=cert-manager"),
 		}, "\n")
 		base := alert.Alert{Category: "certificate", Kind: "Certificate", Namespace: ns, Name: name, Hint: hint}
 		why := joinNonEmpty(" · ", reason, truncate(msg, 200))
@@ -413,7 +414,11 @@ func (c *cluster) detectCertManager() []alert.Alert {
 				a.Severity = alert.Critical
 			}
 			a.Title = "Certificate not renewing · " + name
-			a.Detail = joinNonEmpty(" · ", "renewal was due "+ago(renewal)+" ago", "expires "+until(notAfter), why)
+			expires := ""
+			if !notAfter.IsZero() {
+				expires = "expires " + until(notAfter)
+			}
+			a.Detail = joinNonEmpty(" · ", "renewal was due "+ago(renewal)+" ago", expires, why)
 			out = append(out, a)
 		}
 		if status == "False" && now.Sub(since) > certNotReadyFor {

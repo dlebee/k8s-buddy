@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -45,12 +46,26 @@ func TestCertManagerDetection(t *testing.T) {
 			cert("overdue-urgent", now.Add(24*time.Hour), now.Add(-2*time.Hour), "True", now.Add(-48*time.Hour)),
 			cert("overdue", now.Add(20*24*time.Hour), now.Add(-2*time.Hour), "True", now.Add(-48*time.Hour)),
 			cert("short-lived-ok", now.Add(40*time.Minute), now.Add(20*time.Minute), "True", now.Add(-time.Minute)),
+			cert("renewing-in-grace", now.Add(20*24*time.Hour), now.Add(-30*time.Minute), "True", now.Add(-48*time.Hour)),
+			cert("no-renewal-time", now.Add(20*24*time.Hour), time.Time{}, "True", now.Add(-48*time.Hour)),
 			cert("stuck", now.Add(30*24*time.Hour), now.Add(10*24*time.Hour), "False", now.Add(-time.Hour)),
 		),
 	}}
 	got := map[string]alert.Severity{}
 	for _, a := range c.detectCertManager() {
 		got[a.Key] = a.Severity
+		if a.Key == "cert-renewal-overdue/ns/overdue" {
+			// The alert says when renewal was due and when the cert expires, and points at the
+			// cert-manager controller, the usual culprit when nothing renews.
+			for _, s := range []string{"renewal was due 2h ago", "expires in "} {
+				if !strings.Contains(a.Detail, s) {
+					t.Errorf("detail %q lacks %q", a.Detail, s)
+				}
+			}
+			if !strings.Contains(a.Hint, "app.kubernetes.io/name=cert-manager") {
+				t.Errorf("hint does not check the cert-manager pods: %q", a.Hint)
+			}
+		}
 	}
 	want := map[string]alert.Severity{
 		"cert-expired/ns/expired":                alert.Critical,
