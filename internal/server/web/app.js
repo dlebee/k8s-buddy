@@ -1027,10 +1027,11 @@ async function settings() {
   }).catch(() => {});
   drawLogStats();
   view.querySelector('#logPrune').onclick = async (e) => {
+    const btn = e.currentTarget; // cleared by the browser once the handler awaits
     if (!confirm('Delete every collected log line from this computer? This can\'t be undone.')) return;
-    e.currentTarget.disabled = true;
+    btn.disabled = true;
     try { await post('/api/collected-logs/prune'); toast('Collected logs deleted'); } catch (err) { toast(err.message.replace(/^\d+ /, '')); }
-    e.currentTarget.disabled = false;
+    btn.disabled = false;
     drawLogStats();
   };
   view.querySelector('#doctorEvery').onchange = dirty;
