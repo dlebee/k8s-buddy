@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -83,5 +84,63 @@ func TestOOMMuteKey(t *testing.T) {
 		if _, ok := OOMMuteKey(bad[0], bad[1], bad[2], bad[3]); ok {
 			t.Errorf("%v should be refused", bad)
 		}
+	}
+}
+
+func TestLogCollectionDefaultsOff(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := st.Get()
+	if s.LogCollection.Enabled || s.LogCollection.RetentionDays != DefaultLogRetentionDays {
+		t.Fatalf("got %+v", s.LogCollection)
+	}
+	if s.CollectFrom("shop-cluster") != nil {
+		t.Fatal("nothing is collected while it's off")
+	}
+}
+
+func TestLogCollectionValidate(t *testing.T) {
+	ok := LogCollection{Enabled: true, RetentionDays: 7, Namespaces: map[string][]string{"a": {"shop", "buddy-demo"}}}
+	if err := ok.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []LogCollection{
+		{RetentionDays: 91},
+		{RetentionDays: -1},
+		{Namespaces: map[string][]string{"a": {"Shop"}}},
+		{Namespaces: map[string][]string{"a": {"shop_1"}}},
+		{Namespaces: map[string][]string{"a": {"-shop"}}},
+		{Namespaces: map[string][]string{"a": {strings.Repeat("a", 64)}}},
+		{Namespaces: map[string][]string{"a": make([]string, MaxLogNamespaces+1)}},
+	} {
+		if bad.Validate() == nil {
+			t.Errorf("%+v should be refused", bad)
+		}
+	}
+}
+
+func TestLogCollectionNormalized(t *testing.T) {
+	s := Defaults()
+	s.ExcludedContexts = []string{"b"}
+	s.LogCollection = LogCollection{Enabled: true, RetentionDays: 500,
+		Namespaces: map[string][]string{"a": {" shop ", "shop", "BAD!", "api"}, "b": {"shop"}, "c": {}, "": {"web"}}}
+	s.normalize()
+	l := s.LogCollection
+	if l.RetentionDays != MaxLogRetentionDays {
+		t.Fatalf("retention %d", l.RetentionDays)
+	}
+	if got := strings.Join(l.Namespaces["a"], ","); got != "api,shop" {
+		t.Fatalf("a: %q", got)
+	}
+	if _, ok := l.Namespaces["c"]; ok || len(l.Namespaces) != 2 {
+		t.Fatalf("empty clusters dropped: %v", l.Namespaces)
+	}
+	if s.CollectFrom("b") != nil {
+		t.Fatal("excluded clusters aren't collected")
+	}
+	if len(s.CollectFrom("a")) != 2 {
+		t.Fatal("a is collected")
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -48,6 +49,54 @@ type Settings struct {
 	UpdateCheck string `json:"updateCheck"`
 	// MCP is the optional local MCP server that lets AI tools read what k8s-buddy knows.
 	MCP MCP `json:"mcp"`
+	// LogCollection keeps the logs of chosen namespaces on this computer. Off unless turned on.
+	LogCollection LogCollection `json:"logCollection"`
+}
+
+// LogCollection configures local log collection: k8s-buddy follows the logs of every pod in the
+// chosen namespaces and keeps them in a local file for RetentionDays.
+type LogCollection struct {
+	Enabled       bool `json:"enabled"`
+	RetentionDays int  `json:"retentionDays"`
+	// Namespaces lists the namespaces to collect, per cluster (kubeconfig context).
+	Namespaces map[string][]string `json:"namespaces"`
+}
+
+const (
+	DefaultLogRetentionDays = 7
+	MaxLogRetentionDays     = 90
+	MaxLogNamespaces        = 50 // per cluster
+)
+
+var nsName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+
+// ValidNamespace reports whether n is a Kubernetes namespace name.
+func ValidNamespace(n string) bool { return len(n) <= 63 && nsName.MatchString(n) }
+
+// Validate reports the first problem with log collection settings as a sentence for the user.
+func (l LogCollection) Validate() error {
+	if l.RetentionDays != 0 && (l.RetentionDays < 1 || l.RetentionDays > MaxLogRetentionDays) {
+		return fmt.Errorf("Logs can be kept from 1 to %d days.", MaxLogRetentionDays)
+	}
+	for cluster, nss := range l.Namespaces {
+		if len(nss) > MaxLogNamespaces {
+			return fmt.Errorf("Collect logs from at most %d namespaces per cluster (%s has %d).", MaxLogNamespaces, cluster, len(nss))
+		}
+		for _, n := range nss {
+			if !ValidNamespace(n) {
+				return fmt.Errorf("%q isn't a namespace name (cluster %s): lowercase letters, digits and dashes.", n, cluster)
+			}
+		}
+	}
+	return nil
+}
+
+// CollectFrom is the namespaces to collect logs from in a cluster; nil when collection is off.
+func (s Settings) CollectFrom(cluster string) []string {
+	if !s.LogCollection.Enabled || s.IsExcluded(cluster) {
+		return nil
+	}
+	return s.LogCollection.Namespaces[cluster]
 }
 
 // MCP configures the local MCP server. It's off unless turned on in Settings, listens on
@@ -147,6 +196,26 @@ func (s *Settings) normalize() {
 	if s.MCP.Enabled && !ValidMCPKey(s.MCP.Key) {
 		s.MCP.Key = NewMCPKey()
 	}
+	l := &s.LogCollection
+	if l.RetentionDays <= 0 {
+		l.RetentionDays = DefaultLogRetentionDays
+	}
+	l.RetentionDays = min(l.RetentionDays, MaxLogRetentionDays)
+	nss := map[string][]string{}
+	for cluster, list := range l.Namespaces {
+		var clean []string
+		for _, n := range list {
+			if n = strings.TrimSpace(n); ValidNamespace(n) {
+				clean = append(clean, n)
+			}
+		}
+		slices.Sort(clean)
+		clean = slices.Compact(clean)
+		if cluster != "" && len(clean) > 0 {
+			nss[cluster] = clean[:min(len(clean), MaxLogNamespaces)]
+		}
+	}
+	l.Namespaces = nss
 	if s.UpdateCheck != "off" {
 		s.UpdateCheck = "on"
 	}
@@ -216,6 +285,7 @@ func (s Settings) clone() Settings {
 	s.IgnoredNamespaces = slices.Clone(s.IgnoredNamespaces)
 	s.MutedKeys = slices.Clone(s.MutedKeys)
 	s.MutedOOMs = maps.Clone(s.MutedOOMs)
+	s.LogCollection.Namespaces = maps.Clone(s.LogCollection.Namespaces)
 	return s
 }
 

@@ -109,6 +109,7 @@ type cluster struct {
 	sts           appslisters.StatefulSetLister
 	ds            appslisters.DaemonSetLister
 	cs            kubernetes.Interface
+	logCS         kubernetes.Interface // log collection's own client, see collectClient
 	metricsMu     sync.Mutex
 	metricsCache  *metricsCacheEntry
 	nodeMetricsMu sync.Mutex

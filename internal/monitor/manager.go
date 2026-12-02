@@ -14,6 +14,7 @@ import (
 	"github.com/dlebee/k8s-buddy/internal/alert"
 	"github.com/dlebee/k8s-buddy/internal/config"
 	"github.com/dlebee/k8s-buddy/internal/kube"
+	"github.com/dlebee/k8s-buddy/internal/logstore"
 )
 
 const reloadEvery = 30 * time.Second
@@ -40,6 +41,7 @@ type Manager struct {
 	doc      doctor
 	az       azureState
 	hist     *history.Store
+	logs     *logstore.Store
 	started  time.Time
 }
 

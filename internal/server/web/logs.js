@@ -63,12 +63,12 @@ export function ansiHTML(t) {
 }
 
 // Log time in local time: HH:MM:SS.mmm today, with the date in front for older lines.
-function stamp(ts) {
+export function stamp(ts) {
   const d = new Date(ts);
   const t = d.toLocaleTimeString([], { hour12: false }) + '.' + String(d.getMilliseconds()).padStart(3, '0');
   return d.toDateString() === new Date().toDateString() ? t : `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${t}`;
 }
-const LEVEL = [[/\b(panic|fatal|error|err|exception|failed|crit(ical)?)\b|level=error|"level":"error"/i, 'bad'], [/\b(warn(ing)?)\b|level=warn|"level":"warn/i, 'warn']];
+export const LEVEL = [[/\b(panic|fatal|error|err|exception|failed|crit(ical)?)\b|level=error|"level":"error"/i, 'bad'], [/\b(warn(ing)?)\b|level=warn|"level":"warn/i, 'warn']];
 
 export function logsTab(kind, t) {
   const workload = kind !== 'pods';

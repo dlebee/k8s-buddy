@@ -9,9 +9,10 @@ import { mountForwardsDock } from '/static/forwards.js';
 import { setScope, scopeParam, inScope, picker, pruneClusters, scopeChip, tagPicker, refreshTags } from '/static/scope.js';
 import { openTagEditor } from '/static/tags.js';
 import { mountExposure } from '/static/exposure.js';
+import { collectedView } from '/static/collected.js';
 
 const view = document.getElementById('view');
-const VIEWS = ['overview', 'resources', 'exposure', 'alerts', 'history', 'doctor', 'quotas', 'spikes', 'cost', 'settings'];
+const VIEWS = ['overview', 'resources', 'exposure', 'alerts', 'history', 'doctor', 'quotas', 'spikes', 'logs', 'cost', 'settings'];
 const HEALTH_ORDER = { bad: 0, warn: 1, neutral: 2, ok: 3 };
 const SEV_PILL = { critical: 'bad', warning: 'warn', notice: 'notice', info: '' };
 let current = null;
@@ -45,7 +46,7 @@ async function render() {
   closeDrawer();
   exposureHandle?.destroy(); exposureHandle = null;
   try {
-    await ({ overview, resources, exposure, alerts: () => alertsView('active'), history: () => alertsView('all'), doctor, settings, cost: costPage, quotas: quotasPage, spikes: spikesPage })[r.name](r.params);
+    await ({ overview, resources, exposure, alerts: () => alertsView('active'), history: () => alertsView('all'), doctor, settings, cost: costPage, quotas: quotasPage, spikes: spikesPage, logs: () => collectedView(view, { head, current: () => current }) })[r.name](r.params);
   } catch (e) {
     view.innerHTML = `<div class="card empty"><span class="big">⚠️</span>${esc(e.message)}</div>`;
   }
@@ -828,7 +829,11 @@ try { doctorOrder = localStorage.getItem('buddy.doctor.order') || 'check'; } cat
 // Beta features: turned on in Settings; their nav items stay hidden until then.
 let beta = new Set();
 async function loadBeta() {
-  try { beta = new Set((await api('/api/settings')).beta || []); } catch { /* keep what we had */ }
+  try {
+    const s = await api('/api/settings');
+    beta = new Set(s.beta || []);
+    document.getElementById('navLogs').hidden = !s.logCollection?.enabled && current !== 'logs';
+  } catch { /* keep what we had */ }
   document.getElementById('navCost').hidden = !beta.has('cost');
   return beta;
 }
@@ -984,6 +989,17 @@ async function settings() {
           <label class="toggle" style="color:var(--text)"><input type="checkbox" id="usageHistory" ${s.usageHistory ? 'checked' : ''}> Record usage history</label>
           <label class="toggle" style="color:var(--text)">Keep <select class="input" id="usageRetentionDays" style="width:auto">${[1, 3, 7, 14, 30, 60, 90, 180, 365].map((d) => `<option value="${d}" ${d === s.usageRetentionDays ? 'selected' : ''}>${d} day${d === 1 ? '' : 's'}${d === 14 ? ' (default)' : ''}</option>`).join('')}</select></label>
           <span class="muted" id="usageStats" style="font-size:12px"></span></div></div>
+      <div class="row"><div class="lbl"><b>Log collection</b><span>Follows the logs of every pod in the namespaces you pick and keeps them on this computer, so you can read and search past logs (Collected logs, and the MCP server when it's on). Logs often hold secrets: they stay in a file only your user can read and are never sent anywhere. Off unless you turn it on.</span></div>
+        <div class="mcp-box">
+          <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center">
+            <label class="toggle" style="color:var(--text)"><input type="checkbox" id="logOn" ${s.logCollection?.enabled ? 'checked' : ''}> Collect logs</label>
+            <label class="toggle" style="color:var(--text)">Keep <select class="input" id="logDays" style="width:auto">${[1, 3, 7, 14, 30, 60, 90].map((d) => `<option value="${d}" ${d === (s.logCollection?.retentionDays || 7) ? 'selected' : ''}>${d} day${d === 1 ? '' : 's'}${d === 7 ? ' (default)' : ''}</option>`).join('')}</select></label>
+            <span class="muted" id="logStats" style="font-size:12px"></span>
+            <button class="btn sm danger" id="logPrune" type="button">Delete collected logs</button></div>
+          <div class="ctx-list" id="logNs">${ov.clusters.filter((c) => !s.excludedContexts.includes(c.name)).map((c) => `<label><span class="dot ${c.status === 'connected' ? clusterHealth(c) : c.status}"></span><span class="n">${esc(c.name)}</span>
+            <input class="input tag-in" data-logns="${esc(c.name)}" value="${esc((s.logCollection?.namespaces?.[c.name] || []).join(', '))}" placeholder="namespaces: shop, api" title="Namespaces to collect logs from in this cluster, comma-separated" spellcheck="false" autocomplete="off"></label>`).join('') || '<span class="muted">No clusters watched.</span>'}</div>
+          <p class="muted" style="font-size:12px;margin:0">Older logs are deleted on their own. Each container is followed with one log stream, like <code>kubectl logs -f</code>.</p>
+        </div></div>
       <div class="row"><div class="lbl"><b>Beta features</b><span>Early features you can try. They work, but may change or move.</span></div>
         <div><label class="toggle" style="color:var(--text)"><input type="checkbox" data-beta="cost" ${(s.beta || []).includes('cost') ? 'checked' : ''}> <b>Cost</b> <span class="beta-badge">beta</span></label>
           <div class="muted" style="font-size:12px;margin:2px 0 0 24px">Simulates removing worker nodes from clusters you pick by tag, moving their replicas onto other nodes within requests, limits, taints and disk-attach limits. Read-only: it never changes a cluster.</div></div></div>
@@ -1001,6 +1017,22 @@ async function settings() {
   view.querySelector('#selNone').onclick = () => { boxes().forEach((b) => (b.checked = false)); dirty(); };
   view.querySelector('#selBad').onclick = () => { boxes().forEach((b) => { if (byName[b.dataset.ctx]?.status === 'error') b.checked = false; }); dirty(); };
   view.querySelector('#usageRetentionDays').onchange = dirty;
+  view.querySelector('#logDays').onchange = dirty;
+  const drawLogStats = () => api('/api/collected-logs/stats').then((st) => {
+    const el = view.querySelector('#logStats');
+    if (!el) return;
+    if (!st.available) { el.textContent = 'unavailable: its file could not be opened'; return; }
+    const oldest = st.oldest && !st.oldest.startsWith('0001') ? new Date(st.oldest) : null;
+    el.textContent = oldest ? `${(st.bytes / 1048576).toFixed(st.bytes > 10485760 ? 0 : 1)} MB · since ${oldest.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}` : 'nothing collected';
+  }).catch(() => {});
+  drawLogStats();
+  view.querySelector('#logPrune').onclick = async (e) => {
+    if (!confirm('Delete every collected log line from this computer? This can\'t be undone.')) return;
+    e.currentTarget.disabled = true;
+    try { await post('/api/collected-logs/prune'); toast('Collected logs deleted'); } catch (err) { toast(err.message.replace(/^\d+ /, '')); }
+    e.currentTarget.disabled = false;
+    drawLogStats();
+  };
   view.querySelector('#doctorEvery').onchange = dirty;
   const mcpKey = view.querySelector('#mcpKey');
   const newKey = () => [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -1052,6 +1084,12 @@ async function settings() {
       usageRetentionDays: +view.querySelector('#usageRetentionDays').value,
       doctorEvery: view.querySelector('#doctorEvery').value,
       updateCheck: view.querySelector('#updateCheck').checked ? 'on' : 'off',
+      logCollection: {
+        enabled: view.querySelector('#logOn').checked,
+        retentionDays: +view.querySelector('#logDays').value,
+        // Clusters not shown here (excluded ones) keep what they had.
+        namespaces: { ...s.logCollection?.namespaces, ...Object.fromEntries([...view.querySelectorAll('[data-logns]')].map((i) => [i.dataset.logns, i.value.split(/[,\s]+/).map((n) => n.trim()).filter(Boolean)])) },
+      },
       mcp: { enabled: view.querySelector('#mcpOn').checked, port: +view.querySelector('#mcpPort').value || 7411, key: mcpKey.value.trim() },
       ignoredNamespaces: view.querySelector('#ignoredNamespaces').value.split('\n').map((x) => x.trim()).filter(Boolean),
     };

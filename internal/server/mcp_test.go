@@ -177,8 +177,9 @@ func TestMCPProtocol(t *testing.T) {
 func TestMCPToolsAreReadOnly(t *testing.T) {
 	s := newSettingsServer(t)
 	for _, tool := range mcpTools {
-		for _, banned := range []string{"settings", "secret", "helm", "exec", "shell", "portforward", "action", "login", "mute", "ack", "open", "reload", "session", "stream", "logs"} {
-			if strings.Contains(tool.Path, banned) {
+		for _, banned := range []string{"settings", "secret", "helm", "exec", "shell", "portforward", "action", "login", "mute", "ack", "open", "reload", "session", "stream", "logs", "prune"} {
+			// Logs collected on this computer are readable; live logs (which ask a cluster) aren't.
+			if strings.Contains(strings.TrimPrefix(tool.Path, "/api/collected-logs"), banned) {
 				t.Errorf("%s reaches %s", tool.Name, tool.Path)
 			}
 		}

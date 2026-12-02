@@ -4,11 +4,15 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 )
 
 // Log streaming for a pod, or for every pod of a workload merged into one stream.
@@ -19,6 +23,7 @@ type LogOptions struct {
 	Tail      int64
 	Follow    bool
 	Previous  bool
+	Since     time.Time // when set, lines from this time on instead of the last Tail lines
 }
 
 type LogLine struct {
@@ -105,27 +110,54 @@ func (m *Manager) StreamLogs(ctx context.Context, clusterName, kind, ns, name st
 }
 
 func (c *cluster) streamOne(ctx context.Context, ns string, s LogStream, o LogOptions, emit func(LogLine)) error {
-	tail := o.Tail
-	req := c.cs.CoreV1().Pods(ns).GetLogs(s.Pod, &corev1.PodLogOptions{
-		Container: s.Container, Follow: o.Follow, Previous: o.Previous, TailLines: &tail, Timestamps: true,
-	})
+	return streamLogs(ctx, c.cs, ns, s, o, emit)
+}
+
+func streamLogs(ctx context.Context, cs kubernetes.Interface, ns string, s LogStream, o LogOptions, emit func(LogLine)) error {
+	po := &corev1.PodLogOptions{Container: s.Container, Follow: o.Follow, Previous: o.Previous, Timestamps: true}
+	if o.Since.IsZero() {
+		tail := o.Tail
+		po.TailLines = &tail
+	} else {
+		po.SinceTime = &metav1.Time{Time: o.Since}
+	}
+	req := cs.CoreV1().Pods(ns).GetLogs(s.Pod, po)
 	rc, err := req.Stream(ctx)
 	if err != nil {
 		return err
 	}
 	defer rc.Close()
-	sc := bufio.NewScanner(rc)
-	sc.Buffer(make([]byte, 0, 64<<10), maxLogLine)
-	for sc.Scan() {
-		t := sc.Text()
+	return readLogLines(ctx, rc, func(t string) {
 		l := LogLine{Pod: s.Pod, Container: s.Container, Text: t}
 		if ts, rest, ok := strings.Cut(t, " "); ok && len(ts) >= 20 && ts[4] == '-' && ts[10] == 'T' {
 			l.Time, l.Text = ts, rest
 		}
 		emit(l)
+	})
+}
+
+// readLogLines calls emit for every line of r. A line longer than maxLogLine is cut there and the
+// rest of it dropped, so one huge line doesn't end the stream.
+func readLogLines(ctx context.Context, r io.Reader, emit func(string)) error {
+	br := bufio.NewReaderSize(r, 64<<10)
+	var buf []byte
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if len(buf) < maxLogLine {
+			buf = append(buf, chunk[:min(len(chunk), maxLogLine-len(buf))]...)
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if (err == nil || err == io.EOF) && len(buf) > 0 { // a broken stream's half line is dropped
+			emit(strings.TrimRight(string(buf), "\r\n"))
+		}
+		buf = buf[:0]
+		if err == io.EOF || (err != nil && ctx.Err() != nil) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 	}
-	if err := sc.Err(); err != nil && ctx.Err() == nil {
-		return err
-	}
-	return nil
 }
