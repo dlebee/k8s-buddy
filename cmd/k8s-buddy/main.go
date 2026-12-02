@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"github.com/dlebee/k8s-buddy/internal/history"
+	"github.com/dlebee/k8s-buddy/internal/logstore"
 	"log/slog"
 	"net/http"
 	"os"
@@ -127,6 +128,7 @@ func run(log *slog.Logger, headless, openOverview bool, kubeconfig, dataDir stri
 	// hist is the usage history once opened. Quitting writes out its buffered readings here: on
 	// macOS the app process ends inside the quit callback, so deferred cleanup would never run.
 	var hist atomic.Pointer[history.Store]
+	var logs atomic.Pointer[logstore.Store]
 	quit := func() {
 		releaseInstance()
 		srv.StopForwards()
@@ -136,6 +138,9 @@ func run(log *slog.Logger, headless, openOverview bool, kubeconfig, dataDir stri
 			if err := h.Close(); err != nil {
 				log.Warn("usage history close", "err", err)
 			}
+		}
+		if l := logs.Swap(nil); l != nil {
+			_ = l.Close()
 		}
 		if err := store.Save(historyPath); err != nil {
 			log.Warn("save history", "err", err)
@@ -186,6 +191,18 @@ func run(log *slog.Logger, headless, openOverview bool, kubeconfig, dataDir stri
 		defer func() {
 			if h := hist.Swap(nil); h != nil {
 				_ = h.Close()
+			}
+		}()
+	}
+	// Collected logs (Settings → Log collection, off unless turned on) stay in a local file too.
+	if l, err := logstore.Open(filepath.Join(dataDir, "logs.db")); err != nil {
+		log.Warn("log collection unavailable", "err", err)
+	} else {
+		logs.Store(l)
+		go mgr.RunLogCollector(ctx, l)
+		defer func() {
+			if l := logs.Swap(nil); l != nil {
+				_ = l.Close()
 			}
 		}()
 	}

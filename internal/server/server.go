@@ -24,6 +24,7 @@ import (
 
 	"github.com/dlebee/k8s-buddy/internal/alert"
 	"github.com/dlebee/k8s-buddy/internal/config"
+	"github.com/dlebee/k8s-buddy/internal/logstore"
 	"github.com/dlebee/k8s-buddy/internal/monitor"
 	"github.com/dlebee/k8s-buddy/internal/update"
 )
@@ -49,6 +50,7 @@ type Server struct {
 	updates  *update.Checker
 	api      http.Handler // the routes without the token guard, for the MCP server's in-process reads
 	mcp      *mcpServer
+	logs     *logstore.Store // tests only: otherwise the manager's
 
 	codesMu sync.Mutex
 	codes   map[string]time.Time // one-time page codes → expiry, see BrowserURL
@@ -309,6 +311,7 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, map[string]any{"releases": rel, "fetchedAt": at})
 	})
 	mux.HandleFunc("GET /api/logs", s.handleLogs)
+	s.collectedRoutes(mux)
 	// Usage over time from the local history: kind is node, pod, or workload (name "Kind/name").
 	mux.HandleFunc("GET /api/usage/history", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -462,6 +465,10 @@ func (s *Server) Handler() http.Handler {
 		}
 		if in.MCP.Enabled && !config.ValidMCPKey(in.MCP.Key) {
 			http.Error(w, fmt.Sprintf("The MCP key must be %d to %d letters, digits or symbols, without spaces.", config.MinMCPKey, config.MaxMCPKey), http.StatusBadRequest)
+			return
+		}
+		if err := in.LogCollection.Validate(); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		if in.MCP.Port != 0 && (in.MCP.Port < 1024 || in.MCP.Port > 65535) {
