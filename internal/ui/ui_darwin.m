@@ -45,6 +45,9 @@ static NSRect hitRectOnScreen(void) {
     NSWindow *w = self.window;
     NSPoint start = [NSEvent mouseLocation];
     NSPoint origin = w.frame.origin;
+    // Whether the alert panel was open when this click began (the click itself may already have
+    // hidden it, as the panel lost focus).
+    BOOL panelOpen = gPanelWin.isVisible || [NSDate timeIntervalSinceReferenceDate] - gPanelAutoHiddenAt < 0.3;
     BOOL dragged = NO;
     gDragging = YES;
     while (YES) {
@@ -61,6 +64,9 @@ static NSRect hitRectOnScreen(void) {
     gDragging = NO;
     if (dragged) {
         [w saveFrameUsingName:w.frameAutosaveName];
+    } else if (panelOpen) {
+        // A second click while the alert panel is open goes on to the full overview.
+        showOverview(nil);
     } else {
         togglePanel();
     }
