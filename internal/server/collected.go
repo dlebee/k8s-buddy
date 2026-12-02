@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/dlebee/k8s-buddy/internal/logstore"
+	"github.com/dlebee/k8s-buddy/internal/monitor"
 )
 
 // Collected logs: what local log collection (Settings → Log collection) stored on this computer.
@@ -104,8 +105,54 @@ func (s *Server) collectedRoutes(mux *http.ServeMux) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		// Say which pods are gone and how often live containers restarted: earlier runs and
+		// deleted pods are what collected logs are for. Unknown while a cluster isn't connected.
+		type container struct {
+			logstore.Stream
+			Gone     *bool  `json:"gone,omitempty"`
+			Restarts *int32 `json:"restarts,omitempty"`
+		}
+		out := make([]container, len(list))
+		live := map[[2]string]map[string]monitor.LivePod{}
+		for i, c := range list {
+			out[i].Stream = c
+			if s.mgr == nil {
+				continue
+			}
+			k := [2]string{c.Cluster, c.Namespace}
+			pods, seen := live[k]
+			if !seen {
+				var ok bool
+				if pods, ok = s.mgr.LivePods(c.Cluster, c.Namespace); !ok {
+					pods = nil
+				}
+				live[k] = pods
+			}
+			if pods == nil {
+				continue
+			}
+			p, alive := pods[c.Pod]
+			gone := !alive
+			out[i].Gone = &gone
+			if r, ok := p.Restarts[c.Container]; ok && alive {
+				out[i].Restarts = &r
+			}
+		}
 		lc := s.settings.Get().LogCollection
-		writeJSON(w, map[string]any{"collecting": lc.Enabled, "retentionDays": lc.RetentionDays, "containers": list})
+		writeJSON(w, map[string]any{"collecting": lc.Enabled, "retentionDays": lc.RetentionDays, "containers": out})
+	})
+	// The namespaces with pods in a cluster, for Settings → Log collection.
+	mux.HandleFunc("GET /api/collected-logs/namespaces", func(w http.ResponseWriter, r *http.Request) {
+		if s.mgr == nil {
+			writeJSON(w, map[string]any{"namespaces": []any{}})
+			return
+		}
+		list, err := s.mgr.PodNamespaces(r.URL.Query().Get("cluster"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		writeJSON(w, map[string]any{"namespaces": list})
 	})
 	mux.HandleFunc("GET /api/collected-logs/stats", func(w http.ResponseWriter, r *http.Request) {
 		st := s.logStore()

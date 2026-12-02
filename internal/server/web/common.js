@@ -83,3 +83,36 @@ export function debounce(fn, ms) {
   let t;
   return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
 }
+
+// askDialog shows an in-page question (the Mac app's web view doesn't show window.confirm) and
+// resolves with the key of the button picked, or null for Escape, the ✕ or a click outside.
+// buttons: [{ key, label, kind: 'primary' | 'danger' | '' }], in display order.
+let askOpen = null; // the open dialog's close function
+export function askDialog({ title, text, buttons }) {
+  askOpen?.(null); // a newer question replaces an open one, which counts as Cancel
+  const prev = document.activeElement;
+  const m = document.createElement('div');
+  m.className = 'ask-modal';
+  m.innerHTML = `<div class="tag-scrim" data-k=""></div>
+    <div class="tag-box ask-box" role="alertdialog" aria-modal="true" aria-labelledby="askT" aria-describedby="askD">
+      <div class="tag-head"><b id="askT">${esc(title)}</b><span class="muted" id="askD">${esc(text)}</span></div>
+      <div class="tag-foot"><span class="spacer"></span>${buttons.map((b) => `<button class="btn sm ${b.kind || ''}" data-k="${esc(b.key)}">${esc(b.label)}</button>`).join('')}</div>
+    </div>`;
+  document.body.appendChild(m);
+  return new Promise((resolve) => {
+    const done = (k) => { askOpen = null; m.remove(); document.removeEventListener('keydown', key, true); prev?.focus?.(); resolve(k || null); };
+    askOpen = done;
+    const key = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(null); }
+      if (e.key === 'Tab') { // keep focus inside
+        const bs = [...m.querySelectorAll('button')];
+        const i = bs.indexOf(document.activeElement);
+        e.preventDefault();
+        bs[(i + (e.shiftKey ? -1 : 1) + bs.length) % bs.length].focus();
+      }
+    };
+    document.addEventListener('keydown', key, true);
+    m.querySelectorAll('[data-k]').forEach((b) => b.addEventListener('click', () => done(b.dataset.k)));
+    (m.querySelector('.btn.primary') || m.querySelector('.btn'))?.focus();
+  });
+}

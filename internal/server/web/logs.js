@@ -1,5 +1,5 @@
 // Logs tab: streams a pod's containers, or every pod of a workload merged, over server-sent events.
-import { esc, TOKEN } from '/static/common.js';
+import { api, esc, TOKEN } from '/static/common.js';
 
 const MAX_LINES = 5000;
 const PALETTE = ['#60a5fa', '#f472b6', '#34d399', '#fbbf24', '#a78bfa', '#f87171', '#2dd4bf', '#fb923c', '#93c5fd', '#c084fc'];
@@ -88,6 +88,7 @@ export function logsTab(kind, t) {
         <button class="btn sm" data-l="pause">Pause</button>
         <button class="btn sm" data-l="copy" title="Copy the visible lines">Copy</button>
         <button class="btn sm" data-l="clear">Clear</button>
+        <a class="btn sm" data-l="history" hidden title="Logs k8s-buddy collected on this computer: earlier runs and deleted pods too">Collected history</a>
       </div>
       <div class="lg-status muted" data-l="status">Connecting…</div>
       <div class="lg-legend" data-l="legend" hidden></div>
@@ -99,6 +100,16 @@ export function logsTab(kind, t) {
   tab.cleanup = stop;
   tab.bind = (root) => {
     const $ = (k) => root.querySelector(`[data-l="${k}"]`);
+    // When this namespace's logs are collected, link to them: a workload's are every pod whose
+    // name starts with its name, deleted ones included.
+    api('/api/settings').then((st) => {
+      const lc = st.logCollection;
+      if (!lc?.enabled || !(lc.namespaces?.[t.cluster] || []).includes(t.namespace)) return;
+      const a = $('history');
+      if (!a) return;
+      a.href = '#logs?' + new URLSearchParams({ c: t.cluster, ns: t.namespace, pod: workload ? `${t.name}-` : t.name });
+      a.hidden = false;
+    }).catch(() => {});
     const out = $('out'), status = $('status');
     const color = (pod) => { if (!colors.has(pod)) colors.set(pod, PALETTE[colors.size % PALETTE.length]); return colors.get(pod); };
     const shortPod = (p) => { const m = /-([a-z0-9]{4,6}|\d+)$/.exec(p); return m ? m[1] : p; };

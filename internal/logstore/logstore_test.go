@@ -83,6 +83,8 @@ func TestSearch(t *testing.T) {
 		{Query{Text: "%"}, "100% done_ok"}, // wildcards match literally
 		{Query{Text: "t_m"}, ""},           // would match "timeout" if _ were a wildcard
 		{Query{Pod: "%"}, ""},
+		{Query{Pod: "web"}, ""},                                    // a name, not a start…
+		{Query{Pod: "web*", Container: "proxy"}, "upstream reset"}, // …unless it ends with * or -
 		{Query{Namespace: "api"}, ""},
 	} {
 		got, _, err := s.Search(ctx, c.q)

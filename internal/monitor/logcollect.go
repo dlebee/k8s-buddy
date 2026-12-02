@@ -2,6 +2,8 @@ package monitor
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -372,4 +374,68 @@ func latest(ts ...time.Time) time.Time {
 		}
 	}
 	return out
+}
+
+// PodNamespace is a namespace that has pods, for picking what to collect.
+type PodNamespace struct {
+	Name   string `json:"name"`
+	Pods   int    `json:"pods"`
+	System bool   `json:"system"` // kube-system, add-ons and the like
+}
+
+// PodNamespaces lists the namespaces with pods in a connected cluster, from the pod cache.
+func (m *Manager) PodNamespaces(clusterName string) ([]PodNamespace, error) {
+	c, err := m.cluster(clusterName)
+	if err != nil {
+		return nil, err
+	}
+	pods, err := c.pods.List(labels.Everything())
+	if err != nil {
+		return nil, err
+	}
+	count := map[string]int{}
+	for _, p := range pods {
+		count[p.Namespace]++
+	}
+	out := make([]PodNamespace, 0, len(count))
+	for ns, n := range count {
+		out = append(out, PodNamespace{Name: ns, Pods: n, System: systemNamespace(ns)})
+	}
+	slices.SortFunc(out, func(a, b PodNamespace) int {
+		if a.System != b.System {
+			if a.System {
+				return 1
+			}
+			return -1
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	return out, nil
+}
+
+// LivePod is what the cluster says now about a pod with collected logs.
+type LivePod struct {
+	Restarts map[string]int32 // per container
+}
+
+// LivePods returns the pods of a namespace as the pod cache has them now, and false when the
+// cluster isn't connected (so nothing can be said about which pods are gone).
+func (m *Manager) LivePods(clusterName, ns string) (map[string]LivePod, bool) {
+	c, err := m.cluster(clusterName)
+	if err != nil {
+		return nil, false
+	}
+	pods, err := c.pods.Pods(ns).List(labels.Everything())
+	if err != nil {
+		return nil, false
+	}
+	out := make(map[string]LivePod, len(pods))
+	for _, p := range pods {
+		lp := LivePod{Restarts: map[string]int32{}}
+		for _, cs := range append(slices.Clone(p.Status.InitContainerStatuses), p.Status.ContainerStatuses...) {
+			lp.Restarts[cs.Name] = cs.RestartCount
+		}
+		out[p.Name] = lp
+	}
+	return out, true
 }

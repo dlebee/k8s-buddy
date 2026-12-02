@@ -34,7 +34,8 @@ type Line struct {
 	Text      string    `json:"text"`
 }
 
-// Query selects lines. Empty fields match everything; Pod matches pod names starting with it.
+// Query selects lines. Empty fields match everything. Pod is a pod's name, or the start of pod
+// names when it ends with "-" or "*" ("web-" for every pod of a workload web).
 type Query struct {
 	Cluster, Namespace, Pod, Container string
 	Text                               string // case-insensitive substring (ASCII letters)
@@ -199,9 +200,13 @@ func streamFilter(q Query) (string, []any) {
 			args = append(args, f.v)
 		}
 	}
-	if q.Pod != "" {
+	switch prefix, star := strings.CutSuffix(q.Pod, "*"); {
+	case star || strings.HasSuffix(q.Pod, "-"):
 		where = append(where, `s.pod LIKE ? ESCAPE '\'`)
-		args = append(args, likeEscape(q.Pod)+"%")
+		args = append(args, likeEscape(prefix)+"%")
+	case q.Pod != "":
+		where = append(where, "s.pod = ?")
+		args = append(args, q.Pod)
 	}
 	return strings.Join(where, " AND "), args
 }

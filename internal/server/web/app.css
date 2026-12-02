@@ -112,6 +112,7 @@ main { flex: 1; overflow: auto; padding: 26px 32px 60px; min-width: 0; }
 .search { flex: 1; min-width: 200px; max-width: 360px; }
 .toggle { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; color: var(--muted); user-select: none; }
 .btn { height: 34px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); cursor: pointer; font-weight: 500; white-space: nowrap; }
+a.btn { display: inline-flex; align-items: center; text-decoration: none; color: var(--text); }
 .btn:hover { border-color: var(--faint); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 .btn.primary:hover { filter: brightness(1.05); }
@@ -567,3 +568,37 @@ td.dkc.bad { color: var(--bad); font-weight: 600; }
 .mcp-fields { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .mcp-key { flex: 1; min-width: 240px; } .mcp-key .input { flex: 1; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .mcp-cmd { display: flex; gap: 8px; align-items: center; margin-top: 6px; } .mcp-cmd code { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+
+/* settings tabs */
+.set-tabs { padding: 0; margin: -4px 0 12px; overflow-x: auto; scrollbar-width: none; }
+.set-tabs button { white-space: nowrap; }
+.form .row[hidden] { display: none; }
+
+/* in-page question (askDialog) */
+.ask-modal { position: fixed; inset: 0; z-index: 70; display: grid; place-items: center; }
+.ask-box { width: min(420px, calc(100vw - 32px)); }
+.ask-box .tag-head { padding-bottom: 14px; }
+
+/* Settings → Log collection picker */
+.lc-list { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 8px; max-height: 460px; overflow: auto; }
+.lc-row { border-top: 1px solid var(--border); padding: 4px 6px; }
+.lc-row:first-child { border-top: 0; }
+.lc-row.open { background: var(--surface-2); }
+.lc-head { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none; color: var(--text); padding: 6px 4px; cursor: pointer; font: inherit; text-align: left; border-radius: 6px; }
+.lc-head:hover { background: var(--surface-2); }
+.lc-head .n { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.lc-car { width: 12px; color: var(--muted); font-size: 11px; }
+.lc-head .count { font-size: 11.5px; padding: 0 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.lc-head .count.neutral { background: var(--surface-2); color: var(--faint); }
+.lc-chips { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 4px 6px 24px; }
+.lc-none { font-size: 12px; }
+.lc-pick { padding: 0 4px 8px 24px; display: flex; flex-direction: column; gap: 6px; }
+.lc-find { max-width: 280px; }
+.lc-ns { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 2px 8px; max-height: 260px; overflow: auto; }
+.lc-opt { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+.lc-opt:hover { background: var(--surface); }
+.lc-opt .n { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lc-opt .muted { font-size: 11.5px; }
+.lc-opt.sys .n { color: var(--muted); }
+.lc-tag { font-size: 10.5px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+.lc-note { grid-column: 1 / -1; font-size: 12px; padding: 4px 6px; }

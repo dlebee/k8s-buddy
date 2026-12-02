@@ -146,7 +146,7 @@ var mcpTools = []mcpTool{
 		Params: []mcpParam{
 			{Name: "cluster", Desc: "Cluster name from list_clusters. Empty: all.", Type: "string"},
 			{Name: "namespace", Desc: "Namespace. Empty: all collected.", Type: "string"},
-			{Name: "pod", Desc: `Pod name, or its beginning ("web-" for every web pod).`, Type: "string"},
+			{Name: "pod", Desc: `Pod name. End it with - or * to match every pod whose name starts with it ("web-" for every pod of a workload web, gone ones included).`, Type: "string"},
 			{Name: "container", Desc: "Container name.", Type: "string"},
 			{Name: "q", Desc: "Only lines containing this text (case-insensitive for ASCII letters).", Type: "string"},
 			{Name: "since", Desc: `Lines from this time on: RFC 3339 ("2026-01-02T15:04:05Z") or how long ago ("30m", "6h", "2d"). Default: 24h.`, Type: "string"},
@@ -155,11 +155,12 @@ var mcpTools = []mcpTool{
 		Defaults: map[string]string{"since": "24h", "limit": "200"}},
 	{Name: "list_collected_logs", Path: "/api/collected-logs/containers",
 		Desc: "The containers whose logs k8s-buddy collected on this computer, with the time of their first and last stored line, most recent first. " +
+			"gone: the pod no longer exists (its logs are only here now); restarts: how often a live container restarted (its earlier runs are in the collected lines). " +
 			"Use it to see what search_collected_logs can find.",
 		Params: []mcpParam{
 			{Name: "cluster", Desc: "Cluster name from list_clusters. Empty: all.", Type: "string"},
 			{Name: "namespace", Desc: "Namespace. Empty: all collected.", Type: "string"},
-			{Name: "pod", Desc: "Pod name or its beginning.", Type: "string"}}},
+			{Name: "pod", Desc: "Pod name, or its start ending with - or *.", Type: "string"}}},
 	{Name: "get_kubernetes_releases", Path: "/api/k8s-releases",
 		Desc: "Kubernetes release lines with their end-of-life dates, as k8s-buddy uses them to flag old clusters."},
 }
