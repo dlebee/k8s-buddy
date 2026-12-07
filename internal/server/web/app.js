@@ -353,6 +353,7 @@ async function resources(params) {
       <input class="input search" id="fQ" placeholder="Search name, status, image, IP…" value="${esc(f.q)}" autocomplete="off" spellcheck="false">
       <label class="toggle"><input type="checkbox" id="fProblems" ${f.problems ? 'checked' : ''}> Only problems</label>
       <span class="colpick"><button class="btn sm" id="fCols" title="Choose columns">Columns</button><div class="colpick-menu" id="fColsMenu" hidden></div></span>
+      <button class="btn sm" id="fRefresh" title="Refresh now (the list also updates on its own every 8s)">↻ Refresh</button>
       <span class="spacer" style="flex:1"></span><span class="muted" id="resCount"></span>
     </div>
     <div class="card"><div class="table-wrap" id="resTable"><div class="empty">Loading…</div></div><div class="table-foot" id="resFoot" hidden></div></div>`;
@@ -363,6 +364,12 @@ async function resources(params) {
   const q = view.querySelector('#fQ');
   q.oninput = debounce(() => { f.q = q.value; history.replaceState(null, '', '#resources?' + new URLSearchParams(Object.entries({ ...f, problems: f.problems ? '1' : '' }).filter(([, v]) => v))); load(); }, 250);
   if (f.q) { q.focus(); q.setSelectionRange(f.q.length, f.q.length); }
+  const rb = view.querySelector('#fRefresh');
+  rb.onclick = async () => {
+    rb.disabled = true;
+    try { await load(); } catch (e) { toast(e.message.replace(/^\d+ /, '').slice(0, 140)); }
+    rb.disabled = false;
+  };
 
   async function load() {
     const qs = new URLSearchParams({ kind: f.kind, cluster: scopeParam('clusters'), namespace: scopeParam('namespaces'), q: f.q, problems: f.problems ? '1' : '', sort: f.sort });
@@ -480,6 +487,9 @@ let drawerSeq = 0;
 let drawerCleanup = null;
 const runDrawerCleanup = () => { const f = drawerCleanup; drawerCleanup = null; f?.(); };
 let drawerGo = () => {};
+// drawerRefresh reloads the open tab. The ↻ button calls it; the 8s timer calls it with auto for tabs
+// marked live (the Summary), which then re-render only when their data changed.
+let drawerRefresh = null;
 function openDrawer({ eyebrow, title, tabs }) {
   runDrawerCleanup();
   const seq = ++drawerSeq;
@@ -487,26 +497,58 @@ function openDrawer({ eyebrow, title, tabs }) {
   document.getElementById('dTitle').textContent = title;
   const tabsEl = document.getElementById('dTabs');
   const body = document.getElementById('dBody');
+  const refreshBtn = document.getElementById('dRefresh');
   tabsEl.innerHTML = tabs.map((t, i) => `<button data-i="${i}" class="${i === 0 ? 'on' : ''}">${esc(t.label)}</button>`).join('');
   const bind = () => {
     body.querySelectorAll('[data-copy]').forEach((b) => b.onclick = () => copyCmd(b.dataset.copy));
     body.querySelectorAll('[data-azure-login]').forEach((b) => b.onclick = () => { startAzureLogin(); closeDrawer(); });
   };
+  const paint = (t) => {
+    body.innerHTML = t.html;
+    bind();
+    t.bind?.(body);
+    drawerCleanup = t.cleanup || null;
+  };
+  let active = 0, refreshing = false;
   const show = async (i) => {
     runDrawerCleanup();
+    active = i;
     tabsEl.querySelectorAll('button').forEach((b) => b.classList.toggle('on', +b.dataset.i === i));
     const t = tabs[i];
+    refreshBtn.disabled = !t.load;
     body.scrollTop = 0;
     if (t.load && t.html == null) {
       body.innerHTML = '<div class="empty">Loading…</div>';
       try { t.html = await t.load(); } catch (e) { t.html = `<div class="empty" style="color:var(--bad)">${esc(e.message)}</div>`; }
       if (seq !== drawerSeq || !tabsEl.querySelector(`button[data-i="${i}"].on`)) return;
     }
-    body.innerHTML = t.html;
-    bind();
-    t.bind?.(body);
-    drawerCleanup = t.cleanup || null;
+    paint(t);
   };
+  // busy: the user is in the middle of something a re-render would throw away (a revealed secret,
+  // shown Helm values, an open picker, a field with focus). Auto refresh waits for the next tick.
+  const busy = () => document.querySelector('.rv-menu')
+    || body.querySelector('.sv-val:not([hidden]), [data-hv-out]:not(:empty)')
+    || (body.contains(document.activeElement) && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName));
+  drawerRefresh = async ({ auto = false } = {}) => {
+    const i = active, t = tabs[i];
+    if (!t.load || t.html == null || refreshing || (auto && (!t.live || busy()))) return;
+    refreshing = true;
+    if (!auto) refreshBtn.classList.add('spin');
+    let html;
+    try { html = await t.load({ ifChanged: auto }); } catch (e) { html = auto ? null : `<div class="empty" style="color:var(--bad)">${esc(e.message)}</div>`; }
+    refreshing = false;
+    refreshBtn.classList.remove('spin');
+    if (seq !== drawerSeq || active !== i || html == null || (auto && busy())) return;
+    // A manual refresh also drops the other tabs' cached content, so they load again when opened.
+    if (!auto) tabs.forEach((x, j) => { if (j !== i && x.load) x.html = null; });
+    t.html = html;
+    const top = body.scrollTop;
+    runDrawerCleanup();
+    paint(t);
+    body.scrollTop = top;
+  };
+  // ↻ also refreshes the list behind the drawer, so both show the same moment.
+  refreshBtn.onclick = () => { drawerRefresh?.(); if (current === 'resources') resources.refresh?.(); };
   tabsEl.querySelectorAll('button').forEach((b) => b.onclick = () => show(+b.dataset.i));
   // Lets a tab open another one (Summary's "Previous logs" opens Logs) or reload itself.
   drawerGo = (label, preset) => {
@@ -519,7 +561,7 @@ function openDrawer({ eyebrow, title, tabs }) {
   show(0);
   drawer.hidden = false;
 }
-function closeDrawer() { runDrawerCleanup(); drawer.hidden = true; }
+function closeDrawer() { runDrawerCleanup(); drawerRefresh = null; drawer.hidden = true; }
 
 // The drawer's width follows the grip on its left edge and is remembered between sessions.
 (() => {
@@ -677,21 +719,35 @@ function routingTab(cluster, namespace, name) {
 
 const objectQuery = (kind, t) => new URLSearchParams({ cluster: t.cluster, kind, namespace: t.namespace || '', name: t.name });
 
+// summaryFingerprint identifies what a summary shows, leaving out fields that tick without a real
+// change: resourceVersion, node heartbeats and an event's relative "last seen" column.
+const summaryFingerprint = (d, events) => JSON.stringify([d, (events || []).map((e) => [e.name, e.cols?.[2]])],
+  (k, v) => (k === 'resourceVersion' || k === 'lastHeartbeatTime' ? undefined : v));
+
 // summaryTab leads every drawer: a per-kind summary built from the live object (see summary.js).
+// It's live: while the drawer is open it reloads on the refresh timer and re-renders when the
+// fingerprint changes (load({ ifChanged: true }) answers null otherwise).
 function summaryTab(kindId, target, { row, detail, fallback }) {
-  const tab = { label: 'Summary' };
-  tab.load = async () => {
+  const tab = { label: 'Summary', live: true };
+  let loads = 0, seen = null;
+  tab.load = async ({ ifChanged = false } = {}) => {
+    const again = loads++ > 0;
     const [d, events] = await Promise.all([
       api('/api/object?' + objectQuery(kindId, target)).catch((e) => ({ error: e })),
-      detail ? Promise.resolve(detail.events) : api('/api/resource?' + objectQuery(kindId, target)).then((x) => x.events, () => []),
+      detail && !again ? Promise.resolve(detail.events) : api('/api/resource?' + objectQuery(kindId, target)).then((x) => x.events, () => []),
     ]);
+    const key = d.error ? 'error:' + d.error.message : summaryFingerprint(d, events);
+    if (ifChanged && key === seen) return null;
+    seen = key;
     if (d.error) {
       const msg = d.error.message.replace(/^\d+ /, '');
       const gone = /not found/i.test(msg), denied = /forbidden/i.test(msg);
       const note = `<p class="muted">${gone ? '🔍 This object no longer exists.' : denied ? "🔒 You don't have access to read this object." : esc(msg)}</p>`;
+      tab.bind = null;
       return fallback ? note + fallback : `<div class="empty">${note}</div>`;
     }
-    const res = renderSummary(kindId, d, { row, events, open: openRelated, fallback,
+    // The list row is a snapshot from when the drawer opened, so only the first render uses it.
+    const res = renderSummary(kindId, d, { row: again ? null : row, events, open: openRelated, fallback,
       showLogs: (preset) => drawerGo('Logs', preset), reload: () => drawerGo('Summary') });
     tab.bind = res.bind;
     return res.html;
@@ -761,8 +817,13 @@ async function resourceDrawer(kind, r, columns) {
   const tabs = [summaryTab(kind, r, { row: r.status ? r : null, detail: d, fallback: generic })];
   if (LOG_KINDS.has(kind)) tabs.push(logsTab(kind, r), eventsTab(kind, r));
   if (kind !== 'helm') tabs.push(describeTab(kind, r));
+  let yamlFrom = d; // the first YAML render reuses the response above; ↻ fetches a fresh one
   tabs.push(
-    { label: kind === 'helm' ? 'Release' : 'YAML', html: `<div style="display:flex;justify-content:flex-end;margin-bottom:8px"><button class="btn sm" data-copy="${esc(d.yaml)}">Copy</button></div><pre class="code yaml">${esc(d.yaml)}</pre>` },
+    { label: kind === 'helm' ? 'Release' : 'YAML', load: async () => {
+      const x = yamlFrom || await api('/api/resource?' + objectQuery(kind, r));
+      yamlFrom = null;
+      return `<div style="display:flex;justify-content:flex-end;margin-bottom:8px"><button class="btn sm" data-copy="${esc(x.yaml)}">Copy</button></div><pre class="code yaml">${esc(x.yaml)}</pre>`;
+    } },
     consoleTab(d.commands, r.cluster, r.namespace),
   );
   openDrawer({
@@ -1368,9 +1429,12 @@ const onChange = debounce(() => {
 }, 600);
 stream({ summary: onChange });
 setInterval(() => {
-  if (document.hidden || !drawer.hidden) return;
+  if (document.hidden) return;
+  // The resource list keeps updating under an open drawer, so the row you opened and the drawer
+  // never disagree. An open drawer keeps its live tab current; the overview waits until it closes.
+  if (current === 'resources') resources.refresh?.();
+  if (!drawer.hidden) return void drawerRefresh?.({ auto: true });
   if (current === 'overview') overview();
-  else if (current === 'resources') resources.refresh?.();
 }, 8000);
 
 refreshBadges();
