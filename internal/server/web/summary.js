@@ -1,6 +1,6 @@
 // Per-kind summary components for the resource drawer. Each renderer takes the object as JSON
 // (from /api/object) and returns HTML; actions (shell, port-forward, open related) are bound after.
-import { esc, ago, api } from '/static/common.js';
+import { esc, ago, api, askDialog } from '/static/common.js';
 import { describeCron, nextRuns } from '/static/cron.js';
 import { mountHistory } from '/static/charts.js';
 import { verSpan, versionCardHTML } from '/static/versions.js';
@@ -102,6 +102,8 @@ function slot(ctx, name, fn) {
 const actionsBar = (buttons) => (buttons.filter(Boolean).length ? `<div class="rv-actions">${buttons.filter(Boolean).join('')}</div>` : '');
 const btnForward = `<button class="btn sm" data-act="forward">⇄ Port-forward</button>`;
 const btnShell = `<button class="btn sm" data-act="shell">❯_ Shell</button>`;
+const btnDeletePod = `<button class="btn sm danger" data-act="delete-pod" title="kubectl delete pod: its controller, if any, starts a new one">🗑 Delete pod</button>`;
+const btnScale = (n) => `<button class="btn sm" data-act="scale" data-replicas="${n}" title="kubectl scale --replicas">⇅ Scale</button>`;
 
 function activeForwards(target) {
   const fs = forwardsFor(target).filter((f) => f.state === 'active');
@@ -154,10 +156,61 @@ function containerCard(c, st, init) {
         ${state.terminated ? `<span>exit ${state.terminated.exitCode}${state.terminated.finishedAt ? ' · ' + when(state.terminated.finishedAt) : ''}</span>` : ''}
       </div>
       ${last.reason || last.exitCode != null ? `<div class="rv-last"><span class="muted">Last termination</span> ${pill(last.reason || 'Exited', last.reason === 'Completed' ? '' : 'bad')}
-        <span class="muted">exit ${esc(last.exitCode)}${last.finishedAt ? ' · ' + when(last.finishedAt) : ''}</span></div>` : ''}
+        <span class="muted">exit ${esc(last.exitCode)}${last.finishedAt ? ' · ' + when(last.finishedAt) : ''}</span>
+        ${init ? '' : `<span class="spacer"></span><button class="btn sm" data-prev-logs="${esc(c.name)}" title="Logs of the run that ended (kubectl logs --previous)">↶ Previous logs</button>`}</div>` : ''}
       ${ports.length || reqLim ? `<div class="rv-chips">${ports.map((p) => chip(p.name || 'port', `${p.containerPort}/${p.protocol || 'TCP'}`)).join('')}${reqLim}</div>` : ''}
     </div>
   </div>`;
+}
+
+// ---------- quick actions ----------
+const errText = (e) => e.message.replace(/^\d+ /, '');
+const actOut = (root, html) => { const o = root.querySelector('[data-act-out]'); if (o) o.innerHTML = html; };
+
+async function deletePod(b, root, d) {
+  const k = await askDialog({ title: `Delete pod ${d.name}?`,
+    text: `In ${d.namespace} on ${d.cluster}. If a Deployment, StatefulSet, DaemonSet or Job runs it, a new pod replaces it.`,
+    buttons: [{ key: 'cancel', label: 'Cancel' }, { key: 'delete', label: 'Delete pod', kind: 'danger' }] });
+  if (k !== 'delete') return;
+  b.disabled = true; b.textContent = 'Deleting…';
+  try {
+    await api('/api/pod/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cluster: d.cluster, namespace: d.namespace, name: d.name }) });
+    b.textContent = '✓ Deleted';
+    actOut(root, `<p class="muted">Pod deleted. It stops within its grace period; its controller, if it has one, is starting a replacement.</p>`);
+  } catch (e) {
+    b.disabled = false; b.textContent = '🗑 Delete pod';
+    actOut(root, `<p class="rv-warnline">⚠ ${esc(errText(e))}</p>`);
+  }
+}
+
+function scaleForm(b, root, d, reload) {
+  const cur = +b.dataset.replicas;
+  actOut(root, `<form class="rv-scale" data-scale>
+      <span class="muted">Replicas</span>
+      <button type="button" class="btn sm" data-step="-1">−</button>
+      <input class="input" type="number" min="0" max="1000" value="${cur}" data-n>
+      <button type="button" class="btn sm" data-step="1">+</button>
+      <button class="btn sm primary">Apply</button><button type="button" class="btn sm" data-cancel>Cancel</button>
+    </form>`);
+  const f = root.querySelector('[data-scale]'), n = f.querySelector('[data-n]');
+  n.focus(); n.select();
+  f.querySelectorAll('[data-step]').forEach((x) => x.onclick = () => { n.value = Math.min(1000, Math.max(0, (+n.value || 0) + +x.dataset.step)); });
+  f.querySelector('[data-cancel]').onclick = () => actOut(root, '');
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const want = Math.round(+n.value);
+    if (!Number.isFinite(want) || want < 0 || want > 1000 || n.value === '') { n.focus(); return; }
+    if (want === cur) { actOut(root, ''); return; }
+    const k = await askDialog({ title: `Scale ${d.name} from ${cur} to ${want}?`,
+      text: `${d.namespace} on ${d.cluster}.${want === 0 ? ' Every pod stops.' : ''} An autoscaler or GitOps tool that manages it may set it back.`,
+      buttons: [{ key: 'cancel', label: 'Cancel' }, { key: 'scale', label: `Scale to ${want}`, kind: want < cur ? 'danger' : 'primary' }] });
+    if (k !== 'scale') return;
+    try {
+      await api('/api/scale', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cluster: d.cluster, kind: d.kind, namespace: d.namespace, name: d.name, replicas: want }) });
+      actOut(root, `<p class="muted">Scaled to ${want}.</p>`);
+      setTimeout(() => reload?.(), 1200);
+    } catch (err) { actOut(root, `<p class="rv-warnline">⚠ ${esc(errText(err))}</p>`); }
+  };
 }
 
 // ---------- requests / limits / live usage ----------
@@ -231,7 +284,9 @@ function podSummary(o, ctx) {
     : status.phase === 'Running' ? (ready === arr(spec.containers).length ? 'ok' : 'warn') : status.phase === 'Failed' ? 'bad' : status.phase === 'Succeeded' ? '' : 'warn';
   const initDone = arr(spec.initContainers).every((c) => obj(initBy[c.name]?.state).terminated?.exitCode === 0);
   return `
-    ${actionsBar([btnShell, btnForward])}${slot(ctx, 'fwd', () => activeForwards({ ...ctx.base, kind: 'pods', name: md.name }))}
+    ${actionsBar([btnShell, btnForward, md.deletionTimestamp ? '' : btnDeletePod])}${slot(ctx, 'fwd', () => activeForwards({ ...ctx.base, kind: 'pods', name: md.name }))}
+    ${md.deletionTimestamp ? `<p class="rv-warnline">⏳ Being deleted since ${when(md.deletionTimestamp)}</p>` : ''}
+    <div data-act-out></div>
     ${facts([
       ['Status', pill(ctx.row?.status || stateReason || status.phase || '?', ctx.row ? toneOf(ctx.row.health) : phaseTone), status.reason ? esc(status.reason) : ''],
       ['Ready', `${ready}<small> / ${arr(spec.containers).length}</small>`, 'containers', ready < arr(spec.containers).length ? 'warn' : ''],
@@ -278,7 +333,8 @@ function workloadSummary(kind) {
     if (kind !== 'daemonsets') ctx.forward = { target: { kind, name: md.name }, ports };
     ctx.shell = pods.flatMap((p) => p.containers.map((c) => ({ pod: p.name, container: c, running: /^Running/.test(p.status), status: p.status })));
     return `
-      ${actionsBar([ctx.shell.length && btnShell, kind !== 'daemonsets' && btnForward])}${kind !== 'daemonsets' ? slot(ctx, 'fwd', () => activeForwards({ ...ctx.base, kind, name: md.name })) : ''}
+      ${actionsBar([ctx.shell.length && btnShell, kind !== 'daemonsets' && btnForward, (kind === 'deployments' || kind === 'statefulsets') && btnScale(counts.desired)])}
+      <div data-act-out></div>${kind !== 'daemonsets' ? slot(ctx, 'fwd', () => activeForwards({ ...ctx.base, kind, name: md.name })) : ''}
       <div class="rv-hero">
         ${replicasBar(counts)}
         <div class="rv-rollout">
@@ -758,7 +814,7 @@ const RENDERERS = {
 export const hasRichSummary = (kind) => kind in RENDERERS;
 
 // renderSummary returns { html, bind } for the drawer. d is the /api/object response, events the warning events.
-export function renderSummary(kind, d, { row, events, open, fallback }) {
+export function renderSummary(kind, d, { row, events, open, fallback, showLogs, reload }) {
   const ctx = { row, events, pods: d.pods, services: d.services, backendPods: d.backendPods, secretSizes: d.secretSizes, history: d.history, podCount: d.podCount, disks: d.disks, base: { cluster: d.cluster, namespace: d.namespace || '' } };
   const fn = RENDERERS[kind];
   const html = fn ? `<div class="rv">${fn(d.object || {}, ctx)}</div>` : fallback;
@@ -810,6 +866,9 @@ export function renderSummary(kind, d, { row, events, open, fallback }) {
           b.disabled = false; b.textContent = 'Show values';
         });
         root.querySelectorAll('[data-act="shell"]').forEach((b) => b.onclick = () => pickShell(b, ctx.base, ctx.shell));
+        root.querySelectorAll('[data-prev-logs]').forEach((b) => b.onclick = () => showLogs?.({ container: b.dataset.prevLogs, previous: true }));
+        root.querySelectorAll('[data-act="delete-pod"]').forEach((b) => b.onclick = () => deletePod(b, root, d));
+        root.querySelectorAll('[data-act="scale"]').forEach((b) => b.onclick = () => scaleForm(b, root, d, reload));
       };
       wire();
       const hb = root.querySelector('[data-hist]');

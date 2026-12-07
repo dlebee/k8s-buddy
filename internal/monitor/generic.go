@@ -113,15 +113,35 @@ func genericFor(kind string) (genericKind, bool) {
 	if g, ok := genericBuiltins[kind]; ok {
 		return g, true
 	}
-	if id, ok := strings.CutPrefix(kind, "cr:"); ok {
-		group, resource, ok := strings.Cut(id, "/")
-		// The core group (Secrets, ConfigMaps, ...) has dedicated kinds with redaction; never reach it
-		// through the raw generic path.
-		if ok && resource != "" && group != "" {
-			return genericKind{label: resource, res: APIResource{Group: group, Resource: resource}}, true
-		}
+	if group, resource, ok := splitResourceID(kind); ok {
+		return genericKind{label: resource, res: APIResource{Group: group, Resource: resource}}, true
 	}
 	return genericKind{}, false
+}
+
+// splitResourceID reads the ways a custom resource type gets written: the UI's "cr:<group>/<resource>",
+// the bare "<group>/<resource>" id list_custom_resource_types returns, "<group>/<version>/<resource>",
+// and kubectl's "<resource>.<group>". "crds" is CustomResourceDefinitions themselves.
+// The core group (Secrets, ConfigMaps, ...) has dedicated kinds with redaction; it is never reached
+// through the raw generic path.
+func splitResourceID(kind string) (group, resource string, ok bool) {
+	id := strings.TrimPrefix(kind, "cr:")
+	switch id {
+	case "crds", "crd", "customresourcedefinitions":
+		return "apiextensions.k8s.io", "customresourcedefinitions", true
+	}
+	if g, rest, found := strings.Cut(id, "/"); found {
+		group, resource = g, rest
+		if _, r, versioned := strings.Cut(rest, "/"); versioned {
+			resource = r
+		}
+	} else if r, g, found := strings.Cut(id, "."); found && strings.Contains(g, ".") {
+		resource, group = r, g
+	}
+	if group == "" || resource == "" || strings.ContainsAny(resource, "/.") {
+		return "", "", false
+	}
+	return group, resource, true
 }
 
 var builtinGroups = map[string]bool{"": true, "apps": true, "batch": true, "policy": true, "autoscaling": true, "extensions": true}

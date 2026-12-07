@@ -479,6 +479,7 @@ let drawerSeq = 0;
 // The open tab's cleanup (a log stream, a timer) runs when another tab or drawer replaces it.
 let drawerCleanup = null;
 const runDrawerCleanup = () => { const f = drawerCleanup; drawerCleanup = null; f?.(); };
+let drawerGo = () => {};
 function openDrawer({ eyebrow, title, tabs }) {
   runDrawerCleanup();
   const seq = ++drawerSeq;
@@ -507,6 +508,14 @@ function openDrawer({ eyebrow, title, tabs }) {
     drawerCleanup = t.cleanup || null;
   };
   tabsEl.querySelectorAll('button').forEach((b) => b.onclick = () => show(+b.dataset.i));
+  // Lets a tab open another one (Summary's "Previous logs" opens Logs) or reload itself.
+  drawerGo = (label, preset) => {
+    const i = tabs.findIndex((t) => t.label === label);
+    if (i < 0 || seq !== drawerSeq) return;
+    if (preset) tabs[i].preset = preset;
+    if (tabs[i].load) tabs[i].html = null;
+    show(i);
+  };
   show(0);
   drawer.hidden = false;
 }
@@ -682,7 +691,8 @@ function summaryTab(kindId, target, { row, detail, fallback }) {
       const note = `<p class="muted">${gone ? '🔍 This object no longer exists.' : denied ? "🔒 You don't have access to read this object." : esc(msg)}</p>`;
       return fallback ? note + fallback : `<div class="empty">${note}</div>`;
     }
-    const res = renderSummary(kindId, d, { row, events, open: openRelated, fallback });
+    const res = renderSummary(kindId, d, { row, events, open: openRelated, fallback,
+      showLogs: (preset) => drawerGo('Logs', preset), reload: () => drawerGo('Summary') });
     tab.bind = res.bind;
     return res.html;
   };
@@ -692,6 +702,30 @@ function summaryTab(kindId, target, { row, detail, fallback }) {
 const singular = (l) => l.replace(/ies$/, 'y').replace(/(sses|ches|shes|xes)$/, (m) => m.slice(0, -2)).replace(/s$/, '');
 
 const LOG_KINDS = new Set(['pods', 'deployments', 'statefulsets', 'daemonsets', 'jobs']);
+
+// eventsTab lists every event about a pod, or a workload with its ReplicaSets and pods, Normal ones
+// included: scheduled, pulled, started, killed, backoff... newest first.
+function eventsTab(kind, t) {
+  const tab = { label: 'Events' };
+  tab.load = async () => {
+    const evs = await api('/api/object-events?' + objectQuery(kind, t));
+    const many = new Set(evs.map((e) => e.object)).size > 1;
+    tab.bind = (root) => {
+      root.querySelector('[data-ev-refresh]').onclick = () => drawerGo('Events');
+      const q = root.querySelector('[data-ev-warn]');
+      q.onchange = () => root.querySelectorAll('.ev-row.normal').forEach((r) => { r.hidden = q.checked; });
+    };
+    return `<div class="ev-bar"><label class="lg-chk"><input type="checkbox" data-ev-warn> Warnings only</label><span class="spacer"></span>
+        <span class="muted rv-small">${evs.length} event${evs.length === 1 ? '' : 's'} · Kubernetes keeps about an hour of them</span>
+        <button class="btn sm" data-ev-refresh>Refresh</button></div>
+      ${evs.length ? `<div class="ev-list">${evs.map((e) => `<div class="ev-row ${e.type === 'Warning' ? 'warn' : 'normal'}">
+        <span class="ev-when" title="${esc(new Date(e.last).toLocaleString())}${e.count > 1 ? ` · first ${esc(new Date(e.first).toLocaleString())}` : ''}">${ago(e.last)}</span>
+        <span class="pill ${e.type === 'Warning' ? 'warn' : ''}">${esc(e.reason || e.type)}</span>
+        <div class="ev-msg">${many ? `<b>${esc(e.object)}</b> ` : ''}${esc(e.message)}${e.count > 1 ? ` <span class="muted">×${e.count}</span>` : ''}</div>
+      </div>`).join('')}</div>` : '<div class="empty"><p class="muted">No events right now. Kubernetes drops them after about an hour.</p></div>'}`;
+  };
+  return tab;
+}
 
 // openRelated opens the drawer for an object linked from a summary (a pod, node, volume...).
 function openRelated(kind, t) {
@@ -708,7 +742,7 @@ function objectDrawer({ eyebrow, title, details, cluster, namespace, kind, name,
   if (kindId && name) {
     const target = { cluster, namespace, name };
     tabs.push(summaryTab(kindId, target, { fallback: details }));
-    if (LOG_KINDS.has(kindId)) tabs.push(logsTab(kindId, target));
+    if (LOG_KINDS.has(kindId)) tabs.push(logsTab(kindId, target), eventsTab(kindId, target));
     tabs.push(describeTab(kindId, target));
   }
   tabs.push({ label: 'Details', html: details });
@@ -725,7 +759,7 @@ async function resourceDrawer(kind, r, columns) {
     ${d.events.length ? `<div class="card alerts">${d.events.map((e) => `<div class="alert warning"><div class="stripe"></div><div><div class="meta"><b>${esc(e.status)}</b><span>${ago(e.created)} ago</span><span>×${esc(e.cols[2])}</span></div><div class="detail">${esc(e.cols[1])}</div></div><div></div></div>`).join('')}</div>`
       : '<p class="muted">No warning events for this object.</p>'}`;
   const tabs = [summaryTab(kind, r, { row: r.status ? r : null, detail: d, fallback: generic })];
-  if (LOG_KINDS.has(kind)) tabs.push(logsTab(kind, r));
+  if (LOG_KINDS.has(kind)) tabs.push(logsTab(kind, r), eventsTab(kind, r));
   if (kind !== 'helm') tabs.push(describeTab(kind, r));
   tabs.push(
     { label: kind === 'helm' ? 'Release' : 'YAML', html: `<div style="display:flex;justify-content:flex-end;margin-bottom:8px"><button class="btn sm" data-copy="${esc(d.yaml)}">Copy</button></div><pre class="code yaml">${esc(d.yaml)}</pre>` },

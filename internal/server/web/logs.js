@@ -80,7 +80,7 @@ export function logsTab(kind, t) {
         <select class="lg-sel" data-l="container" title="Container"><option value="">All containers</option></select>
         <select class="lg-sel" data-l="tail" title="Lines to load first"><option value="100">last 100</option><option value="500" selected>last 500</option><option value="2000">last 2000</option></select>
         <label class="lg-chk"><input type="checkbox" data-l="follow" checked> Follow</label>
-        ${workload ? '' : '<label class="lg-chk" title="Logs of the previous (crashed) container instance"><input type="checkbox" data-l="previous"> Previous</label>'}
+        <label class="lg-chk" title="${workload ? 'Pick a pod first: l' : 'L'}ogs of the container's previous run, the one that crashed or was restarted"><input type="checkbox" data-l="previous"${workload ? ' disabled' : ''}> Previous run</label>
         <label class="lg-chk"><input type="checkbox" data-l="ts" checked> Time</label>
         <label class="lg-chk"><input type="checkbox" data-l="wrap" checked> Wrap</label>
         <input class="input lg-q" data-l="q" placeholder="Filter…" spellcheck="false" autocomplete="off">
@@ -154,10 +154,13 @@ export function logsTab(kind, t) {
     const start = () => {
       stop();
       lines = []; pending = []; out.innerHTML = ''; streams = 0; ended = 0; omitted = 0; failed = [];
-      const p = new URLSearchParams({ cluster: t.cluster, kind, namespace: t.namespace || '', name: t.name, tail: $('tail').value, follow: $('follow').checked ? '1' : '0', t: TOKEN });
+      // Previous run needs one pod: a workload's pods don't all have one.
+      if (workload) { $('previous').disabled = !$('pod').value; if (!$('pod').value) $('previous').checked = false; }
+      const p = new URLSearchParams({ cluster: t.cluster, kind, namespace: t.namespace || '', name: t.name, tail: $('tail').value, follow: $('follow').checked && !$('previous').checked ? '1' : '0', t: TOKEN });
       if (workload && $('pod').value) p.set('pod', $('pod').value);
       if ($('container').value) p.set('container', $('container').value);
-      if (!workload && $('previous').checked) p.set('previous', '1');
+      if ($('previous').checked) p.set('previous', '1');
+      $('follow').disabled = $('previous').checked; // a finished run has nothing more to follow
       setStatus('Connecting…');
       let opened = false;
       es = new EventSource('/api/logs?' + p);
@@ -176,9 +179,14 @@ export function logsTab(kind, t) {
           legend.innerHTML = shown.map((pod) => `<button class="lg-key" data-pod="${esc(pod)}" title="Show only this pod"><b style="color:${color(pod)}">${esc(shortPod(pod))}</b>${esc(pod)}</button>`).join('');
           legend.querySelectorAll('[data-pod]').forEach((b) => b.onclick = () => { $('pod').value = b.dataset.pod; start(); });
         }
-        const fill = (sel, items, all) => { if (!sel || sel.options.length > 1) return; sel.insertAdjacentHTML('beforeend', items.map((x) => `<option>${esc(x)}</option>`).join('')); if (items.length === 1 && all) sel.value = ''; };
-        fill(workload ? $('pod') : null, m.pods, true);
-        fill($('container'), m.containers, true);
+        const fill = (sel, items) => {
+          if (!sel) return;
+          const have = new Set([...sel.options].map((o) => o.value)), v = sel.value;
+          sel.insertAdjacentHTML('beforeend', items.filter((x) => !have.has(x)).map((x) => `<option>${esc(x)}</option>`).join(''));
+          sel.value = v;
+        };
+        fill(workload ? $('pod') : null, m.pods);
+        fill($('container'), m.containers);
         if (!streams) setStatus('No containers to show.'); else setStatus();
       });
       es.addEventListener('line', (e) => {
@@ -188,7 +196,14 @@ export function logsTab(kind, t) {
         if (!raf) raf = requestAnimationFrame(flush);
       });
       es.addEventListener('end', (e) => { const x = JSON.parse(e.data); ended++; if (x.error) failed.push(`${x.pod}/${x.container}: ${x.error}`); setStatus(); });
-      es.addEventListener('done', () => { es.close(); es = null; flush(); setStatus(); });
+      es.addEventListener('done', () => {
+        es.close(); es = null; flush(); setStatus();
+        // Nothing loaded and every stream failed: say why instead of "1 failed".
+        if (!lines.length && failed.length && failed.length === streams) {
+          status.textContent = $('previous').checked && failed.every((f) => /previous terminated container/.test(f))
+            ? 'No previous run to show: this container hasn\'t restarted since the pod started.' : failed.join(' · ');
+        }
+      });
       es.onerror = async () => {
         if (!es) return;
         es.close(); es = null;
@@ -198,6 +213,12 @@ export function logsTab(kind, t) {
       };
     };
     ['pod', 'container', 'tail', 'follow', 'previous'].forEach((k) => { const el = $(k); if (el) el.onchange = start; });
+    // Opened from a container's "Previous logs" button: start on that container's previous run.
+    const preset = tab.preset; tab.preset = null;
+    if (preset) {
+      if (preset.container) $('container').innerHTML += `<option selected>${esc(preset.container)}</option>`;
+      if (preset.previous) $('previous').checked = true;
+    }
     $('wrap').onchange = () => out.classList.toggle('wrap', $('wrap').checked);
     try { if (localStorage.getItem('buddy.logs.ts') === '0') $('ts').checked = false; } catch { /* storage unavailable */ }
     $('ts').onchange = () => { try { localStorage.setItem('buddy.logs.ts', $('ts').checked ? '1' : '0'); } catch { /* ignore */ } renderAll(); };

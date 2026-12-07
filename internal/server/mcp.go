@@ -61,7 +61,7 @@ type mcpTool struct {
 var (
 	pCluster  = mcpParam{Name: "cluster", Desc: "Cluster name from list_clusters.", Type: "string", Required: true}
 	pClusters = mcpParam{Name: "cluster", Desc: "Cluster names, comma-separated. Empty: all monitored clusters.", Type: "string"}
-	pKind     = mcpParam{Name: "kind", Desc: "Kind id from list_kinds, e.g. pods, deployments, nodes, ingresses.", Type: "string", Required: true}
+	pKind     = mcpParam{Name: "kind", Desc: "Kind id from list_kinds (e.g. pods, deployments, nodes, ingresses), a custom resource id from list_custom_resource_types (e.g. example.com/widgets), or crds for CustomResourceDefinitions.", Type: "string", Required: true}
 	pNS       = mcpParam{Name: "namespace", Desc: "Namespace (leave out for cluster-scoped kinds such as nodes).", Type: "string"}
 	pName     = mcpParam{Name: "name", Desc: "Object name.", Type: "string", Required: true}
 )
@@ -96,6 +96,10 @@ var mcpTools = []mcpTool{
 	{Name: "describe_resource", Path: "/api/describe",
 		Desc:   "The text `kubectl describe` prints for one resource. Asks the cluster now.",
 		Params: []mcpParam{pCluster, pKind, pNS, pName}},
+	{Name: "get_object_events", Path: "/api/object-events",
+		Desc: "Every event about a pod, or about a workload (deployments, statefulsets, daemonsets, jobs) with its ReplicaSets and pods, " +
+			"Normal and Warning, newest first. Asks the cluster now; Kubernetes keeps events for about an hour.",
+		Params: []mcpParam{pCluster, {Name: "kind", Desc: "pods, deployments, statefulsets, daemonsets or jobs.", Type: "string", Required: true}, {Name: "namespace", Desc: "Namespace.", Type: "string", Required: true}, pName}},
 	{Name: "get_doctor_report", Path: "/api/doctor",
 		Desc: "The latest Doctor checkup: things that are quietly wrong (idle load balancers, dangling services, broken ingresses, unused volumes, …) with a hint for each."},
 	{Name: "get_quota_recommendations", Path: "/api/optimizer",
@@ -138,7 +142,7 @@ var mcpTools = []mcpTool{
 		Desc:   "The hosts and paths of one ingress and the services behind them.",
 		Params: []mcpParam{pCluster, {Name: "namespace", Desc: "Namespace.", Type: "string", Required: true}, pName}},
 	{Name: "list_custom_resource_types", Path: "/api/crds",
-		Desc: "Custom resource types served by the monitored clusters; their ids work as a kind in list_resources."},
+		Desc: "Custom resource types served by the monitored clusters. Their ids work as the kind in list_resources, get_object and describe_resource; use kind crds to read the definitions themselves."},
 	{Name: "search_collected_logs", Path: "/api/collected-logs",
 		Desc: "Search past container logs that k8s-buddy collected on this computer (only namespaces the user chose in Settings → Log collection). " +
 			"Returns the newest matching lines, newest first; `more` says older ones match too (page back with until set to the last line's time). " +

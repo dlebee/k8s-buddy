@@ -283,6 +283,44 @@ func (s *Server) Handler() http.Handler {
 		}
 		writeJSON(w, out)
 	})
+	mux.HandleFunc("GET /api/object-events", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		evs, err := s.mgr.ObjectEvents(q.Get("cluster"), q.Get("kind"), q.Get("namespace"), q.Get("name"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, evs)
+	})
+	// Quick actions from the resource drawer. The page asks before calling them.
+	mux.HandleFunc("POST /api/pod/delete", func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Cluster, Namespace, Name string }
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := s.mgr.DeletePod(req.Cluster, req.Namespace, req.Name); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST /api/scale", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Cluster, Kind, Namespace, Name string
+			Replicas                       int32
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		prev, err := s.mgr.Scale(req.Cluster, req.Kind, req.Namespace, req.Name, req.Replicas)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, map[string]int32{"previous": prev, "replicas": req.Replicas})
+	})
 	// Reads a Helm release's user-supplied values on an explicit click (never in the background).
 	mux.HandleFunc("POST /api/helm/values", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
