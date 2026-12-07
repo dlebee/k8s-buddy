@@ -122,7 +122,11 @@ func (c *cluster) helmReleasesFromWorkloads() map[string]helmRelease {
 		if r.status == "" {
 			r.status = "unknown"
 		}
-		if ts := m.GetCreationTimestamp().Time; ts.After(r.updated) {
+		ts := m.GetCreationTimestamp().Time
+		if w, ok := c.helmWrites.Load(m.GetUID()); ok && w.(time.Time).After(ts) {
+			ts = w.(time.Time) // last helm upgrade that changed it
+		}
+		if ts.After(r.updated) {
 			r.updated = ts
 		}
 		if r.chart == "" {
@@ -320,7 +324,7 @@ func (c *cluster) ensureCRDWatchers() {
 		}
 		gi := c.dynf.ForResource(res.gvr())
 		inf := gi.Informer()
-		_ = inf.SetTransform(stripManagedFields)
+		_ = inf.SetTransform(c.stripManagedFields)
 		_ = inf.SetWatchErrorHandler(func(_ *cache.Reflector, err error) { c.watchFailed(w.resource, err) })
 		c.informers[w.id] = inf
 		if c.dynListers == nil {

@@ -123,6 +123,7 @@ type cluster struct {
 	ingresses      networkinglisters.IngressLister
 	ingressClasses networkinglisters.IngressClassLister
 	helm           cache.GenericLister
+	helmWrites     sync.Map // types.UID → time.Time, see stripManagedFields
 	dynf           dynamicinformer.DynamicSharedInformerFactory
 	dynListers     map[string]cache.GenericLister
 	disc           discoveryCache
@@ -352,15 +353,34 @@ func (c *cluster) watchFailed(resource string, err error) {
 	}
 }
 
-func stripManagedFields(obj any) (any, error) {
+// stripManagedFields drops managedFields to save memory. For objects Helm manages it first notes
+// when the helm client last wrote them: without access to Helm's storage secrets, that is the only
+// sign of an upgrade (creation time stays the same through upgrades).
+func (c *cluster) stripManagedFields(obj any) (any, error) {
 	if acc, err := meta.Accessor(obj); err == nil {
+		if acc.GetLabels()["app.kubernetes.io/managed-by"] == "Helm" {
+			if t := helmWriteTime(acc.GetManagedFields()); !t.IsZero() {
+				c.helmWrites.Store(acc.GetUID(), t)
+			}
+		}
 		acc.SetManagedFields(nil)
 	}
 	return obj, nil
 }
 
+// helmWriteTime is the latest time the helm client (field manager "helm") wrote an object.
+func helmWriteTime(fields []metav1.ManagedFieldsEntry) time.Time {
+	var t time.Time
+	for _, f := range fields {
+		if f.Manager == "helm" && f.Time != nil && f.Time.After(t) {
+			t = f.Time.Time
+		}
+	}
+	return t
+}
+
 func (c *cluster) startInformers(ctx context.Context, cs kubernetes.Interface) {
-	tr := informers.WithTransform(stripManagedFields)
+	tr := informers.WithTransform(c.stripManagedFields)
 	f := informers.NewSharedInformerFactoryWithOptions(cs, 0, tr, informers.WithTweakListOptions(longWatch))
 	ef := informers.NewSharedInformerFactoryWithOptions(cs, 0, tr,
 		informers.WithTweakListOptions(func(o *metav1.ListOptions) { o.FieldSelector = "type=Warning"; longWatch(o) }))
@@ -501,7 +521,7 @@ func (c *cluster) ensureLazy(resource string) {
 	var f informers.SharedInformerFactory
 	switch resource {
 	case "configmaps":
-		f = informers.NewSharedInformerFactoryWithOptions(c.cs, 0, informers.WithTransform(stripManagedFields), informers.WithTweakListOptions(longWatch))
+		f = informers.NewSharedInformerFactoryWithOptions(c.cs, 0, informers.WithTransform(c.stripManagedFields), informers.WithTweakListOptions(longWatch))
 		cm := f.Core().V1().ConfigMaps()
 		inf, c.configmaps = cm.Informer(), cm.Lister()
 	default:
