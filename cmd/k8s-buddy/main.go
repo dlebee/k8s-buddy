@@ -161,6 +161,7 @@ func run(log *slog.Logger, headless, openOverview bool, kubeconfig, dataDir stri
 		Log: log,
 	}, headless)
 	srv.SetActions(driver)
+	driver.SetAppSwitcher(initial.AppSwitcher)
 
 	var lastShow, lastUpdateCheck atomic.Bool
 	lastShow.Store(initial.ShowCharacter)
@@ -173,6 +174,7 @@ func run(log *slog.Logger, headless, openOverview bool, kubeconfig, dataDir stri
 		if lastShow.Swap(s.ShowCharacter) != s.ShowCharacter {
 			driver.SetCharacterVisible(s.ShowCharacter)
 		}
+		driver.SetAppSwitcher(s.AppSwitcher)
 	})
 
 	go mgr.Run(ctx)

@@ -20,8 +20,11 @@ static NSMenu *gMenu;
 static BOOL gDragging;
 static BOOL gInspectable;
 static NSTimeInterval gPanelAutoHiddenAt;
+static int gAppSwitcher;
+static BOOL gOverviewOpen; // open, minimized included
 
 static void togglePanel(void);
+static void applyAppSwitcher(void);
 static void showOverview(NSString *tab);
 static void setCharacterVisible(BOOL visible, BOOL notify);
 
@@ -87,6 +90,17 @@ static NSRect hitRectOnScreen(void) {
 - (void)toggleCharacter:(id)sender { setCharacterVisible(!gCharWin.isVisible, YES); }
 - (void)reloadOverview:(id)sender { [gOverviewView reload]; }
 - (void)quit:(id)sender { [NSApp terminate:nil]; }
+- (void)windowWillClose:(NSNotification *)n {
+    if (n.object == gOverviewWin) {
+        gOverviewOpen = NO;
+        applyAppSwitcher();
+    }
+}
+// Clicking the Dock icon (shown when Settings puts the app there) opens the overview.
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible {
+    showOverview(nil);
+    return NO;
+}
 - (void)menuNeedsUpdate:(NSMenu *)menu {
     [[menu itemWithTag:10] setTitle:(gCharWin.isVisible ? @"Hide Buddy" : @"Show Buddy")];
 }
@@ -223,6 +237,16 @@ static void togglePanel(void) {
     [gPanelWin makeKeyAndOrderFront:nil];
 }
 
+// Where the app shows (Settings → Alerts & buddy): 0 the menu bar only, 1 also in the Dock and
+// Cmd-Tab while the overview is open, 2 always. Menu bar only is an accessory app: switching away
+// from the overview leaves no way to Cmd-Tab back to it.
+
+static void applyAppSwitcher(void) {
+    BOOL regular = gAppSwitcher == 2 || (gAppSwitcher == 1 && gOverviewOpen);
+    NSApplicationActivationPolicy want = regular ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory;
+    if (NSApp.activationPolicy != want) [NSApp setActivationPolicy:want];
+}
+
 static void showOverview(NSString *tab) {
     if (gPanelWin.isVisible) [gPanelWin orderOut:nil];
     if (!gOverviewWin) {
@@ -234,6 +258,7 @@ static void showOverview(NSString *tab) {
                                                        defer:NO];
         gOverviewWin.title = @"k8s-buddy";
         gOverviewWin.releasedWhenClosed = NO;
+        gOverviewWin.delegate = gController;
         gOverviewWin.backgroundColor = [NSColor colorWithRed:0.043 green:0.055 blue:0.078 alpha:1];
         gOverviewWin.minSize = NSMakeSize(720, 420);
         [gOverviewWin center];
@@ -245,6 +270,8 @@ static void showOverview(NSString *tab) {
         [gOverviewView evaluateJavaScript:[NSString stringWithFormat:@"window.buddyShowTab && buddyShowTab('%@')", tab]
                         completionHandler:nil];
     }
+    gOverviewOpen = YES;
+    applyAppSwitcher();
     [NSApp activateIgnoringOtherApps:YES];
     [gOverviewWin makeKeyAndOrderFront:nil];
 }
@@ -355,6 +382,13 @@ void buddy_hide_panel(void) {
 
 void buddy_set_character_visible(int visible) {
     dispatch_async(dispatch_get_main_queue(), ^{ setCharacterVisible(visible != 0, NO); });
+}
+
+void buddy_set_app_switcher(int mode) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        gAppSwitcher = mode;
+        applyAppSwitcher();
+    });
 }
 
 void buddy_quit(void) {

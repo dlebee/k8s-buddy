@@ -47,6 +47,9 @@ type Settings struct {
 	MutedOOMs map[string]time.Time `json:"mutedOoms,omitempty"`
 	// UpdateCheck is "on" (default) to ask GitHub twice a day whether a newer release is out, or "off".
 	UpdateCheck string `json:"updateCheck"`
+	// AppSwitcher is where the app shows on macOS: "menubar" (default: the menu bar only),
+	// "open" (also in the Dock and Cmd-Tab while the overview window is open) or "always".
+	AppSwitcher string `json:"appSwitcher"`
 	// MCP is the optional local MCP server that lets AI tools read what k8s-buddy knows.
 	MCP MCP `json:"mcp"`
 	// LogCollection keeps the logs of chosen namespaces on this computer. Off unless turned on.
@@ -216,6 +219,9 @@ func (s *Settings) normalize() {
 		}
 	}
 	l.Namespaces = nss
+	if s.AppSwitcher != "open" && s.AppSwitcher != "always" {
+		s.AppSwitcher = "menubar"
+	}
 	if s.UpdateCheck != "off" {
 		s.UpdateCheck = "on"
 	}

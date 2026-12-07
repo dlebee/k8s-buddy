@@ -33,6 +33,8 @@ type Driver interface {
 	TogglePanel()
 	HidePanel()
 	SetCharacterVisible(bool)
+	// SetAppSwitcher sets where the app shows: "menubar", "open" or "always" (see config).
+	SetAppSwitcher(mode string)
 	Quit()
 }
 
@@ -69,6 +71,7 @@ func (h *headless) SetTray(string, string)   {}
 func (h *headless) TogglePanel()             {}
 func (h *headless) HidePanel()               {}
 func (h *headless) SetCharacterVisible(bool) {}
+func (h *headless) SetAppSwitcher(string)    {}
 
 func (h *headless) ShowOverview(tab string) {
 	u := h.o.OverviewURL

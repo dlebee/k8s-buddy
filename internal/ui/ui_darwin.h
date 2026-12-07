@@ -8,5 +8,6 @@ void buddy_toggle_panel(void);
 void buddy_hide_panel(void);
 void buddy_set_character_visible(int visible);
 void buddy_quit(void);
+void buddy_set_app_switcher(int mode);
 
 #endif

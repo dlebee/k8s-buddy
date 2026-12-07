@@ -68,6 +68,17 @@ func (n *native) HidePanel()                 { C.buddy_hide_panel() }
 func (n *native) SetCharacterVisible(v bool) { C.buddy_set_character_visible(cbool(v)) }
 func (n *native) Quit()                      { C.buddy_quit() }
 
+func (n *native) SetAppSwitcher(mode string) {
+	m := 0
+	switch mode {
+	case "open":
+		m = 1
+	case "always":
+		m = 2
+	}
+	C.buddy_set_app_switcher(C.int(m))
+}
+
 //export goBuddyWillTerminate
 func goBuddyWillTerminate() {
 	if active != nil && active.o.OnQuit != nil {

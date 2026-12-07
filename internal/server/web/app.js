@@ -1001,6 +1001,8 @@ async function settings(params) {
       <div class="row" data-tab="alerts"><div class="lbl"><b>Buddy</b><span>The floating character on your screen.</span></div>
         <div><label class="toggle" style="color:var(--text)"><input type="checkbox" id="showCharacter" ${s.showCharacter ? 'checked' : ''}> Show the buddy</label><br>
           <label class="toggle" style="color:var(--text);margin-top:6px"><input type="checkbox" id="showBubble" ${s.showBubble ? 'checked' : ''}> Show a speech bubble when nudging</label></div></div>
+      ${/Mac/.test(navigator.userAgent) ? `<div class="row" data-tab="alerts"><div class="lbl"><b>Dock and Cmd-Tab</b><span>Where k8s-buddy shows besides the menu bar. In the Dock, you can Cmd-Tab back to the overview after switching away.</span></div>
+        <select class="input" id="appSwitcher" style="width:auto">${[['menubar', 'Menu bar only (default)'], ['open', 'Dock and Cmd-Tab while the overview is open'], ['always', 'Always in the Dock and Cmd-Tab']].map(([v, l]) => `<option value="${v}" ${v === (s.appSwitcher || 'menubar') ? 'selected' : ''}>${l}</option>`).join('')}</select></div>` : ''}
       <div class="row" data-tab="alerts"><div class="lbl"><b>Snooze & history</b><span>How long "Snooze" hides an alert, and how many alerts to remember.</span></div>
         <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center">
           <label class="toggle" style="color:var(--text)">Snooze for <input class="input" type="number" id="snoozeHours" min="1" max="168" value="${s.snoozeHours}" style="width:80px"> hours</label>
@@ -1208,6 +1210,7 @@ async function settings(params) {
       kubeconfig: view.querySelector('#kubeconfig').value.trim(),
       showBubble: view.querySelector('#showBubble').checked,
       showCharacter: view.querySelector('#showCharacter').checked,
+      appSwitcher: view.querySelector('#appSwitcher')?.value || s.appSwitcher || 'menubar',
       snoozeHours: +view.querySelector('#snoozeHours').value,
       historySize: +view.querySelector('#historySize').value,
       usageHistory: view.querySelector('#usageHistory').checked,
