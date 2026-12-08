@@ -503,13 +503,16 @@ function openDrawer({ eyebrow, title, tabs }) {
     body.querySelectorAll('[data-copy]').forEach((b) => b.onclick = () => copyCmd(b.dataset.copy));
     body.querySelectorAll('[data-azure-login]').forEach((b) => b.onclick = () => { startAzureLogin(); closeDrawer(); });
   };
+  // A tab whose load failed shows an error message, so its bind (written for the real content) is
+  // skipped: it would look for elements that aren't there.
+  const failed = (e) => `<div class="empty" style="color:var(--bad)">${esc(e.message)}</div>`;
   const paint = (t) => {
     body.innerHTML = t.html;
     bind();
-    t.bind?.(body);
+    if (!t.failed) t.bind?.(body);
     drawerCleanup = t.cleanup || null;
   };
-  let active = 0, refreshing = false;
+  let active = 0, refreshing = false, queued = false;
   const show = async (i) => {
     runDrawerCleanup();
     active = i;
@@ -519,33 +522,45 @@ function openDrawer({ eyebrow, title, tabs }) {
     body.scrollTop = 0;
     if (t.load && t.html == null) {
       body.innerHTML = '<div class="empty">Loading…</div>';
-      try { t.html = await t.load(); } catch (e) { t.html = `<div class="empty" style="color:var(--bad)">${esc(e.message)}</div>`; }
+      try { t.html = await t.load(); t.failed = false; } catch (e) { t.html = failed(e); t.failed = true; }
       if (seq !== drawerSeq || !tabsEl.querySelector(`button[data-i="${i}"].on`)) return;
     }
     paint(t);
   };
-  // busy: the user is in the middle of something a re-render would throw away (a revealed secret,
-  // shown Helm values, an open picker, a field with focus). Auto refresh waits for the next tick.
-  const busy = () => document.querySelector('.rv-menu')
-    || body.querySelector('.sv-val:not([hidden]), [data-hv-out]:not(:empty)')
-    || (body.contains(document.activeElement) && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName));
+  // busy: the user is in the middle of something a re-render would throw away: a revealed secret,
+  // shown Helm values, an open picker or question, the Scale form, a field with focus, or text they
+  // are selecting. Auto refresh waits for the next tick.
+  const busy = () => {
+    if (document.querySelector('.rv-menu, .ask-modal')) return true;
+    if (body.querySelector('.sv-val:not([hidden]), [data-hv-out]:not(:empty), [data-scale]')) return true;
+    const a = document.activeElement;
+    if (body.contains(a) && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)) return true;
+    const sel = getSelection();
+    return !!sel && !sel.isCollapsed && body.contains(sel.anchorNode);
+  };
   drawerRefresh = async ({ auto = false } = {}) => {
     const i = active, t = tabs[i];
-    if (!t.load || t.html == null || refreshing || (auto && (!t.live || busy()))) return;
+    if (!t.load || t.html == null || (auto && (!t.live || busy()))) return;
+    // A click while a timer refresh is running is kept and runs right after it, as a full refresh.
+    if (refreshing) { if (!auto) { queued = true; refreshBtn.classList.add('spin'); } return; }
     refreshing = true;
     if (!auto) refreshBtn.classList.add('spin');
-    let html;
-    try { html = await t.load({ ifChanged: auto }); } catch (e) { html = auto ? null : `<div class="empty" style="color:var(--bad)">${esc(e.message)}</div>`; }
+    let html, bad = false;
+    try { html = await t.load({ ifChanged: auto }); } catch (e) { if (!auto) { html = failed(e); bad = true; } }
     refreshing = false;
     refreshBtn.classList.remove('spin');
-    if (seq !== drawerSeq || active !== i || html == null || (auto && busy())) return;
-    // A manual refresh also drops the other tabs' cached content, so they load again when opened.
-    if (!auto) tabs.forEach((x, j) => { if (j !== i && x.load) x.html = null; });
-    t.html = html;
-    const top = body.scrollTop;
-    runDrawerCleanup();
-    paint(t);
-    body.scrollTop = top;
+    const stale = seq !== drawerSeq || active !== i;
+    if (!stale && html != null && !(auto && busy())) {
+      // A manual refresh also drops the other tabs' cached content, so they load again when opened.
+      if (!auto) tabs.forEach((x, j) => { if (j !== i && x.load) x.html = null; });
+      t.html = html;
+      t.failed = bad;
+      const top = body.scrollTop;
+      runDrawerCleanup();
+      paint(t);
+      body.scrollTop = top;
+    }
+    if (queued) { queued = false; if (seq === drawerSeq) drawerRefresh(); }
   };
   // ↻ also refreshes the list behind the drawer, so both show the same moment.
   refreshBtn.onclick = () => { drawerRefresh?.(); if (current === 'resources') resources.refresh?.(); };
@@ -561,7 +576,8 @@ function openDrawer({ eyebrow, title, tabs }) {
   show(0);
   drawer.hidden = false;
 }
-function closeDrawer() { runDrawerCleanup(); drawerRefresh = null; drawer.hidden = true; }
+// Bumping drawerSeq makes a load still in flight for the closed drawer drop its result.
+function closeDrawer() { runDrawerCleanup(); drawerRefresh = null; drawerSeq++; drawer.hidden = true; }
 
 // The drawer's width follows the grip on its left edge and is remembered between sessions.
 (() => {
@@ -720,7 +736,8 @@ function routingTab(cluster, namespace, name) {
 const objectQuery = (kind, t) => new URLSearchParams({ cluster: t.cluster, kind, namespace: t.namespace || '', name: t.name });
 
 // summaryFingerprint identifies what a summary shows, leaving out fields that tick without a real
-// change: resourceVersion, node heartbeats and an event's relative "last seen" column.
+// change (resourceVersion, node heartbeats). Events count by name and count (cols[2]); their age is
+// worked out when drawn, so it isn't part of the fingerprint.
 const summaryFingerprint = (d, events) => JSON.stringify([d, (events || []).map((e) => [e.name, e.cols?.[2]])],
   (k, v) => (k === 'resourceVersion' || k === 'lastHeartbeatTime' ? undefined : v));
 
