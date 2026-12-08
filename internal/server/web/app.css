@@ -191,6 +191,9 @@ pre.yaml { white-space: pre; overflow: auto; max-height: none; }
 .drawer-panel { position: absolute; top: 0; right: 0; bottom: 0; width: min(var(--drawer-w, 720px), 96vw); background: var(--surface); box-shadow: var(--shadow-lg); display: flex; flex-direction: column; animation: slide .2s ease-out; }
 .drawer-head { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; padding: 18px 20px 10px; }
 .drawer-head h2 { margin: 2px 0 0; font-size: 17px; word-break: break-all; }
+.drawer-btns { display: flex; gap: 6px; flex-shrink: 0; }
+.icon-btn:disabled { opacity: .4; cursor: default; }
+.icon-btn.spin { animation: spin .8s linear infinite; }
 .eyebrow { color: var(--muted); font-size: 12px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .tabs { display: flex; gap: 4px; padding: 0 20px; border-bottom: 1px solid var(--border); }
 .tabs button { border: 0; background: none; padding: 9px 10px; cursor: pointer; color: var(--muted); border-bottom: 2px solid transparent; font-weight: 500; }
