@@ -499,9 +499,11 @@ function openDrawer({ eyebrow, title, tabs }) {
   const body = document.getElementById('dBody');
   const refreshBtn = document.getElementById('dRefresh');
   tabsEl.innerHTML = tabs.map((t, i) => `<button data-i="${i}" class="${i === 0 ? 'on' : ''}">${esc(t.label)}</button>`).join('');
+  codeQuery = '';
   const bind = () => {
     body.querySelectorAll('[data-copy]').forEach((b) => b.onclick = () => copyCmd(b.dataset.copy));
     body.querySelectorAll('[data-azure-login]').forEach((b) => b.onclick = () => { startAzureLogin(); closeDrawer(); });
+    bindCodeSearch(body);
   };
   // A tab whose load failed shows an error message, so its bind (written for the real content) is
   // skipped: it would look for elements that aren't there.
@@ -603,6 +605,11 @@ function closeDrawer() { runDrawerCleanup(); drawerRefresh = null; drawerSeq++; 
 drawer.querySelectorAll('[data-close]').forEach((el) => el.onclick = closeDrawer);
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !drawer.hidden) closeDrawer();
+  // Cmd/Ctrl+F in a drawer tab with searchable text focuses its search box.
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f' && !drawer.hidden) {
+    const s = document.querySelector('#dBody [data-cs-input]');
+    if (s) { e.preventDefault(); s.focus(); s.select(); }
+  }
   if (e.key === '/' && current === 'resources' && document.activeElement?.tagName !== 'INPUT') { e.preventDefault(); view.querySelector('#fQ')?.focus(); }
 });
 
@@ -688,11 +695,79 @@ const KIND_IDS = {
   Certificate: 'cr:cert-manager.io/certificates', Issuer: 'cr:cert-manager.io/issuers', ClusterIssuer: 'cr:cert-manager.io/clusterissuers',
 };
 
+// codeView shows read-only text (YAML, describe output) with a search bar and Copy; openDrawer's
+// bind wires the search up (bindCodeSearch).
+const codeView = (text) => `<div class="cs-bar">
+    <input class="input cs-input" data-cs-input type="search" placeholder="Search" title="Enter: next · Shift+Enter: previous · Esc: clear" spellcheck="false" autocomplete="off">
+    <span class="muted cs-count" data-cs-count></span>
+    <button class="btn sm" data-cs-prev title="Previous match (Shift+Enter)" disabled>↑</button>
+    <button class="btn sm" data-cs-next title="Next match (Enter)" disabled>↓</button>
+    <button class="btn sm" data-copy="${esc(text)}">Copy</button>
+  </div><pre class="code yaml" data-cs-text>${esc(text)}</pre>`;
+
+// The search text is kept across ↻ and tab switches within one drawer, and cleared when a drawer opens.
+let codeQuery = '';
+const MAX_CODE_HITS = 5000;
+function bindCodeSearch(root) {
+  const input = root.querySelector('[data-cs-input]');
+  if (!input) return;
+  const pre = root.querySelector('[data-cs-text]'), count = root.querySelector('[data-cs-count]');
+  const prev = root.querySelector('[data-cs-prev]'), next = root.querySelector('[data-cs-next]');
+  const text = pre.textContent;
+  // Case-insensitive, unless lowercasing changes the length (some Unicode letters do), which would
+  // shift the match offsets: then search as typed.
+  const folds = text.toLowerCase().length === text.length;
+  const hay = folds ? text.toLowerCase() : text;
+  let hits = [], cur = -1, capped = false;
+  const go = (i, scroll = true) => {
+    if (!hits.length) return;
+    hits[cur]?.classList.remove('on');
+    cur = (i + hits.length) % hits.length;
+    hits[cur].classList.add('on');
+    if (scroll) hits[cur].scrollIntoView({ block: 'center', inline: 'nearest' });
+    count.textContent = `${cur + 1} / ${hits.length}${capped ? '+' : ''}`;
+  };
+  const run = (scroll = true) => {
+    const q = input.value;
+    codeQuery = q;
+    hits = []; cur = -1; capped = false;
+    if (!q) { pre.textContent = text; count.textContent = ''; prev.disabled = next.disabled = true; return; }
+    const needle = folds ? q.toLowerCase() : q;
+    let html = '', from = 0, n = 0;
+    for (let at = hay.indexOf(needle); at !== -1; at = hay.indexOf(needle, at + needle.length)) {
+      if (n++ >= MAX_CODE_HITS) { capped = true; break; }
+      html += esc(text.slice(from, at)) + `<mark class="cs-hit">${esc(text.slice(at, at + needle.length))}</mark>`;
+      from = at + needle.length;
+    }
+    pre.innerHTML = html + esc(text.slice(from));
+    hits = [...pre.querySelectorAll('mark.cs-hit')];
+    prev.disabled = next.disabled = !hits.length;
+    if (hits.length) go(0, scroll); else count.textContent = 'no matches';
+  };
+  // Typing searches after a short pause. Enter and Esc cancel that pending search: otherwise it
+  // would fire after a quick Enter, Enter and jump back to the first match.
+  let pending;
+  input.oninput = () => { clearTimeout(pending); pending = setTimeout(() => run(), 120); };
+  input.onkeydown = (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      clearTimeout(pending);
+      if (input.value !== codeQuery) run();
+      else go(cur + (e.shiftKey ? -1 : 1));
+    } else if (e.key === 'Escape' && input.value) {
+      // First Esc clears the search; the next one reaches the document handler and closes the drawer.
+      e.preventDefault(); e.stopPropagation();
+      clearTimeout(pending);
+      input.value = ''; run();
+    }
+  };
+  prev.onclick = () => go(cur - 1);
+  next.onclick = () => go(cur + 1);
+  if (codeQuery) { input.value = codeQuery; run(false); }
+}
+
 function describeTab(kindId, target) {
-  return { label: 'Describe', load: async () => {
-    const text = await describeText(kindId, target);
-    return `<div style="display:flex;justify-content:flex-end;margin-bottom:8px"><button class="btn sm" data-copy="${esc(text)}">Copy</button></div><pre class="code yaml">${esc(text)}</pre>`;
-  } };
+  return { label: 'Describe', load: async () => codeView(await describeText(kindId, target)) };
 }
 
 // routingTab draws every ingress that shares a host with the given one: which is served, which is
@@ -839,7 +914,7 @@ async function resourceDrawer(kind, r, columns) {
     { label: kind === 'helm' ? 'Release' : 'YAML', load: async () => {
       const x = yamlFrom || await api('/api/resource?' + objectQuery(kind, r));
       yamlFrom = null;
-      return `<div style="display:flex;justify-content:flex-end;margin-bottom:8px"><button class="btn sm" data-copy="${esc(x.yaml)}">Copy</button></div><pre class="code yaml">${esc(x.yaml)}</pre>`;
+      return codeView(x.yaml);
     } },
     consoleTab(d.commands, r.cluster, r.namespace),
   );
