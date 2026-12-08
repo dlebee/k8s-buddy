@@ -606,7 +606,8 @@ drawer.querySelectorAll('[data-close]').forEach((el) => el.onclick = closeDrawer
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !drawer.hidden) closeDrawer();
   // Cmd/Ctrl+F in a drawer tab with searchable text focuses its search box.
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f' && !drawer.hidden) {
+  // Not while a question is open over the page: focus would go behind it.
+  if ((e.metaKey || e.ctrlKey) && e.key?.toLowerCase() === 'f' && !drawer.hidden && !document.querySelector('.ask-modal')) {
     const s = document.querySelector('#dBody [data-cs-input]');
     if (s) { e.preventDefault(); s.focus(); s.select(); }
   }
@@ -698,7 +699,7 @@ const KIND_IDS = {
 // codeView shows read-only text (YAML, describe output) with a search bar and Copy; openDrawer's
 // bind wires the search up (bindCodeSearch).
 const codeView = (text) => `<div class="cs-bar">
-    <input class="input cs-input" data-cs-input type="search" placeholder="Search" title="Enter: next · Shift+Enter: previous · Esc: clear" spellcheck="false" autocomplete="off">
+    <input class="input cs-input" data-cs-input type="search" placeholder="Search" aria-label="Search this text" title="Enter: next · Shift+Enter: previous · Esc: clear" spellcheck="false" autocomplete="off">
     <span class="muted cs-count" data-cs-count></span>
     <button class="btn sm" data-cs-prev title="Previous match (Shift+Enter)" disabled>↑</button>
     <button class="btn sm" data-cs-next title="Next match (Enter)" disabled>↓</button>
@@ -708,7 +709,11 @@ const codeView = (text) => `<div class="cs-bar">
 // The search text is kept across ↻ and tab switches within one drawer, and cleared when a drawer opens.
 let codeQuery = '';
 const MAX_CODE_HITS = 5000;
+// The typing pause timer is shared, so painting another tab (or drawer) cancels a search still
+// pending for the old one, which would otherwise run on the detached pane and change codeQuery.
+let codeSearchTimer = 0;
 function bindCodeSearch(root) {
+  clearTimeout(codeSearchTimer);
   const input = root.querySelector('[data-cs-input]');
   if (!input) return;
   const pre = root.querySelector('[data-cs-text]'), count = root.querySelector('[data-cs-count]');
@@ -742,27 +747,34 @@ function bindCodeSearch(root) {
     pre.innerHTML = html + esc(text.slice(from));
     hits = [...pre.querySelectorAll('mark.cs-hit')];
     prev.disabled = next.disabled = !hits.length;
-    if (hits.length) go(0, scroll); else count.textContent = 'no matches';
+    if (!hits.length) count.textContent = 'no matches';
+    else if (scroll) go(0);
+    // A search carried over from another tab isn't on any match yet: the first step lands on the
+    // first (or, going back, the last) match instead of skipping it.
+    else count.textContent = `${hits.length}${capped ? '+' : ''} match${hits.length === 1 ? '' : 'es'}`;
   };
-  // Typing searches after a short pause. Enter and Esc cancel that pending search: otherwise it
-  // would fire after a quick Enter, Enter and jump back to the first match.
-  let pending;
-  input.oninput = () => { clearTimeout(pending); pending = setTimeout(() => run(), 120); };
+  // Typing searches after a short pause. Enter, Esc and ↑/↓ cancel that pending search and run it
+  // now: otherwise it would fire after the step and jump back to the first match.
+  const step = (d) => {
+    clearTimeout(codeSearchTimer);
+    if (input.value !== codeQuery) return run();
+    if (cur < 0) go(d > 0 ? 0 : hits.length - 1); else go(cur + d);
+  };
+  input.oninput = () => { clearTimeout(codeSearchTimer); codeSearchTimer = setTimeout(() => run(), 120); };
   input.onkeydown = (e) => {
+    if (e.isComposing || e.keyCode === 229) return; // Enter that confirms IME input isn't a search step
     if (e.key === 'Enter') {
       e.preventDefault();
-      clearTimeout(pending);
-      if (input.value !== codeQuery) run();
-      else go(cur + (e.shiftKey ? -1 : 1));
+      step(e.shiftKey ? -1 : 1);
     } else if (e.key === 'Escape' && input.value) {
       // First Esc clears the search; the next one reaches the document handler and closes the drawer.
       e.preventDefault(); e.stopPropagation();
-      clearTimeout(pending);
+      clearTimeout(codeSearchTimer);
       input.value = ''; run();
     }
   };
-  prev.onclick = () => go(cur - 1);
-  next.onclick = () => go(cur + 1);
+  prev.onclick = () => step(-1);
+  next.onclick = () => step(1);
   if (codeQuery) { input.value = codeQuery; run(false); }
 }
 
