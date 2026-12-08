@@ -24,13 +24,14 @@ app, and replace it.
 
 ## How we work
 
-This is how changes have been made so far. Follow it unless the maintainer says otherwise.
+This is how changes have been made so far. Follow it unless the project owner says otherwise.
 
 ### Scope
 
 - Fix the real problem that was reported. Don't add options, settings or features nobody asked for.
-- Changes from the maintainer go straight to `main` as focused commits. Outside contributions come in
-  as pull requests.
+- Every change goes through a pull request: branch from `main`, keep it focused, and wait for CI and
+  a review before it merges. Only the project owner (dlebee) pushes to `main` directly. Maintainers and
+  their agents never do.
 - A user-visible change also updates the README section that describes it.
 
 ### Code
@@ -47,14 +48,21 @@ This is how changes have been made so far. Follow it unless the maintainer says 
 "Done" means you watched it work, not that it compiles.
 
 1. Run `go vet ./...`, `go test ./...` and the `node --check` step from CONTRIBUTING.
-2. Reproduce on a throwaway k3s cluster (see the README), never on a real one. Use made-up names like
-   `buddy-demo`, `web` and `shop`.
+2. Test on a local throwaway cluster, never on a real one: k3s in Docker (see the README) or
+   minikube. Anything a feature needs, you create there with made-up data:
+   - deployments, ingresses and Helm releases;
+   - mocked CRDs and custom resources (a small CRD plus a few objects of it);
+   - restricted service accounts, to test what a user without access sees.
+
+   Use names like `buddy-demo`, `web`, `shop` and `widgets.example.com`. Don't copy kubectl output,
+   logs, names or screenshots from a real cluster into the repo, a PR, a commit message or release
+   notes (see the rule at the top of this file).
 3. Run a private instance so your settings and real clusters stay out of it:
    `k8s-buddy --headless --data-dir <tmp> --kubeconfig <throwaway kubeconfig>`. Drive the UI in a
    browser, through the page and the API, and check both the happy path and the failure paths: a
    request that fails, the object gone, access denied, clicks while something is loading.
 4. Remove the test containers, kubeconfigs and data dirs you created. Remove only what you created.
-5. Rebuild and relaunch the app so the maintainer can try it: `make app`, quit k8s-buddy, then
+5. Rebuild and relaunch the app so the person you work with can try it: `make app`, quit k8s-buddy, then
    `open dist/k8s-buddy.app`.
 
 ### Reviewing pull requests
@@ -80,7 +88,7 @@ Fix what it finds, verify the fixes the same way as above, and only then release
 
 ### Releasing
 
-The maintainer decides when to release. Don't push a tag without their OK.
+The project owner decides when to release. Never push a tag without their OK.
 
 1. Wait for CI and vulncheck to pass on the exact commit you're tagging
    (`gh run list --commit <full sha>`).
@@ -110,5 +118,5 @@ The maintainer decides when to release. Don't push a tag without their OK.
 
 - Never read the app's real `settings.json`: it holds the MCP key.
 - Never print or copy Secret values, Helm values or real pod logs. Verify with made-up data instead.
-- Never type a password or token for the maintainer. Tokens for your own throwaway test cluster are
+- Never type a password or token for the person you work with. Tokens for your own throwaway test cluster are
   fine.
