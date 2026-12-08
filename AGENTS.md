@@ -116,7 +116,14 @@ The project owner decides when to release. Never push a tag without their OK.
 
 ### Secrets and private data
 
+- Don't fetch Secret values until someone clicks Reveal. In the app, lists, summaries, the YAML tab,
+  Doctor checks and MCP tools show a Secret's keys only. The value of one key is fetched only when
+  the user clicks Reveal on it (a POST to `/api/secret/reveal`, never a GET or a link), and it isn't kept. Helm values (Helm stores them in Secrets) are the
+  same: load them only when the user asks to see them.
+- As an agent, don't query Secrets on a cluster yourself: no `kubectl get secret -o yaml`, no
+  `describe` that dumps data, no Helm `get values`. Ask the person you work with to look if a value
+  really matters.
 - Never read the app's real `settings.json`: it holds the MCP key.
 - Never print or copy Secret values, Helm values or real pod logs. Verify with made-up data instead.
-- Never type a password or token for the person you work with. Tokens for your own throwaway test cluster are
-  fine.
+- Never type a password or token for the person you work with. Tokens for your own throwaway test
+  cluster are fine.
