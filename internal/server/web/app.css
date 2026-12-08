@@ -149,6 +149,12 @@ td .sub { color: var(--muted); font-size: 12px; }
 
 pre.code { background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font: 12px/1.55 var(--mono); white-space: pre-wrap; word-break: break-all; margin: 0; }
 pre.yaml { white-space: pre; overflow: auto; max-height: none; }
+/* search over read-only text in drawers (YAML, Describe) */
+.cs-bar { position: sticky; top: 0; z-index: 1; display: flex; gap: 6px; align-items: center; padding-block: 4px 8px; background: var(--surface); }
+.cs-input { flex: 1; height: 28px; font-size: 12.5px; }
+.cs-count { font-size: 12px; min-width: 70px; text-align: right; white-space: nowrap; }
+mark.cs-hit { background: var(--warn-soft); color: inherit; border-radius: 2px; box-shadow: 0 0 0 1px var(--warn); }
+mark.cs-hit.on { background: var(--warn); color: #fff; }
 
 /* doctor */
 .hero { padding: 22px 24px; display: flex; gap: 20px; align-items: center; flex-wrap: wrap; background: linear-gradient(135deg, var(--accent-soft), var(--surface)); }
