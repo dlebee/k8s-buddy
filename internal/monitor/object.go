@@ -34,6 +34,13 @@ type ObjectDetail struct {
 	// SecretSizes is the decoded size in bytes of each key of a Secret (values themselves are removed).
 	SecretSizes map[string]int `json:"secretSizes,omitempty"`
 	History     []HelmRevision `json:"history,omitempty"`
+	// A Helm release's chart, from the helm.sh/chart label on its resources (Helm's own records are
+	// never decoded): name and version, plus any subcharts as "name-version" labels.
+	Chart        string   `json:"chart,omitempty"`
+	ChartVersion string   `json:"chartVersion,omitempty"`
+	Subcharts    []string `json:"subcharts,omitempty"`
+	// Images are the container images of the release's Deployments, StatefulSets and DaemonSets.
+	Images []string `json:"images,omitempty"`
 	// PodCount is the number of pods scheduled on a node.
 	PodCount *int `json:"podCount,omitempty"`
 	// Disks are the volumes attached to a node, against the attach limits its drivers advertise.
@@ -328,6 +335,19 @@ func asMap(v any) map[string]any {
 func (c *cluster) helmHistory(d ObjectDetail) (ObjectDetail, error) {
 	if !validHelmName(d.Name) || !validObjectName(d.Namespace) {
 		return d, fmt.Errorf("invalid release name")
+	}
+	r, ok := c.helmWorkloadRelease(d.Namespace, d.Name)
+	if ok {
+		d.Images = r.images
+	}
+	if ok && r.chart != "" {
+		d.Chart, d.ChartVersion = r.chartName(), r.chartVersion()
+		for l := range r.charts {
+			if l != r.chart {
+				d.Subcharts = append(d.Subcharts, l)
+			}
+		}
+		slices.Sort(d.Subcharts)
 	}
 	mc, err := metadata.NewForConfig(c.cfg)
 	if err != nil {

@@ -790,9 +790,12 @@ function helmSummary(_, ctx) {
   return `
     ${facts([
       ['Status', pill(cur.status || '?', tone(cur.status))],
+      ['Chart', ctx.chart ? esc(ctx.chart) : '–', ctx.chart ? `version ${esc(ctx.chartVersion || '?')}${ctx.subcharts?.length ? ` · subcharts ${ctx.subcharts.map(esc).join(', ')}` : ''}` : 'its resources carry no helm.sh/chart label'],
       ['Revision', String(cur.revision ?? '–'), plural(all.length, 'stored revision')],
       ['Updated', esc(ago(cur.updated)), cur.updated ? new Date(cur.updated).toLocaleString() : ''],
     ])}
+    ${ctx.images?.length ? section('Images', `<pre class="code">${esc(ctx.images.join(', '))}</pre>`,
+      `<button class="btn sm" data-copy="${esc(ctx.images.join(', '))}">Copy</button>`) : ''}
     ${section('Values', h.length ? `<div class="sv-act" style="justify-content:flex-start"><select class="lg-sel" data-hv-rev>${h.map((r, i) => `<option value="${r.revision}">revision ${r.revision}${i === 0 ? ' (current)' : ''} · ${esc(r.status)}</option>`).join('')}</select>
         <button class="btn sm" data-hv-show>Show values</button></div>
       <p class="muted rv-small">Not loaded until you click: reads the user-supplied values of one revision (like <code>helm get values</code>); manifests are never read.</p>
@@ -815,7 +818,7 @@ export const hasRichSummary = (kind) => kind in RENDERERS;
 
 // renderSummary returns { html, bind } for the drawer. d is the /api/object response, events the warning events.
 export function renderSummary(kind, d, { row, events, open, fallback, showLogs, reload }) {
-  const ctx = { row, events, pods: d.pods, services: d.services, backendPods: d.backendPods, secretSizes: d.secretSizes, history: d.history, podCount: d.podCount, disks: d.disks, base: { cluster: d.cluster, namespace: d.namespace || '' } };
+  const ctx = { row, events, pods: d.pods, services: d.services, backendPods: d.backendPods, secretSizes: d.secretSizes, history: d.history, images: d.images, chart: d.chart, chartVersion: d.chartVersion, subcharts: d.subcharts, podCount: d.podCount, disks: d.disks, base: { cluster: d.cluster, namespace: d.namespace || '' } };
   const fn = RENDERERS[kind];
   const html = fn ? `<div class="rv">${fn(d.object || {}, ctx)}</div>` : fallback;
   return {
