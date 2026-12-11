@@ -2,6 +2,9 @@ package monitor
 
 import (
 	"fmt"
+	corev1 "k8s.io/api/core/v1"
+	"path"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -44,8 +47,55 @@ type helmRelease struct {
 	namespace, name, status string
 	revision                int
 	updated                 time.Time
-	chart                   string         // from helm.sh/chart label (fallback only)
+	chart                   string         // helm.sh/chart label of the release's resources, e.g. "api-1.2.3"
+	charts                  map[string]int // every helm.sh/chart label seen on its resources (subcharts too), by count
+	images                  []string       // container images of its Deployments, StatefulSets and DaemonSets, sorted
 	workloads               []helmOwnedRes // populated when derived from labels, not secrets
+}
+
+// shortImages is the release's images without their registry path ("nginx:1.27"), for the list.
+func (r helmRelease) shortImages() string {
+	out := make([]string, len(r.images))
+	for i, img := range r.images {
+		if j := strings.LastIndex(img, "/"); j >= 0 {
+			img = img[j+1:]
+		}
+		out[i] = img
+	}
+	return strings.Join(out, ", ")
+}
+
+// chartName and chartVersion split the release's helm.sh/chart label ("name-version").
+func (r helmRelease) chartName() string    { n, _ := splitChartLabel(r.chart); return n }
+func (r helmRelease) chartVersion() string { _, v := splitChartLabel(r.chart); return v }
+
+// chartLabelRE splits a helm.sh/chart label: charts set it to "<name>-<version>" with any "+" in the
+// version replaced by "_" (labels can't hold "+"). The name may contain dashes and digits, so the
+// version starts at the first "-<digits>.<digits>" (an optional "v" first).
+var chartLabelRE = regexp.MustCompile(`^(.+?)-(v?\d+\.\d+.*)$`)
+
+func splitChartLabel(l string) (name, version string) {
+	m := chartLabelRE.FindStringSubmatch(l)
+	if m == nil {
+		return l, ""
+	}
+	return m[1], strings.ReplaceAll(m[2], "_", "+")
+}
+
+// mainChart picks the release's own chart among the labels on its resources. A chart with
+// dependencies labels the subcharts' resources with the subchart's name, so prefer a chart named like
+// the release, then the most used label (ties: alphabetical, so the pick doesn't flicker).
+func mainChart(release string, charts map[string]int) string {
+	best, bestN := "", -1
+	for l, n := range charts {
+		if name, _ := splitChartLabel(l); name == release {
+			return l
+		}
+		if n > bestN || (n == bestN && l < best) {
+			best, bestN = l, n
+		}
+	}
+	return best
 }
 
 type helmOwnedRes struct{ kind, namespace, name string }
@@ -79,7 +129,12 @@ func (c *cluster) helmReleases() []helmRelease {
 		}
 	}
 	for key, r := range c.helmReleasesFromWorkloads() {
-		if _, ok := latest[key]; !ok {
+		if cur, ok := latest[key]; ok {
+			// Helm's records are metadata only here (their payload is never read), so the chart comes
+			// from the labels on the release's resources, as in the fallback.
+			cur.chart, cur.charts, cur.images = r.chart, r.charts, r.images
+			latest[key] = cur
+		} else {
 			latest[key] = r
 		}
 	}
@@ -88,6 +143,12 @@ func (c *cluster) helmReleases() []helmRelease {
 		out = append(out, r)
 	}
 	return out
+}
+
+// helmWorkloadRelease is what the labels on a release's resources say about it (its chart).
+func (c *cluster) helmWorkloadRelease(ns, name string) (helmRelease, bool) {
+	r, ok := c.helmReleasesFromWorkloads()[ns+"/"+name]
+	return r, ok
 }
 
 // helmWorkloadFallbackReady reports whether at least one workload informer is
@@ -106,7 +167,8 @@ func (c *cluster) helmReleasesFromWorkloads() map[string]helmRelease {
 		return nil
 	}
 	out := map[string]helmRelease{}
-	add := func(kind string, m metav1.Object) {
+	imgs := map[string]map[string]bool{} // release key → its images
+	add := func(kind string, m metav1.Object, spec *corev1.PodSpec) {
 		ann := m.GetAnnotations()
 		name, ns := ann["meta.helm.sh/release-name"], ann["meta.helm.sh/release-namespace"]
 		if ns == "" {
@@ -119,6 +181,16 @@ func (c *cluster) helmReleasesFromWorkloads() map[string]helmRelease {
 		key := ns + "/" + name
 		r := out[key]
 		r.namespace, r.name = ns, name
+		if spec != nil {
+			if imgs[key] == nil {
+				imgs[key] = map[string]bool{}
+			}
+			for _, ct := range spec.Containers {
+				if ct.Image != "" {
+					imgs[key][ct.Image] = true
+				}
+			}
+		}
 		if r.status == "" {
 			r.status = "unknown"
 		}
@@ -129,8 +201,11 @@ func (c *cluster) helmReleasesFromWorkloads() map[string]helmRelease {
 		if ts.After(r.updated) {
 			r.updated = ts
 		}
-		if r.chart == "" {
-			r.chart = m.GetLabels()["helm.sh/chart"]
+		if l := m.GetLabels()["helm.sh/chart"]; l != "" {
+			if r.charts == nil {
+				r.charts = map[string]int{}
+			}
+			r.charts[l]++
 		}
 		r.workloads = append(r.workloads, helmOwnedRes{kind: kind, namespace: m.GetNamespace(), name: m.GetName()})
 		out[key] = r
@@ -138,39 +213,51 @@ func (c *cluster) helmReleasesFromWorkloads() map[string]helmRelease {
 	if c.deploys != nil {
 		if l, _ := c.deploys.List(sel); len(l) > 0 {
 			for _, x := range l {
-				add("Deployment", x)
+				add("Deployment", x, &x.Spec.Template.Spec)
 			}
 		}
 	}
 	if c.sts != nil {
 		if l, _ := c.sts.List(sel); len(l) > 0 {
 			for _, x := range l {
-				add("StatefulSet", x)
+				add("StatefulSet", x, &x.Spec.Template.Spec)
 			}
 		}
 	}
 	if c.ds != nil {
 		if l, _ := c.ds.List(sel); len(l) > 0 {
 			for _, x := range l {
-				add("DaemonSet", x)
+				add("DaemonSet", x, &x.Spec.Template.Spec)
 			}
 		}
 	}
 	if c.services != nil {
 		if l, _ := c.services.List(sel); len(l) > 0 {
 			for _, x := range l {
-				add("Service", x)
+				add("Service", x, nil)
 			}
 		}
 	}
 	if c.ingresses != nil {
 		if l, _ := c.ingresses.List(sel); len(l) > 0 {
 			for _, x := range l {
-				add("Ingress", x)
+				add("Ingress", x, nil)
 			}
 		}
 	}
 	for k, r := range out {
+		r.chart = mainChart(r.name, r.charts)
+		for img := range imgs[k] {
+			r.images = append(r.images, img)
+		}
+		// By image name, not registry, so the list reads alphabetically.
+		sort.Slice(r.images, func(i, j int) bool {
+			a, b := path.Base(r.images[i]), path.Base(r.images[j])
+			if a != b {
+				return a < b
+			}
+			return r.images[i] < r.images[j]
+		})
 		sort.Slice(r.workloads, func(i, j int) bool {
 			if r.workloads[i].kind != r.workloads[j].kind {
 				return r.workloads[i].kind < r.workloads[j].kind
@@ -210,9 +297,41 @@ func listHelm(c *cluster) []Resource {
 			rev = "?"
 		}
 		out = append(out, Resource{Namespace: r.namespace, Name: r.name, Status: r.status, Health: helmHealth(r), Created: r.updated,
-			Cols: []string{rev, r.updated.Local().Format("2006-01-02 15:04")}})
+			Cols: []string{r.chartName(), r.chartVersion(), rev, r.updated.Local().Format("2006-01-02 15:04"), r.shortImages()}})
 	}
 	return out
+}
+
+// chartYAML is the chart part of a release's detail: from its resources' helm.sh/chart labels, with
+// any subcharts listed after it.
+func chartYAML(r helmRelease) string {
+	var s string
+	if r.chart == "" {
+		s = "chart: unknown  # its resources carry no helm.sh/chart label\n"
+	} else {
+		s = fmt.Sprintf("chart: %s\nchartVersion: %s\n", r.chartName(), r.chartVersion())
+	}
+	var subs []string
+	for l := range r.charts {
+		if l != r.chart {
+			subs = append(subs, l)
+		}
+	}
+	if len(subs) > 0 {
+		sort.Strings(subs)
+		s += "subcharts:\n"
+		for _, l := range subs {
+			n, v := splitChartLabel(l)
+			s += fmt.Sprintf("  - %s %s\n", n, v)
+		}
+	}
+	if len(r.images) > 0 {
+		s += "images:\n"
+		for _, img := range r.images {
+			s += "  - " + img + "\n"
+		}
+	}
+	return s
 }
 
 func helmCmd(cluster, ns, args string) string {
@@ -235,8 +354,8 @@ func (m *Manager) helmDetail(clusterName, ns, name string) (ResourceDetail, erro
 		}
 		if len(r.workloads) == 0 {
 			// Discovered via secret: full revision info available.
-			y := fmt.Sprintf("release: %s\nnamespace: %s\nrevision: %d\nstatus: %s\nupdated: %s\nstorage: secret/sh.helm.release.v1.%s.v%d\n",
-				r.name, r.namespace, r.revision, r.status, r.updated.Format(time.RFC3339), r.name, r.revision)
+			y := fmt.Sprintf("release: %s\nnamespace: %s\n%srevision: %d\nstatus: %s\nupdated: %s\nstorage: secret/sh.helm.release.v1.%s.v%d\n",
+				r.name, r.namespace, chartYAML(r), r.revision, r.status, r.updated.Format(time.RFC3339), r.name, r.revision)
 			cmds = append(cmds, helmCmd(clusterName, ns, fmt.Sprintf("rollback %s %d", name, max(r.revision-1, 1))))
 			return ResourceDetail{Cluster: clusterName, Kind: "helm", Namespace: ns, Name: name, YAML: y, Events: []Resource{}, Commands: cmds}, nil
 		}
@@ -244,9 +363,7 @@ func (m *Manager) helmDetail(clusterName, ns, name string) (ResourceDetail, erro
 		var b strings.Builder
 		fmt.Fprintf(&b, "release: %s\nnamespace: %s\nstatus: %s  # storage secret not readable; status, revision, values and history unavailable\n",
 			r.name, r.namespace, r.status)
-		if r.chart != "" {
-			fmt.Fprintf(&b, "chart: %s\n", r.chart)
-		}
+		b.WriteString(chartYAML(r))
 		if !r.updated.IsZero() {
 			fmt.Fprintf(&b, "latestResourceUpdate: %s\n", r.updated.Format(time.RFC3339))
 		}

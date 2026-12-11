@@ -99,7 +99,7 @@ var kinds = map[string]kindSpec{
 			o, err := c.configmaps.ConfigMaps(ns).Get(n)
 			return o, "ConfigMap", err
 		}},
-	"helm":   {"helm", "Helm releases", true, []string{"Revision", "Updated"}, listHelm, nil},
+	"helm":   {"helm", "Helm releases", true, []string{"Chart", "Version", "Revision", "Updated", "Images"}, listHelm, nil},
 	"events": {"events", "Warning events", true, []string{"Object", "Message", "Count", "Last seen"}, listEvents, nil},
 }
 

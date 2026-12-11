@@ -108,7 +108,7 @@ func TestHelmDetection(t *testing.T) {
 		t.Fatalf("got %v", got)
 	}
 	for _, r := range listHelm(c) {
-		if r.Name == "ok" && (r.Status != "deployed" || r.Cols[0] != "2") {
+		if r.Name == "ok" && (r.Status != "deployed" || r.Cols[2] != "2") {
 			t.Fatalf("latest revision not picked: %+v", r)
 		}
 	}
@@ -157,8 +157,8 @@ func TestHelmFallbackFromWorkloads(t *testing.T) {
 	}
 	// List rows carry "?" revision for fallback discoveries.
 	for _, r := range listHelm(c) {
-		if r.Cols[0] != "?" {
-			t.Fatalf("fallback revision should be ?, got %q (%+v)", r.Cols[0], r)
+		if r.Cols[2] != "?" {
+			t.Fatalf("fallback revision should be ?, got %q (%+v)", r.Cols[2], r)
 		}
 	}
 }
