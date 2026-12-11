@@ -65,3 +65,22 @@ func withImages(d *appsv1.Deployment, imgs ...string) *appsv1.Deployment {
 	}
 	return d
 }
+
+// An object in another namespace that names a release in its annotations doesn't get to set that
+// release's chart or images.
+func TestHelmChartIgnoresObjectsFromOtherNamespaces(t *testing.T) {
+	now := time.Now()
+	spoof := withImages(helmDeploy("api", "other", "api-9.9.9", "fake", now), "example.com/fake:1")
+	spoof.Annotations["meta.helm.sh/release-namespace"] = "ns"
+	c := &cluster{name: "c",
+		helm: lister(t, helmSecret("api", "deployed", 3, now.Add(-time.Minute))),
+		deploys: deployLister(t,
+			withImages(helmDeploy("api", "ns", "api-1.2.3", "api", now.Add(-time.Hour)), "registry.example.com/shop/api:1.2.3"),
+			spoof,
+		),
+	}
+	r := c.helmReleases()[0]
+	if r.chart != "api-1.2.3" || len(r.images) != 1 || r.images[0] != "registry.example.com/shop/api:1.2.3" {
+		t.Fatalf("spoofed object leaked in: chart %q images %v", r.chart, r.images)
+	}
+}

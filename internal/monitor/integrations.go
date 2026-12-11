@@ -2,7 +2,6 @@ package monitor
 
 import (
 	"fmt"
-	corev1 "k8s.io/api/core/v1"
 	"path"
 	"regexp"
 	"slices"
@@ -11,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -181,7 +181,11 @@ func (c *cluster) helmReleasesFromWorkloads() map[string]helmRelease {
 		key := ns + "/" + name
 		r := out[key]
 		r.namespace, r.name = ns, name
-		if spec != nil {
+		// The chart and images shown for a release come only from objects in its own namespace: the
+		// annotations are free-form, so an object elsewhere could otherwise name someone else's release
+		// and put its own chart or image on it.
+		own := m.GetNamespace() == ns
+		if spec != nil && own {
 			if imgs[key] == nil {
 				imgs[key] = map[string]bool{}
 			}
@@ -201,7 +205,7 @@ func (c *cluster) helmReleasesFromWorkloads() map[string]helmRelease {
 		if ts.After(r.updated) {
 			r.updated = ts
 		}
-		if l := m.GetLabels()["helm.sh/chart"]; l != "" {
+		if l := m.GetLabels()["helm.sh/chart"]; l != "" && own {
 			if r.charts == nil {
 				r.charts = map[string]int{}
 			}
