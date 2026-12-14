@@ -41,6 +41,8 @@ type ObjectDetail struct {
 	Subcharts    []string `json:"subcharts,omitempty"`
 	// Images are the container images of the release's Deployments, StatefulSets and DaemonSets.
 	Images []string `json:"images,omitempty"`
+	// Cluster is a cluster's Summary (kind "clusters"): its nodes, node pools and their totals.
+	ClusterSummary *ClusterSummary `json:"clusterSummary,omitempty"`
 	// PodCount is the number of pods scheduled on a node.
 	PodCount *int `json:"podCount,omitempty"`
 	// Disks are the volumes attached to a node, against the attach limits its drivers advertise.
@@ -131,6 +133,18 @@ func (m *Manager) Object(clusterName, kind, ns, name string) (ObjectDetail, erro
 	}
 	if kind == "helm" {
 		return c.helmHistory(d)
+	}
+	if kind == "clusters" {
+		if !c.synced("nodes") {
+			return d, fmt.Errorf("%s: nodes aren't loaded yet", clusterName)
+		}
+		metrics, err := c.allNodeMetrics()
+		if err != nil {
+			metrics = nil // no metrics API: used stays unknown
+		}
+		sum := c.clusterInfo(metrics)
+		d.ClusterSummary = &sum
+		return d, nil
 	}
 	if spec, ok := kinds[kind]; ok && spec.get != nil {
 		if lazyKinds[kind] {

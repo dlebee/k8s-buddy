@@ -99,8 +99,10 @@ var kinds = map[string]kindSpec{
 			o, err := c.configmaps.ConfigMaps(ns).Get(n)
 			return o, "ConfigMap", err
 		}},
-	"helm":   {"helm", "Helm releases", true, []string{"Chart", "Version", "Revision", "Updated", "Images"}, listHelm, nil},
-	"events": {"events", "Warning events", true, []string{"Object", "Message", "Count", "Last seen"}, listEvents, nil},
+	// One row per connected cluster, summed from its nodes (not a Kubernetes resource).
+	"clusters": {"nodes", "Clusters", false, []string{"Nodes", "Node pools", "Version", "Pods"}, listClusters, nil},
+	"helm":     {"helm", "Helm releases", true, []string{"Chart", "Version", "Revision", "Updated", "Images"}, listHelm, nil},
+	"events":   {"events", "Warning events", true, []string{"Object", "Message", "Count", "Last seen"}, listEvents, nil},
 }
 
 type KindInfo struct {
@@ -118,7 +120,7 @@ var kindSections = []struct {
 	{"Network", []string{"services", "ingresses", "networkpolicies"}},
 	{"Storage", []string{"pvcs", "pvs", "storageclasses"}},
 	{"Config", []string{"configmaps", "secrets"}},
-	{"Cluster", []string{"nodes", "namespaces", "pdbs", "events"}},
+	{"Cluster", []string{"clusters", "nodes", "namespaces", "pdbs", "events"}},
 	{"Helm", []string{"helm"}},
 }
 
@@ -201,7 +203,7 @@ func (m *Manager) Resources(q ResourceQuery) (ResourceList, error) {
 	switch q.Kind {
 	case "pods":
 		metrics = m.podMetricsByCluster(q.Clusters)
-	case "nodes":
+	case "nodes", "clusters":
 		metrics = m.nodeMetricsByCluster(q.Clusters)
 	}
 	var rows []Resource
@@ -227,8 +229,14 @@ func (m *Manager) Resources(q ResourceQuery) (ResourceList, error) {
 			continue
 		}
 		mm, hasMetrics := metrics[c.name]
-		if (q.Kind == "pods" || q.Kind == "nodes") && !hasMetrics {
+		if (q.Kind == "pods" || q.Kind == "nodes" || q.Kind == "clusters") && !hasMetrics {
 			out.NoMetrics = append(out.NoMetrics, c.name)
+		}
+		if q.Kind == "clusters" {
+			r := c.clusterRow(mm) // nil without metrics: used stays unknown
+			r.Cluster = c.name
+			rows = append(rows, r)
+			continue
 		}
 		for _, r := range spec.list(c) {
 			r.Cluster = c.name
@@ -316,6 +324,9 @@ func (m *Manager) Resource(clusterName, kind, ns, name string) (ResourceDetail, 
 	}
 	if kind == "helm" {
 		return m.helmDetail(clusterName, ns, name)
+	}
+	if kind == "clusters" {
+		return m.clusterDetail(clusterName)
 	}
 	spec, ok := kinds[kind]
 	if !ok || spec.get == nil {

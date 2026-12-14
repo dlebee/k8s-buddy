@@ -320,3 +320,6 @@ body.has-forwards .drawer-body { padding-bottom: 70px; }
 .ev-row.normal .ev-msg { color: var(--muted); }
 .ev-when { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ev-msg { word-break: break-word; }
+/* cluster summary: nodes of a pool */
+.cl-nodes td:first-child { width: 14px; }
+.cl-nodes a { cursor: pointer; color: var(--accent); }
