@@ -180,7 +180,8 @@ func (t mcpTool) schema() map[string]any {
 	return map[string]any{
 		"name": t.Name, "description": t.Desc,
 		"inputSchema": map[string]any{"type": "object", "properties": props, "required": req, "additionalProperties": false},
-		"annotations": map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false},
+		// Every tool only reads what k8s-buddy already knows: calling it again changes nothing.
+		"annotations": map[string]any{"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
 	}
 }
 

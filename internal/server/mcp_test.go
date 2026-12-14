@@ -485,3 +485,16 @@ func TestFilterOptCountsAddUp(t *testing.T) {
 		}
 	}
 }
+
+// Hosts (and MCP directories) expect all four behaviour hints on every tool, as explicit booleans.
+func TestMCPToolsDeclareEveryHint(t *testing.T) {
+	want := map[string]bool{"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+	for _, tool := range mcpTools {
+		ann, _ := tool.schema()["annotations"].(map[string]any)
+		for k, v := range want {
+			if got, ok := ann[k].(bool); !ok || got != v {
+				t.Errorf("%s: %s = %v, want %v", tool.Name, k, ann[k], v)
+			}
+		}
+	}
+}
