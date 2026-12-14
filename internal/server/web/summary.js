@@ -697,6 +697,39 @@ function nodeUsageHTML(rep) {
     ${nodeUseBar('Memory', rep.usage?.memory, rep.requests.memory, rep.allocatable.memory, gi, ' GiB')}</div>`;
 }
 
+// ---------- Cluster (one row per cluster, summed from its nodes) ----------
+function clusterSummary(_, ctx) {
+  const s = ctx.clusterSummary;
+  if (!s) return '<p class="muted">No summary for this cluster yet.</p>';
+  const t = s.total, n = s.nodes.length;
+  const gi = (b) => (b / 1024 ** 3).toFixed(b >= 100 * 1024 ** 3 ? 0 : 1);
+  const co = (m) => (m / 1000).toFixed(m >= 100000 ? 0 : m >= 1000 ? 1 : 2);
+  const known = (v) => (v >= 0 ? v : null);
+  const reserved = (alloc, cap, f) => `${f(cap - alloc)} reserved for the system`;
+  const nodeRow = (x) => `<tr><td><span class="dot ${x.ready ? 'ok' : 'bad'}"></span></td>
+      <td><a data-open="nodes" data-ns="" data-name="${esc(x.name)}">${esc(x.name)}</a></td>
+      <td class="muted">${esc(x.roles?.join(', ') || 'worker')}</td>
+      <td>${x.usage.cpu >= 0 ? `${co(x.usage.cpu)} / ${co(x.usage.cpuLim)}` : `<span class="muted">– / ${co(x.usage.cpuLim)}</span>`}</td>
+      <td>${x.usage.mem >= 0 ? `${gi(x.usage.mem)} / ${gi(x.usage.memLim)}` : `<span class="muted">– / ${gi(x.usage.memLim)}</span>`}</td>
+      <td class="muted">${esc(x.version)}</td></tr>`;
+  return `
+    ${facts([
+      ['Nodes', `${s.ready} / ${n}`, s.ready === n ? 'all ready' : `${n - s.ready} not ready`, s.ready === n ? '' : 'warn'],
+      ['Node pools', String(s.pools.length), esc(s.pools.map((p) => `${p.name} ×${p.nodes}`).join(', '))],
+      ['Version', verSpan(s.version) || '–'],
+      ['Pods', String(s.pods), 'running on its nodes'],
+    ])}
+    ${section('Current usage <span class="muted">all nodes: used now against allocatable</span>', `${s.metrics ? '' : '<p class="muted rv-small">⚠ No metrics API on this cluster — showing what pods request only.</p>'}<div class="rv-use-grid">
+      ${nodeUseBar('CPU', known(t.cpu), Math.max(t.cpuReq, 0), t.cpuLim, co, ' cores')}
+      ${nodeUseBar('Memory', known(t.mem), Math.max(t.memReq, 0), t.memLim, gi, ' GiB')}</div>`)}
+    ${section('Capacity <span class="muted">allocatable of total, all nodes</span>', `<div class="rv-meters">
+      ${meter('CPU', t.cpuLim / 1000, s.capacity.cpuLim / 1000, cores, reserved(t.cpuLim / 1000, s.capacity.cpuLim / 1000, cores))}
+      ${meter('Memory', t.memLim, s.capacity.memLim, bytes, reserved(t.memLim, s.capacity.memLim, bytes))}</div>`)}
+    ${s.pools.map((p) => section(`Pool ${esc(p.name)} <span class="muted">${p.ready} / ${p.nodes} ready</span>`,
+      `<table class="cr-runs cl-nodes"><thead><tr><th></th><th>Node</th><th>Roles</th><th>CPU cores used / alloc</th><th>Memory GiB used / alloc</th><th>Kubelet</th></tr></thead>
+      <tbody>${s.nodes.filter((x) => x.pool === p.name).map(nodeRow).join('')}</tbody></table>`)).join('')}`;
+}
+
 function nodeSummary(o, ctx) {
   const spec = obj(o.spec), status = obj(o.status), md = obj(o.metadata);
   const cap = obj(status.capacity), alloc = obj(status.allocatable), info = obj(status.nodeInfo);
@@ -809,7 +842,7 @@ function helmSummary(_, ctx) {
 const RENDERERS = {
   pods: podSummary, deployments: workloadSummary('deployments'), statefulsets: workloadSummary('statefulsets'), daemonsets: workloadSummary('daemonsets'),
   services: serviceSummary, ingresses: ingressSummary, pvcs: pvcSummary, pvs: pvSummary, nodes: nodeSummary,
-  'cr:cert-manager.io/certificates': certSummary, helm: helmSummary, cronjobs: cronSummary, secrets: secretSummary,
+  'cr:cert-manager.io/certificates': certSummary, helm: helmSummary, clusters: clusterSummary, cronjobs: cronSummary, secrets: secretSummary,
   'cr:gateway.networking.k8s.io/gateways': gatewaySummary,
   'cr:gateway.networking.k8s.io/httproutes': routeSummary, 'cr:gateway.networking.k8s.io/grpcroutes': routeSummary,
 };
@@ -818,7 +851,7 @@ export const hasRichSummary = (kind) => kind in RENDERERS;
 
 // renderSummary returns { html, bind } for the drawer. d is the /api/object response, events the warning events.
 export function renderSummary(kind, d, { row, events, open, fallback, showLogs, reload }) {
-  const ctx = { row, events, pods: d.pods, services: d.services, backendPods: d.backendPods, secretSizes: d.secretSizes, history: d.history, images: d.images, chart: d.chart, chartVersion: d.chartVersion, subcharts: d.subcharts, podCount: d.podCount, disks: d.disks, base: { cluster: d.cluster, namespace: d.namespace || '' } };
+  const ctx = { row, events, pods: d.pods, services: d.services, backendPods: d.backendPods, secretSizes: d.secretSizes, history: d.history, clusterSummary: d.clusterSummary, images: d.images, chart: d.chart, chartVersion: d.chartVersion, subcharts: d.subcharts, podCount: d.podCount, disks: d.disks, base: { cluster: d.cluster, namespace: d.namespace || '' } };
   const fn = RENDERERS[kind];
   const html = fn ? `<div class="rv">${fn(d.object || {}, ctx)}</div>` : fallback;
   return {

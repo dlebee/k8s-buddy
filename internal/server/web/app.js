@@ -404,12 +404,12 @@ async function resources(params) {
 
   function columnsFor(list) {
     const usage = list.items.some((r) => r.usage);
-    const nodes = f.kind === 'nodes';
+    const nodes = f.kind === 'nodes' || f.kind === 'clusters'; // a cluster row sums its nodes
     const cols = [
       { id: 'health', label: '', fixed: true, td: (r) => `<td style="width:18px"><span class="dot ${r.health}"></span></td>`, key: (r) => HEALTH_ORDER[r.health] },
       { id: 'name', label: 'Name', fixed: true, td: (r) => `<td class="name" title="${esc(r.name)}">${esc(r.name)}</td>`, key: (r) => r.name },
       ...(list.namespaced ? [{ id: 'namespace', label: 'Namespace', td: (r) => `<td>${esc(r.namespace)}</td>`, key: (r) => r.namespace }] : []),
-      { id: 'cluster', label: 'Cluster', td: (r) => `<td class="muted">${esc(r.cluster)}</td>`, key: (r) => r.cluster },
+      ...(f.kind === 'clusters' ? [] : [{ id: 'cluster', label: 'Cluster', td: (r) => `<td class="muted">${esc(r.cluster)}</td>`, key: (r) => r.cluster }]),
       { id: 'status', label: 'Status', td: (r) => `<td>${healthPill(r.health, r.status)}</td>`, key: (r) => r.status },
       ...(usage ? [
         { id: 'cpu', label: 'CPU', server: 'cpu', td: (r) => (nodes ? nodeUsageCells : usageCells)(r.usage, 'cpu'), key: (r) => -(r.usage?.cpu ?? -1) },
@@ -446,7 +446,7 @@ async function resources(params) {
       wrap.innerHTML = `<div class="empty"><span class="big">${waiting ? '⏳' : denied ? '🔒' : f.problems ? '✨' : '🔍'}</span>${waiting ? 'Loading…' : denied ? "You don't have access to list these on any cluster." : f.problems ? 'No problems here.' : 'Nothing here.'}</div>`;
     } else {
       const sortedId = f.sort ? (f.sort === 'cpu' ? 'cpu' : 'memory') : resState.sort;
-      wrap.innerHTML = `<table><thead><tr>${shown.map((c) => `<th data-id="${esc(c.id)}" class="${sortedId === c.id ? 'sorted' + (resState.asc || f.sort ? '' : ' asc') : ''}"${c.server ? ` title="${f.kind === 'nodes' ? 'Live usage against allocatable; the tick marks what pods on the node request. Click to sort heaviest first, across all nodes' : 'Sort heaviest first, across all pods'}"` : ''}>${esc(c.label)}</th>`).join('')}</tr></thead><tbody>
+      wrap.innerHTML = `<table><thead><tr>${shown.map((c) => `<th data-id="${esc(c.id)}" class="${sortedId === c.id ? 'sorted' + (resState.asc || f.sort ? '' : ' asc') : ''}"${c.server ? ` title="${f.kind === 'nodes' ? 'Live usage against allocatable; the tick marks what pods on the node request. Click to sort heaviest first, across all nodes' : f.kind === 'clusters' ? 'Live usage of all nodes against their allocatable; the tick marks what pods request. Click to sort heaviest first' : 'Sort heaviest first, across all pods'}"` : ''}>${esc(c.label)}</th>`).join('')}</tr></thead><tbody>
         ${items.map((r, idx) => `<tr data-idx="${idx}">${shown.map((c) => c.td(r)).join('')}</tr>`).join('')}
       </tbody></table>`;
       wrap.querySelectorAll('th').forEach((th) => th.onclick = () => {
@@ -920,7 +920,7 @@ async function resourceDrawer(kind, r, columns) {
       : '<p class="muted">No warning events for this object.</p>'}`;
   const tabs = [summaryTab(kind, r, { row: r.status ? r : null, detail: d, fallback: generic })];
   if (LOG_KINDS.has(kind)) tabs.push(logsTab(kind, r), eventsTab(kind, r));
-  if (kind !== 'helm') tabs.push(describeTab(kind, r));
+  if (kind !== 'helm' && kind !== 'clusters') tabs.push(describeTab(kind, r));
   let yamlFrom = d; // the first YAML render reuses the response above; ↻ fetches a fresh one
   tabs.push(
     { label: kind === 'helm' ? 'Release' : 'YAML', load: async () => {
