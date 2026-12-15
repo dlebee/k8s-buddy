@@ -1,6 +1,6 @@
 # k8s-buddy
 
-[![M8ven Score](https://m8ven.ai/badge/mcp/dlebee-k8s-buddy-mxwsgu?v=f2b56db5d649a51725c5f958d350ffb5)](https://m8ven.ai/mcp/dlebee-k8s-buddy-mxwsgu?s=readme)
+[![M8ven Score](https://m8ven.ai/badge/mcp/dlebee/k8s-buddy)](https://m8ven.ai/mcp/dlebee/k8s-buddy?s=readme)
 
 A little floating friend that watches **every Kubernetes context in your kubeconfig** while you work, and nudges you when something needs a look.
 
