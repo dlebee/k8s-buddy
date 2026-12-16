@@ -345,7 +345,7 @@ export function mountExposure(root, { clusters: scoped, params, onState, openRes
     const fits = (x, y, w, h) => { if (boxes.some((b) => x < b[0] + b[2] && x + w > b[0] && y < b[1] + b[3] && y + h > b[1])) return false; boxes.push([x, y, w, h]); return true; };
     const famA = clamp((0.16 - k) / 0.06, 0, 1);
     if (famA > 0 && S.families.length > 1) {
-      ctx.font = '600 13px -apple-system,sans-serif'; ctx.textAlign = 'center';
+      ctx.font = '600 13px -apple-system,"Segoe UI",sans-serif'; ctx.textAlign = 'center';
       for (const f of S.families) { const [x, y] = toS(f.x, f.y - f.r - 90); ctx.fillStyle = `rgba(160,180,255,${.55 * famA})`; ctx.fillText(`${f.name.toUpperCase()} · ${f.cl.length} cluster${f.cl.length > 1 ? 's' : ''}`, x, y); }
     }
     const order = [...S.clusters].sort((a, b) => b.stats.entries + b.stats.ing - a.stats.entries - a.stats.ing);
@@ -412,7 +412,7 @@ export function mountExposure(root, { clusters: scoped, params, onState, openRes
           const worst = c.counts.critical ? 'critical' : c.counts.warning ? 'warning' : 'notice';
           const br = clamp(r * .45, 5, 9), bx = x + r * .75, by = y - r * .75;
           ctx.globalAlpha = 1; ctx.fillStyle = SEV[worst]; ctx.beginPath(); ctx.arc(bx, by, br + (sr > 30 ? 3 : 0), 0, Math.PI * 2); ctx.fill();
-          if (sr > 30) { ctx.fillStyle = '#060913'; ctx.font = '700 10px -apple-system,sans-serif'; ctx.textAlign = 'center'; ctx.fillText(String(c.alerts.length), bx, by + 3.5); }
+          if (sr > 30) { ctx.fillStyle = '#060913'; ctx.font = '700 10px -apple-system,"Segoe UI",sans-serif'; ctx.textAlign = 'center'; ctx.fillText(String(c.alerts.length), bx, by + 3.5); }
         }
         if (n.kind === 'workload' && r > 4 && n.total > 1) {
           ctx.strokeStyle = 'rgba(6,9,19,.9)'; ctx.lineWidth = 1.5;
@@ -422,7 +422,7 @@ export function mountExposure(root, { clusters: scoped, params, onState, openRes
         if (!lit) { ctx.globalAlpha = 1; continue; }
         if (n.kind === 'cluster') {
           if (sr <= 8) { ctx.globalAlpha = 1; continue; }
-          ctx.textAlign = 'center'; ctx.font = `600 ${clamp(sr / 14, 11, 15)}px -apple-system,sans-serif`; ctx.fillStyle = '#eef2ff';
+          ctx.textAlign = 'center'; ctx.font = `600 ${clamp(sr / 14, 11, 15)}px -apple-system,"Segoe UI",sans-serif`; ctx.fillStyle = '#eef2ff';
           const ly = sr < 70 ? cy + sr * .55 + 12 : cy + r + 16;
           const nm = c.name.replace(/-cluster$/, ''), tw = ctx.measureText(nm).width;
           const issues = c.stats.issues;
@@ -432,7 +432,7 @@ export function mountExposure(root, { clusters: scoped, params, onState, openRes
           if (!full && !fits(cx - tw / 2, ly - 12, tw, 16)) { ctx.globalAlpha = 1; continue; }
           ctx.fillText(nm, cx, ly);
           if (full) {
-            ctx.font = '11px -apple-system,sans-serif'; ctx.fillStyle = '#93a3d6';
+            ctx.font = '11px -apple-system,"Segoe UI",sans-serif'; ctx.fillStyle = '#93a3d6';
             ctx.fillText(c.status === 'ok' ? `${c.stats.entries} entry · ${c.stats.ing} ing · ${c.stats.pods} pods` : c.status === 'error' ? 'unreachable' : 'syncing…', cx, ly + 14);
             let line = ly + 28;
             if (sevParts.length) { // "1 critical · 3 warnings · 2 notices", each in its colour
@@ -447,7 +447,7 @@ export function mountExposure(root, { clusters: scoped, params, onState, openRes
         } else if (S.sel === n || (sr > 120 && n.span * RING[LAYER[n.kind]] * c.f * k >= 12.5) || (n.kind === 'pod' && r >= 2.5 && n.span * RING[5] * c.f * k >= 11)) {
           const right = Math.cos(n.ang) >= 0;
           ctx.textAlign = right ? 'left' : 'right';
-          ctx.font = (LAYER[n.kind] === 1 ? '600 ' : '') + '11px -apple-system,sans-serif';
+          ctx.font = (LAYER[n.kind] === 1 ? '600 ' : '') + '11px -apple-system,"Segoe UI",sans-serif';
           ctx.fillStyle = LAYER[n.kind] === 1 ? '#e6ebff' : '#b9c3e0';
           let t = label(n);
           if (n.kind === 'workload') t += `  ${n.ready}/${n.total}`;

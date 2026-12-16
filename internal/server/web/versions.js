@@ -1,7 +1,7 @@
 // Kubernetes version context: how far a version is from the newest minor, the "newest − 1" line
 // managed platforms default to, and its own patch / end-of-life status. Shown in an instant hover
 // card (not the browser's slow native tooltip) and inline in the node drawer.
-import { api } from '/static/common.js';
+import { api, cssZoom } from '/static/common.js';
 import { html, mount } from '/static/ui.js';
 
 let releases = [];
@@ -71,7 +71,8 @@ function show(el) {
   const r = el.getBoundingClientRect(), c = card.getBoundingClientRect();
   let x = Math.min(r.left, innerWidth - c.width - 8), y = r.bottom + 6;
   if (y + c.height > innerHeight - 8) y = r.top - c.height - 6;
-  card.style.left = `${Math.max(8, x)}px`; card.style.top = `${Math.max(8, y)}px`;
+  const z = cssZoom(); // screen pixels in, page pixels out
+  card.style.left = `${Math.max(8, x) / z}px`; card.style.top = `${Math.max(8, y) / z}px`;
 }
 const hide = () => { if (card) card.style.display = 'none'; };
 const target = (e) => e.target.closest?.('[data-k8sv]');

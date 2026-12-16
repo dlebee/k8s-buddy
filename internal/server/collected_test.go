@@ -143,3 +143,21 @@ func TestCollectedLogsSettingsValidated(t *testing.T) {
 		t.Fatalf("saved %+v", lc)
 	}
 }
+
+func TestDisplaySizeSettingValidated(t *testing.T) {
+	s := newSettingsServer(t)
+	for body, want := range map[string]int{
+		`{"displaySize":85}`:  http.StatusBadRequest,
+		`{"displaySize":300}`: http.StatusBadRequest,
+		`{"displaySize":150}`: http.StatusOK,
+	} {
+		rec := httptest.NewRecorder()
+		s.api.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(body)))
+		if rec.Code != want {
+			t.Errorf("%s: %d %s", body, rec.Code, rec.Body)
+		}
+	}
+	if got := s.settings.Get().DisplaySize; got != 150 {
+		t.Fatalf("saved display size %d, want 150", got)
+	}
+}

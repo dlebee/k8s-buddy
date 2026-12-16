@@ -1,5 +1,6 @@
 // The cluster/namespace scope shared by every screen, remembered across reloads, plus its picker.
 import { html, Layer, useState, useRef, useLayoutEffect, useEffect } from '/static/ui.js';
+import { cssZoom } from '/static/common.js';
 
 const KEY = 'buddyScope';
 // tags: the tag filter. Picking tags selects the clusters carrying them (so every screen, which
@@ -46,9 +47,9 @@ let closeOpen = null;
 function Popover({ anchor, cls, onOutside, onEscape, children }) {
   const ref = useRef(null);
   useLayoutEffect(() => {
-    const r = anchor.getBoundingClientRect(), pop = ref.current;
-    pop.style.top = `${r.bottom + 6}px`;
-    pop.style.left = `${Math.max(8, Math.min(r.left, innerWidth - pop.offsetWidth - 8))}px`;
+    const r = anchor.getBoundingClientRect(), pop = ref.current, z = cssZoom();
+    pop.style.top = `${(r.bottom + 6) / z}px`;
+    pop.style.left = `${Math.max(8, Math.min(r.left, innerWidth - pop.offsetWidth * z - 8)) / z}px`;
   }, []);
   useEffect(() => {
     const outside = (e) => { if (ref.current && !ref.current.contains(e.target) && !anchor.contains(e.target)) onOutside(); };

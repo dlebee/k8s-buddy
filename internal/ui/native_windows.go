@@ -275,6 +275,7 @@ type winDriver struct {
 	overviewOpen          bool
 	charVisible           bool
 	charScale             float64
+	zoom                  float64 // the overview's and the panel's page zoom: Display size × winBase
 	panelAutoHiddenAt     time.Time
 	dragging              bool
 	dragOffset            point // the cursor's place in the buddy's window while it's dragged
@@ -320,7 +321,7 @@ func newNative(o Options) Driver {
 	if scale <= 0 || scale > 1 {
 		scale = 1
 	}
-	active = &winDriver{o: o, dataDir: dir, charScale: scale}
+	active = &winDriver{o: o, dataDir: dir, charScale: scale, zoom: winBase}
 	return active
 }
 
@@ -667,6 +668,11 @@ func (d *winDriver) makeView(slot *view, hwnd uintptr, u string, transparent boo
 		}
 	}
 	c.Init(pingScript)
+	// Pages here are zoomed by the web view (Display size), so they don't zoom themselves with CSS.
+	c.Init("window.buddyNative = true;")
+	if hwnd == d.panel.hwnd || hwnd == d.overview.hwnd {
+		zoomWeb(c, d.zoom) // the buddy keeps its own size (Settings → Alerts & buddy)
+	}
 	if script != "" {
 		c.Init(script)
 	}
@@ -832,6 +838,12 @@ func evalWeb(c *edge.Chromium, js string) {
 		if wv, err := ctl.GetCoreWebView2(); err == nil {
 			_ = wv.ExecuteScript(js, nil)
 		}
+	}
+}
+
+func zoomWeb(c *edge.Chromium, z float64) {
+	if ctl := c.GetController(); ctl != nil {
+		_ = ctl.PutZoomFactor(z)
 	}
 }
 
@@ -1094,7 +1106,7 @@ func (d *winDriver) createPanel() {
 	hwnd := createWindow(wsExTopmost|wsExToolWindow|wsExNoRedirBitmap, "K8sBuddyPopup", "k8s-buddy",
 		wsPopup|wsClipChildren, 0, 0, panelW, panelH, d.inst)
 	d.panel.hwnd = hwnd
-	s := dpiScale(hwnd)
+	s := dpiScale(hwnd) * d.zoom // the page inside is zoomed by Display size: the window follows
 	setPos(hwnd, 0, 0, int32(panelW*s), int32(panelH*s), swpNoMove)
 	d.makeView(&d.panel, hwnd, d.o.PanelURL, true, "", nil)
 }
@@ -1104,7 +1116,8 @@ func (d *winDriver) createPanel() {
 func (d *winDriver) positionPanel(fromTray bool) {
 	hwnd := d.panel.hwnd
 	s := dpiScale(hwnd)
-	w, h := int32(panelW*s), int32(panelH*s)
+	// The page inside is zoomed by Display size: the window grows with it, so it isn't cut off.
+	w, h := int32(panelW*s*d.zoom), int32(panelH*s*d.zoom)
 	var x, y int32
 	var wa rect
 	if fromTray || !d.charVisible {
@@ -1131,6 +1144,7 @@ func (d *winDriver) positionPanel(fromTray bool) {
 		}
 		y = hit.Bottom - h
 	}
+	w, h = min(w, wa.w()), min(h, wa.h()) // at a large Display size, never bigger than the screen
 	x = clamp(x, wa.Left, wa.Right-w)
 	y = clamp(y, wa.Top, wa.Bottom-h)
 	pSetWindowPos.Call(hwnd, hwndTopmost, uintptr(x), uintptr(y), uintptr(w), uintptr(h), swpNoActivate)
@@ -1145,6 +1159,7 @@ func (d *winDriver) togglePanel(fromTray bool) {
 	if time.Since(d.panelAutoHiddenAt) < 300*time.Millisecond {
 		return
 	}
+	d.panelFromTray = fromTray
 	d.positionPanel(fromTray)
 	pShowWindow.Call(d.panel.hwnd, swShow)
 	pSetForegroundWindow.Call(d.panel.hwnd)
@@ -1456,6 +1471,29 @@ func (d *winDriver) SetCharacterVisible(v bool) {
 // SetAppSwitcher has nothing to switch on Windows: the overview window has a taskbar button
 // while it is open, and the tray icon is always there (Settings → Buddy is a macOS choice).
 func (d *winDriver) SetAppSwitcher(string) {}
+
+// winBase is how much larger Windows shows the pages at Display size 100%: they are sized for
+// macOS (13.5px text in SF Pro), which reads small at Windows' 96 dpi in Segoe UI.
+const winBase = 1.12
+
+// SetDisplaySize zooms the overview's and the panel's pages (percent; 0 is 100), times winBase.
+func (d *winDriver) SetDisplaySize(percent int) {
+	z := zoomOf(percent) * winBase
+	d.post(func() {
+		if z == d.zoom {
+			return
+		}
+		d.zoom = z
+		for _, v := range []view{d.overview, d.panel} {
+			if v.web != nil {
+				zoomWeb(v.web, z)
+			}
+		}
+		if visible(d.panel.hwnd) {
+			d.positionPanel(d.panelFromTray) // the panel's window grows or shrinks with its page
+		}
+	})
+}
 
 // SetCharacterSize sets the buddy's size, as a share of its full size (1, 0.75, 0.5).
 func (d *winDriver) SetCharacterSize(scale float64) {

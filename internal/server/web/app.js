@@ -1,4 +1,4 @@
-import { api, post, stream, ago, copy, debounce, RANK, TOKEN, showVersion, askDialog } from '/static/common.js';
+import { api, post, stream, ago, copy, debounce, RANK, TOKEN, showVersion, askDialog, DISPLAY_SIZES, applyDisplaySize, cssZoom } from '/static/common.js';
 import { logsTab } from '/static/logs.js';
 import { costView } from '/static/cost.js';
 import { quotasView } from '/static/quotas.js';
@@ -100,7 +100,7 @@ document.addEventListener('click', (e) => { const b = e.target.closest('[data-ta
     e.preventDefault();
     handle.setPointerCapture(e.pointerId);
     document.body.classList.add('resizing');
-    const move = (ev) => set(ev.clientX);
+    const move = (ev) => set(ev.clientX / cssZoom());
     const up = () => {
       handle.removeEventListener('pointermove', move);
       document.body.classList.remove('resizing');
@@ -627,7 +627,7 @@ function closeDrawer() { runDrawerCleanup(); unmount(document.getElementById('dB
     e.preventDefault();
     grip.setPointerCapture(e.pointerId);
     drawer.classList.add('resizing');
-    const move = (ev) => set(Math.min(Math.max(window.innerWidth - ev.clientX, 360), window.innerWidth * 0.96));
+    const move = (ev) => { const z = cssZoom(); set(Math.min(Math.max((window.innerWidth - ev.clientX) / z, 360), window.innerWidth * 0.96 / z)); };
     const up = () => {
       grip.removeEventListener('pointermove', move);
       drawer.classList.remove('resizing');
@@ -1155,7 +1155,7 @@ function Doctor({ rep }) {
 }
 
 // ---------- settings ----------
-const SETTINGS_TABS = [['clusters', 'Clusters'], ['alerts', 'Alerts & buddy'], ['doctor', 'Doctor'], ['usage', 'Usage & quotas'], ['logs', 'Log collection'], ['mcp', 'MCP'], ['updates', 'Updates'], ['beta', 'Beta']];
+const SETTINGS_TABS = [['clusters', 'Clusters'], ['alerts', 'Alerts & buddy'], ['appearance', 'Appearance'], ['doctor', 'Doctor'], ['usage', 'Usage & quotas'], ['logs', 'Log collection'], ['mcp', 'MCP'], ['updates', 'Updates'], ['beta', 'Beta']];
 const loadTab = () => { try { return localStorage.getItem('buddy.settings.tab') || 'clusters'; } catch { return 'clusters'; } };
 const storeTab = (t) => { try { localStorage.setItem('buddy.settings.tab', t); } catch { /* private mode */ } };
 
@@ -1188,6 +1188,7 @@ function Settings({ s, ov, startTab }) {
     nudgeLevel: s.nudgeLevel,
     showCharacter: !!s.showCharacter, showBubble: !!s.showBubble, buddySize: s.buddySize || 'large',
     appSwitcher: s.appSwitcher || 'menubar',
+    displaySize: s.displaySize || 100,
     snoozeHours: String(s.snoozeHours), historySize: String(s.historySize),
     usageHistory: !!s.usageHistory, usageRetentionDays: s.usageRetentionDays,
     logOn: !!s.logCollection?.enabled, logDays: s.logCollection?.retentionDays || 7,
@@ -1221,6 +1222,7 @@ function Settings({ s, ov, startTab }) {
       kubeconfig: f.kubeconfig.trim(),
       showBubble: f.showBubble, showCharacter: f.showCharacter, buddySize: f.buddySize,
       appSwitcher: f.appSwitcher,
+      displaySize: +f.displaySize === 100 ? 0 : +f.displaySize,
       snoozeHours: +f.snoozeHours, historySize: +f.historySize,
       usageHistory: f.usageHistory,
       beta: [...f.beta],
@@ -1235,6 +1237,7 @@ function Settings({ s, ov, startTab }) {
     try { await api('/api/settings', { method: 'PUT', body: JSON.stringify(next) }); } catch (e) { toast(e.message.replace(/^\d+ /, '')); return false; }
     toast('Settings saved');
     setDirty(false);
+    applyDisplaySize(+f.displaySize); // a browser zooms the page itself; the app's windows are zoomed for it
     s.logCollection = logCollection;
     setMcpTick((n) => n + 1);
     loadBeta();
@@ -1340,6 +1343,8 @@ function Settings({ s, ov, startTab }) {
         <${PairedApps} initial=${s.mcp?.pairs || []} />`)}
       ${row('alerts', 'Nudge me for', `The buddy bounces and the ${/Windows/.test(navigator.userAgent) ? "count in the tray icon's tooltip" : 'menu bar count'} goes up at this level and above.`, html`
         <div class="seg" id="nudge" style="width:max-content">${['info', 'notice', 'warning', 'critical'].map((l) => html`<button data-v=${l} class=${l === form.nudgeLevel ? 'on' : ''} onClick=${() => set({ nudgeLevel: l })}>${l[0].toUpperCase() + l.slice(1)}+</button>`)}</div>`)}
+      ${row('appearance', 'Display size', 'Makes the overview, its drawers and the alert panel smaller or larger. The floating buddy keeps its own size (Alerts & buddy).', html`
+        <select class="input" id="displaySize" style="width:auto" onChange=${field('displaySize')}>${opts(DISPLAY_SIZES.map((p) => [p, `${p}%${p === 100 ? ' (default)' : ''}`]), form.displaySize)}</select>`)}
       ${row('alerts', 'Buddy', 'The floating character on your screen.', html`
         <div>${toggle('showCharacter', 'showCharacter', 'Show the buddy')}<br />
           <label class="toggle" style="color:var(--text);margin-top:6px"><input type="checkbox" id="showBubble" checked=${form.showBubble} onChange=${field('showBubble')} /> Show a speech bubble when nudging</label><br />
@@ -1572,6 +1577,8 @@ setInterval(() => {
   if (current === 'overview') overview();
 }, 8000);
 
+// Display size first, so the first screen draws at the chosen size.
+applyDisplaySize((await api('/api/settings').catch(() => ({}))).displaySize);
 refreshBadges();
 refreshAzure();
 mountForwardsDock();

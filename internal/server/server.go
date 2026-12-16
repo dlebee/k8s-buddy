@@ -512,6 +512,10 @@ func (s *Server) Handler() http.Handler {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		if z := in.DisplaySize; z != 0 && !slices.Contains(config.DisplaySizes, z) {
+			http.Error(w, "Display size is one of 67, 75, 80, 90, 100, 110, 125, 150, 175 or 200%.", http.StatusBadRequest)
+			return
+		}
 		if in.MCP.Port != 0 && (in.MCP.Port < 1024 || in.MCP.Port > 65535) {
 			http.Error(w, "The MCP port must be between 1024 and 65535.", http.StatusBadRequest)
 			return
