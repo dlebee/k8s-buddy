@@ -4,7 +4,8 @@ import { costView } from '/static/cost.js';
 import { quotasView } from '/static/quotas.js';
 import { spikesView } from '/static/spikes.js';
 import { loadReleases, verSpan, versionInfo } from '/static/versions.js';
-import { html, mountScreen, useRef, useLayoutEffect } from '/static/ui.js';
+import { html, mountScreen, mount, unmount } from '/static/ui.js';
+import { Head, ScopeChip, Pickers, registerPickers } from '/static/components.js';
 import { renderSummary } from '/static/summary.js';
 import { mountForwardsDock } from '/static/forwards.js';
 import { scope, setScope, scopeParam, inScope, picker, pruneClusters, scopeChip, tagPicker, refreshTags } from '/static/scope.js';
@@ -83,6 +84,7 @@ function mountPickers(root, clusterNames, namespaceNames, { namespaced = true } 
     { disabled: !namespaced, note: 'This kind is cluster-wide, so the namespace filter doesn\'t apply' }));
 }
 const PICKERS = '<span data-pick="clusters"></span><span data-pick="namespaces"></span>';
+registerPickers(mountPickers, () => (clustersCache?.clusters || []).map((c) => `${c.name}=${(c.tags || []).join(',')}`).join(';'));
 
 // tagMap: tag → clusters carrying it (excluded clusters left out).
 function tagMap() {
@@ -186,7 +188,7 @@ function Overview({ ov, pending }) {
   const sub = html`${plural(allMonitored.length, 'cluster')} monitored${unreachable ? html` · <span style="color:var(--bad)">${unreachable} unreachable</span>` : ''}`;
   return html`
     <${Head} title="Overview" sub=${sub}>
-      <${ClusterPickers} names=${allMonitored.map((c) => c.name)} />
+      <${Pickers} clusters=${allMonitored.map((c) => c.name)} />
       <button class="btn" onClick=${() => go('doctor')}>✚ Run doctor</button>
     <//>
     <${ScopeChip} total=${allMonitored.length} />
@@ -203,29 +205,6 @@ function Overview({ ov, pending }) {
       <div class="card alerts">${latest.map((a) => html`<${AlertRow} key=${a.id} a=${a} />`)}</div>`}
     <div class="section-title">Clusters <small>click one to browse its resources</small></div>
     <div class="clusters">${shown.map((c) => html`<${ClusterCard} key=${c.name} c=${c} />`)}</div>`;
-}
-
-function Head({ title, sub, children }) {
-  return html`<div class="page-head"><div><h1>${title}</h1>${sub && html`<p>${sub}</p>`}</div><div class="spacer"></div>${children}</div>`;
-}
-
-function ScopeChip({ total }) {
-  const n = scope.clusters.size;
-  return n > 0 && html`<div class="scope-chip">Showing ${n} of ${total} clusters <button type="button" data-scope-clear>Show all</button></div>`;
-}
-
-// ClusterPickers holds the shared tag and cluster pickers, which build and manage their own DOM.
-// Preact leaves the span's contents alone; they are rebuilt only when the cluster list or tags change.
-function ClusterPickers({ names }) {
-  const ref = useRef(null);
-  const tags = (clustersCache?.clusters || []).map((c) => `${c.name}=${(c.tags || []).join(',')}`).join(';');
-  useLayoutEffect(() => {
-    const slot = document.createElement('span');
-    slot.dataset.pick = 'clusters';
-    ref.current.replaceChildren(slot);
-    mountPickers(ref.current, names, []);
-  }, [names.join('\n'), tags]);
-  return html`<span class="ui-island" ref=${ref}></span>`;
 }
 
 function AlertRow({ a, after = render }) {
@@ -551,6 +530,13 @@ let drawerGo = () => {};
 // drawerRefresh reloads the open tab. The ↻ button calls it; the 8s timer calls it with auto for tabs
 // marked live (the Summary), which then re-render only when their data changed.
 let drawerRefresh = null;
+// setBody shows a tab's content: an HTML string, or a Preact tree (for tabs that moved to Preact).
+// A Preact tree is unmounted before a string replaces it, so its cleanups run.
+function setBody(content) {
+  const body = document.getElementById('dBody');
+  if (typeof content === 'string') { unmount(body); body.innerHTML = content; } else mount(body, content);
+}
+
 function openDrawer({ eyebrow, title, tabs }) {
   runDrawerCleanup();
   const seq = ++drawerSeq;
@@ -570,7 +556,7 @@ function openDrawer({ eyebrow, title, tabs }) {
   // skipped: it would look for elements that aren't there.
   const failed = (e) => `<div class="empty" style="color:var(--bad)">${esc(e.message)}</div>`;
   const paint = (t) => {
-    body.innerHTML = t.html;
+    setBody(t.html);
     bind();
     if (!t.failed) t.bind?.(body);
     drawerCleanup = t.cleanup || null;
@@ -584,7 +570,7 @@ function openDrawer({ eyebrow, title, tabs }) {
     refreshBtn.disabled = !t.load;
     body.scrollTop = 0;
     if (t.load && t.html == null) {
-      body.innerHTML = '<div class="empty">Loading…</div>';
+      setBody('<div class="empty">Loading…</div>');
       try { t.html = await t.load(); t.failed = false; } catch (e) { t.html = failed(e); t.failed = true; }
       if (seq !== drawerSeq || !tabsEl.querySelector(`button[data-i="${i}"].on`)) return;
     }
@@ -640,7 +626,7 @@ function openDrawer({ eyebrow, title, tabs }) {
   drawer.hidden = false;
 }
 // Bumping drawerSeq makes a load still in flight for the closed drawer drop its result.
-function closeDrawer() { runDrawerCleanup(); drawerRefresh = null; drawerSeq++; drawer.hidden = true; }
+function closeDrawer() { runDrawerCleanup(); unmount(document.getElementById('dBody')); drawerRefresh = null; drawerSeq++; drawer.hidden = true; }
 
 // The drawer's width follows the grip on its left edge and is remembered between sessions.
 (() => {

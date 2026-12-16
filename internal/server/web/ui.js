@@ -14,7 +14,10 @@ export const html = htm.bind(h);
 const mounted = new WeakSet();
 
 // mount renders a Preact tree into el, updating what an earlier mount put there.
+// An element Preact doesn't hold yet is emptied first, so HTML a string-based screen left in it
+// doesn't stay behind.
 export function mount(el, vnode) {
+  if (!mounted.has(el)) el.replaceChildren();
   mounted.add(el);
   render(vnode, el);
 }
