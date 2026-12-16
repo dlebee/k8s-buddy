@@ -77,7 +77,8 @@ panel, the overview window and a tray icon with the same menu (click it for the 
 for the menu). The windows are WebView2, which Windows 11 and up-to-date Windows 10 already have;
 without the WebView2 runtime k8s-buddy opens its overview in your browser instead. Closing the
 overview keeps k8s-buddy running in the tray; quit from the tray icon's menu. Settings and history
-live in `%AppData%\k8s-buddy\`.
+live in `%AppData%\k8s-buddy\`, with the app's log, `k8s-buddy.log`: it starts over past 5 MB, keeps
+the previous one as `k8s-buddy.log.1`, and never records the app's access token.
 
 ## Releases
 
