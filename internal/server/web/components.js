@@ -1,5 +1,6 @@
 // Shared Preact pieces for the screens: the page head, the scope chip and the pickers.
-import { html, useRef, useLayoutEffect } from '/static/ui.js';
+import { html, useRef, useLayoutEffect, useState, useEffect } from '/static/ui.js';
+import { api } from '/static/common.js';
 import { scope, Picker, TagPicker } from '/static/scope.js';
 
 export function Head({ title, sub, children }) {
@@ -32,4 +33,46 @@ export function Pickers({ clusters, namespaces = null, namespaced = true }) {
     <${Picker} kind="clusters" options=${clusters.map((value) => ({ value, tags: byCluster[value] }))} />
     ${namespaces && html`<${Picker} kind="namespaces" options=${namespaces.map((value) => ({ value }))} disabled=${!namespaced}
       note="This kind is cluster-wide, so the namespace filter doesn't apply" />`}`;
+}
+
+// The app waiting to pair, from the latest summary: shown with the other notifications ("Needs a
+// look", Alerts, the panel) until it's answered, times out, or the app stops waiting.
+export const pairing = { request: null };
+
+// PairAlertRow is a pairing request as an alert entry: Approve / Deny and the time left. It's
+// styled like the alerts around it (variant "panel" for the menu bar panel's list).
+export function PairAlertRow({ kr, variant = 'overview' }) {
+  const [now, setNow] = useState(Date.now());
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
+  const left = Math.max(0, Math.round((new Date(kr.expiresAt) - now) / 1000));
+  const clock = left > 0 ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} left` : 'time is up';
+  const answer = async (e, allow) => {
+    e.stopPropagation();
+    setBusy(true);
+    try {
+      await api(`/api/mcp/pair-request/${encodeURIComponent(kr.id)}`, { method: 'POST', body: JSON.stringify({ allow }) });
+      window.buddyToast?.(allow ? `Paired ${kr.app}` : `Didn't pair ${kr.app}`);
+    } catch (err) { window.buddyToast?.(err.message.replace(/^\d+ /, '')); setBusy(false); }
+  };
+  const title = `“${kr.app}” wants to pair with k8s-buddy to read your clusters through MCP`;
+  const detail = 'A program on this computer asked, and named itself. Approve only if you just started it: it gets its own read-only key, which you can take back in Settings → Paired apps.';
+  const buttons = html`<button class=${variant === 'panel' ? '' : 'btn sm primary'} data-pair="approve" disabled=${busy || left === 0} onClick=${(e) => answer(e, true)}>Approve</button>
+    <button class=${variant === 'panel' ? '' : 'btn sm'} data-pair="deny" disabled=${busy} onClick=${(e) => answer(e, false)}>Deny</button>`;
+  if (variant === 'panel') {
+    return html`<div class="item sev-warning open pair-item" data-pair-id=${kr.id}>
+      <div class="bar"></div>
+      <div class="meta"><span class="chip">pairing</span><span>${clock}</span></div>
+      <div class="title">${title}</div>
+      <div><div class="detail">${detail}</div><div class="more"><div class="actions">${buttons}</div></div></div>
+    </div>`;
+  }
+  return html`<div class="alert warning pair-alert" data-pair-id=${kr.id}>
+    <div class="stripe"></div>
+    <div>
+      <div class="meta"><span class="pill warn">pairing</span><span>a program on this computer asked</span><span>${clock}</span></div>
+      <div class="title">${title}</div>
+      <div class="detail">${detail}</div>
+    </div>
+    <div class="actions">${buttons}</div></div>`;
 }

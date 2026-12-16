@@ -5,7 +5,7 @@ import { quotasView } from '/static/quotas.js';
 import { spikesView } from '/static/spikes.js';
 import { loadReleases, ver } from '/static/versions.js';
 import { html, mountScreen, mount, unmount, useRef, useLayoutEffect, useMemo, useState, useEffect } from '/static/ui.js';
-import { Head, ScopeChip, Pickers, Island, registerPickers } from '/static/components.js';
+import { Head, ScopeChip, Pickers, Island, registerPickers, pairing, PairAlertRow } from '/static/components.js';
 import { renderSummary } from '/static/summary.js';
 import { mountForwardsDock } from '/static/forwards.js';
 import { scope, setScope, scopeParam, inScope, pruneClusters, refreshTags } from '/static/scope.js';
@@ -172,7 +172,8 @@ function Overview({ ov, pending }) {
   const monitored = allMonitored.filter((c) => inScope('clusters', c.name));
   const shown = ov.clusters.filter((c) => inScope('clusters', c.name));
   const latest = pending.slice(0, 6);
-  const sum = { pending: pending.length, clusters: new Set(pending.map((a) => a.cluster)).size };
+  const pair = pairing.request;
+  const sum = { pending: pending.length + (pair ? 1 : 0), clusters: new Set(pending.map((a) => a.cluster)).size };
   const up = monitored.filter((c) => c.stats);
   const total = (k) => up.reduce((n, c) => n + (c.stats[k] || 0), 0);
   const unreachable = monitored.filter((c) => c.status === 'error').length;
@@ -193,9 +194,9 @@ function Overview({ ov, pending }) {
       <div class="card stat"><div class="label">Pods running</div><div class="value">${total('podsRunning')}<small> / ${total('pods') - total('podsDone')}</small></div><div class="foot">+ ${total('podsDone')} completed · ${total('warnings1h')} warnings/1h</div></div>
       <div class=${`card stat ${unhealthy ? 'bad' : ''}`}><div class="label">Unhealthy pods</div><div class="value">${unhealthy}</div><div class="foot">${total('pvcPending')} PVC · ${total('lbPending')} LB pending</div></div>
     </div>
-    ${latest.length > 0 && html`
+    ${(latest.length > 0 || pair) && html`
       <div class="section-title">Needs a look <small>most important first</small><span class="spacer" style="flex:1"></span><a style="font-weight:500;font-size:12.5px;cursor:pointer" onClick=${() => go('alerts')}>See all →</a></div>
-      <div class="card alerts">${latest.map((a) => html`<${AlertRow} key=${a.id} a=${a} />`)}</div>`}
+      <div class="card alerts">${pair && html`<${PairAlertRow} key=${'pair-' + pair.id} kr=${pair} />`}${latest.map((a) => html`<${AlertRow} key=${a.id} a=${a} />`)}</div>`}
     <div class="section-title">Clusters <small>click one to browse its resources</small></div>
     <div class="clusters">${shown.map((c) => html`<${ClusterCard} key=${c.name} c=${c} />`)}</div>`;
 }
@@ -1020,10 +1021,10 @@ function AlertsScreen({ name, all, f, ov }) {
       <${Pickers} clusters=${ov.clusters.filter((c) => c.status !== 'excluded').map((c) => c.name)} namespaces=${namespaces} />
       <div class="seg" id="aSev">${SEVERITIES.map(([v, l]) => html`<button data-v=${v} class=${f.sev === v ? 'on' : ''} onClick=${() => upd({ sev: v })}>${l}</button>`)}</div>
       <${SearchInput} class="input search" id="aQ" placeholder="Search alerts…" value=${f.q} onInput=${search} />
-      <span class="spacer" style="flex:1"></span><span class="muted">${plural(items.length, 'alert')}</span>
+      <span class="spacer" style="flex:1"></span><span class="muted">${plural(items.length, 'alert')}${!history && pairing.request ? ' · 1 pairing request' : ''}</span>
     </div>
-    <div class="card alerts">${items.length ? items.map((a) => html`<${AlertRow} key=${a.id} a=${a} />`)
-      : html`<div class="empty"><span class="big">${history ? '🗂️' : '😌'}</span>${history ? 'No history yet.' : 'Nothing needs your attention.'}</div>`}</div>`;
+    <div class="card alerts">${!history && pairing.request && html`<${PairAlertRow} key=${'pair-' + pairing.request.id} kr=${pairing.request} />`}${items.length ? items.map((a) => html`<${AlertRow} key=${a.id} a=${a} />`)
+      : !(pairing.request && !history) && html`<div class="empty"><span class="big">${history ? '🗂️' : '😌'}</span>${history ? 'No history yet.' : 'Nothing needs your attention.'}</div>`}</div>`;
 }
 
 // ---------- doctor ----------
@@ -1553,34 +1554,13 @@ const onChange = debounce(() => {
 }, 600);
 stream({ summary: (sum) => { onChange(); showPairRequest(sum.pairRequest); } });
 
-// A pending pairing request shows as a card at the top of every screen (the Mac app also posts a
-// notification that opens it): Approve or Deny, and the time left before it's turned down. It goes
-// away when the request is answered anywhere, times out, or the app stops waiting.
-const pairHost = document.createElement('div');
-pairHost.id = 'pairBanner';
-document.getElementById('view').before(pairHost);
-function showPairRequest(kr) { mount(pairHost, kr ? html`<${PairCard} key=${kr.id} kr=${kr} />` : null); }
-
-function PairCard({ kr }) {
-  const [now, setNow] = useState(Date.now());
-  const [busy, setBusy] = useState(false);
-  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
-  const left = Math.max(0, Math.round((new Date(kr.expiresAt) - now) / 1000));
-  const answer = async (allow) => {
-    setBusy(true);
-    try {
-      await api(`/api/mcp/pair-request/${encodeURIComponent(kr.id)}`, { method: 'POST', body: JSON.stringify({ allow }) });
-      toast(allow ? `Paired ${kr.app}` : `Didn't pair ${kr.app}`);
-      showPairRequest(null);
-    } catch (e) { toast(e.message.replace(/^\d+ /, '')); setBusy(false); }
-  };
-  return html`<div class="banner pair-banner" role="alertdialog" aria-labelledby="pairT">
-    <span class="banner-ico">🔗</span>
-    <div><b id="pairT">“${kr.app}” wants to pair with k8s-buddy to read your clusters through MCP</b>
-      <small>A program on this computer asked, and named itself. Approve only if you just started it: it gets its own read-only key, which you can take back in Settings → Paired apps. ${left > 0 ? `Turned down in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} if you don't answer.` : 'Time is up.'}</small></div>
-    <button class="btn" data-pair="deny" disabled=${busy} onClick=${() => answer(false)}>Deny</button>
-    <button class="btn primary" data-pair="approve" disabled=${busy || left === 0} onClick=${() => answer(true)}>Approve</button>
-  </div>`;
+// A pending pairing request is listed with the other notifications ("Needs a look", Alerts) and
+// counted with them; the summary says when one arrives or ends.
+function showPairRequest(kr) {
+  if ((kr?.id || null) === (pairing.request?.id || null)) return;
+  pairing.request = kr || null;
+  if (current === 'overview') overview();
+  else if (current === 'alerts') alertsView('active');
 }
 
 setInterval(() => {

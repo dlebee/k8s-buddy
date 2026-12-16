@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/dlebee/k8s-buddy/internal/alert"
 	"github.com/dlebee/k8s-buddy/internal/config"
 )
 
@@ -61,8 +62,8 @@ type pairRequest struct {
 
 func (k *pairRequest) give(allow bool) { k.once.Do(func() { k.answer <- allow }) }
 
-// pairRequestForPage is the waiting request, which the pages show as a card to approve or deny
-// (the Mac app also posts a notification that opens it).
+// pairRequestForPage is the waiting request, which the pages list with the other notifications
+// ("Needs a look", Alerts, the panel, the counts) to approve or deny.
 func (s *Server) pairRequestForPage() *PairRequest {
 	s.pairs.mu.Lock()
 	defer s.pairs.mu.Unlock()
@@ -171,14 +172,10 @@ func (m *mcpServer) pair(w http.ResponseWriter, r *http.Request) {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
 	req := &pairRequest{PairRequest: PairRequest{ID: hex.EncodeToString(b[:]), App: app, ExpiresAt: time.Now().Add(pairWait).UTC()}, answer: make(chan bool, 1)}
-	asker, native := s.actions.(PairAsker)
 	k.pending = req
 	k.mu.Unlock()
 
-	s.touch() // the pages show the request
-	if native {
-		asker.AskPair(req.ID, app, req.give)
-	}
+	s.touch() // the pages show the request with the other notifications
 	ctx, cancel := context.WithTimeout(r.Context(), pairWait)
 	defer cancel()
 	var allow, answered bool
@@ -200,11 +197,7 @@ func (m *mcpServer) pair(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	k.mu.Unlock()
-	// Wherever it was answered (or not), the notification and the pages' card go away.
-	if native {
-		asker.DismissPair(req.ID)
-	}
-	s.touch()
+	s.touch() // answered or not, it leaves the pages' notifications
 
 	if !allow {
 		http.Error(w, "pairing was turned down", http.StatusForbidden)
@@ -301,4 +294,25 @@ func (s *Server) touch() {
 	if s.store != nil {
 		s.store.Touch()
 	}
+}
+
+// alertSummary is the alert counts, with a waiting pairing request counted as one more thing that
+// needs a look, so it shows in the same counts (sidebar, panel, buddy, menu bar) as the alerts.
+func (s *Server) alertSummary() alert.Summary {
+	var sum alert.Summary
+	if s.store != nil {
+		sum = s.store.Summary()
+	}
+	if s.PairPending() {
+		sum.Pending++
+		sum.Nudgeable++
+	}
+	return sum
+}
+
+// PairPending reports whether an app is waiting for the user to approve or deny pairing.
+func (s *Server) PairPending() bool {
+	s.pairs.mu.Lock()
+	defer s.pairs.mu.Unlock()
+	return s.pairs.pending != nil
 }

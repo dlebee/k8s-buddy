@@ -39,14 +39,6 @@ type Actions interface {
 	HidePanel()
 }
 
-// PairAsker is implemented by a native UI that can tell the user an app wants to pair (the Mac
-// app posts a notification that opens the overview). The answer comes from the pages' card;
-// DismissPair takes the notification away once the request is over, answered or not.
-type PairAsker interface {
-	AskPair(id, app string, answer func(allow bool))
-	DismissPair(id string)
-}
-
 type Server struct {
 	token    string
 	addr     string
@@ -788,7 +780,7 @@ type doctorSummary struct {
 func (s *Server) summary() summary {
 	st := s.settings.Get()
 	return summary{
-		Summary:     s.store.Summary(),
+		Summary:     s.alertSummary(),
 		NudgeLevel:  st.NudgeLevel,
 		ShowBubble:  st.ShowBubble,
 		BuddyScale:  config.BuddyScales[st.BuddySize],

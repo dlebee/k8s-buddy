@@ -212,7 +212,7 @@ func run(log *slog.Logger, headless, openOverview bool, kubeconfig, dataDir stri
 		}()
 	}
 	go store.Maintain(ctx, historyPath, func(err error) { log.Warn("save history", "err", err) })
-	go updateTray(ctx, store, mgr, driver)
+	go updateTray(ctx, store, mgr, driver, srv.PairPending)
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
@@ -233,12 +233,18 @@ func run(log *slog.Logger, headless, openOverview bool, kubeconfig, dataDir stri
 	return nil
 }
 
-func updateTray(ctx context.Context, store *alert.Store, mgr *monitor.Manager, d ui.Driver) {
+// updateTray keeps the menu bar count current. An app waiting to pair (pairPending) counts like an
+// open alert, so the request is noticed from the menu bar too.
+func updateTray(ctx context.Context, store *alert.Store, mgr *monitor.Manager, d ui.Driver, pairPending func() bool) {
 	ch, unsub := store.Subscribe()
 	defer unsub()
 	last := ""
 	refresh := func() {
 		s := store.Summary()
+		if pairPending() {
+			s.Nudgeable++
+			s.Pending++
+		}
 		title := "⎈"
 		if s.Nudgeable > 0 {
 			title = fmt.Sprintf("⎈ %d", s.Nudgeable)

@@ -12,30 +12,48 @@ import (
 	"time"
 )
 
-// fakeAsker stands in for the Mac app's dialog: it answers each question as told, or not at all.
-type fakeAsker struct {
-	mu        sync.Mutex
-	asked     []string // app names, in order
-	dismissed []string // request ids taken away unanswered
-	reply     func(app string, answer func(bool))
+// fakeUser stands in for the user looking at the pages: it answers each waiting pairing request as
+// told (reply), or not at all, and records which apps it saw asking.
+type fakeUser struct {
+	mu    sync.Mutex
+	asked []string
+	reply func(app string, answer func(bool))
 }
 
-func (f *fakeAsker) ShowOverview(string) {}
-func (f *fakeAsker) TogglePanel()        {}
-func (f *fakeAsker) HidePanel()          {}
-func (f *fakeAsker) AskPair(id, app string, answer func(bool)) {
-	f.mu.Lock()
-	f.asked = append(f.asked, app)
-	reply := f.reply
-	f.mu.Unlock()
-	if reply != nil {
-		go reply(app, answer)
-	}
+func watchPairs(t *testing.T, s *Server, reply func(app string, answer func(bool))) *fakeUser {
+	u := &fakeUser{reply: reply}
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	go func() {
+		seen := ""
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+			s.pairs.mu.Lock()
+			p := s.pairs.pending
+			s.pairs.mu.Unlock()
+			if p == nil || p.ID == seen {
+				continue
+			}
+			seen = p.ID
+			u.mu.Lock()
+			u.asked = append(u.asked, p.App)
+			u.mu.Unlock()
+			if u.reply != nil {
+				go u.reply(p.App, p.give)
+			}
+		}
+	}()
+	return u
 }
-func (f *fakeAsker) DismissPair(id string) {
-	f.mu.Lock()
-	f.dismissed = append(f.dismissed, id)
-	f.mu.Unlock()
+
+func (u *fakeUser) count() int {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return len(u.asked)
 }
 
 func keyURL(mcpURL string) string { return mcpURL + "/pair" }
@@ -63,8 +81,7 @@ func askKey(t *testing.T, ctx context.Context, url, body string, hdr ...string) 
 
 func TestPairGuard(t *testing.T) {
 	s, u := startMCP(t)
-	asker := &fakeAsker{reply: func(_ string, answer func(bool)) { answer(true) }}
-	s.SetActions(asker)
+	asker := watchPairs(t, s, func(_ string, answer func(bool)) { answer(true) })
 	ctx := context.Background()
 	url := keyURL(u)
 	port := strings.TrimPrefix(u[strings.LastIndex(u, ":"):], ":")
@@ -89,7 +106,7 @@ func TestPairGuard(t *testing.T) {
 			t.Errorf("%s: got %d %q, want %d", c.name, code, body, c.code)
 		}
 	}
-	if len(asker.asked) != 0 {
+	if asker.count() != 0 {
 		t.Errorf("refused requests reached the user: %v", asker.asked)
 	}
 	resp, err := http.Get(url)
@@ -101,8 +118,7 @@ func TestPairGuard(t *testing.T) {
 func TestPairAllowAndDeny(t *testing.T) {
 	s, u := startMCP(t)
 	allow := true
-	asker := &fakeAsker{reply: func(_ string, answer func(bool)) { answer(allow) }}
-	s.SetActions(asker)
+	asker := watchPairs(t, s, func(_ string, answer func(bool)) { answer(allow) })
 	ctx := context.Background()
 
 	code, body := askKey(t, ctx, keyURL(u), `{"app":"Shop Helper"}`)
@@ -132,11 +148,11 @@ func TestPairAllowAndDeny(t *testing.T) {
 		}
 	}
 	// After a few denials in a row, requests are refused without asking.
-	n := len(asker.asked)
+	n := asker.count()
 	if code, _ := askKey(t, ctx, keyURL(u), `{"app":"Shop Helper"}`); code != http.StatusTooManyRequests {
 		t.Errorf("after %d denials: %d", pairDenied, code)
 	}
-	if len(asker.asked) != n {
+	if asker.count() != n {
 		t.Error("a paused request still asked the user")
 	}
 	if p := s.settings.Get().MCP.Pairs; len(p) != 1 {
@@ -147,7 +163,7 @@ func TestPairAllowAndDeny(t *testing.T) {
 func TestPairOneAtATime(t *testing.T) {
 	s, u := startMCP(t)
 	release := make(chan func(bool), 1)
-	s.SetActions(&fakeAsker{reply: func(_ string, answer func(bool)) { release <- answer }})
+	watchPairs(t, s, func(_ string, answer func(bool)) { release <- answer })
 	ctx := context.Background()
 	first := make(chan int, 1)
 	go func() { code, _ := askKey(t, ctx, keyURL(u), `{"app":"a"}`); first <- code }()
@@ -163,32 +179,25 @@ func TestPairOneAtATime(t *testing.T) {
 
 func TestPairAppGivesUp(t *testing.T) {
 	s, u := startMCP(t)
-	asker := &fakeAsker{} // never answers
-	s.SetActions(asker)
+	watchPairs(t, s, nil) // never answers
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	if code, _ := askKey(t, ctx, keyURL(u), `{"app":"a"}`); code != 0 {
 		t.Fatalf("expected the client to give up, got %d", code)
 	}
-	// The question is taken away, the next request may ask, and giving up isn't a denial.
+	// The request leaves the pages and the counts, the next one may ask, and giving up isn't a denial.
 	deadline := time.Now().Add(2 * time.Second)
-	for {
-		asker.mu.Lock()
-		n := len(asker.dismissed)
-		asker.mu.Unlock()
-		if n == 1 || time.Now().After(deadline) {
-			break
-		}
+	for s.PairPending() && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
-	if len(asker.dismissed) != 1 {
-		t.Fatalf("question not taken away: %v", asker.dismissed)
+	if s.pairRequestForPage() != nil {
+		t.Fatal("still shown after the app gave up")
 	}
 	s.pairs.mu.Lock()
-	pending, denials := s.pairs.pending, s.pairs.denials
+	denials := s.pairs.denials
 	s.pairs.mu.Unlock()
-	if pending != nil || denials != 0 {
-		t.Errorf("pending %v, denials %d", pending, denials)
+	if denials != 0 {
+		t.Errorf("giving up counted as a denial: %d", denials)
 	}
 }
 
@@ -231,7 +240,7 @@ func TestPairOnThePage(t *testing.T) {
 
 func TestPairUnpairAndManualKey(t *testing.T) {
 	s, u := startMCP(t)
-	s.SetActions(&fakeAsker{reply: func(_ string, answer func(bool)) { answer(true) }})
+	watchPairs(t, s, func(_ string, answer func(bool)) { answer(true) })
 	var a, b struct{ Key string }
 	for _, x := range []*struct{ Key string }{&a, &b} {
 		code, body := askKey(t, context.Background(), keyURL(u), `{"app":"Shop Helper"}`)
@@ -290,5 +299,23 @@ func TestPairUnpairAndManualKey(t *testing.T) {
 	call(http.MethodPut, "/api/settings", string(body))
 	if _, err := http.Post(keyURL(u), "application/json", strings.NewReader(`{"app":"a"}`)); err == nil {
 		t.Error("the MCP server still answers when off")
+	}
+}
+
+func TestPairCountsAsPending(t *testing.T) {
+	s, u := startMCP(t)
+	release := make(chan func(bool), 1)
+	watchPairs(t, s, func(_ string, answer func(bool)) { release <- answer })
+	before := s.alertSummary()
+	done := make(chan int, 1)
+	go func() { code, _ := askKey(t, context.Background(), keyURL(u), `{"app":"Shop Helper"}`); done <- code }()
+	answer := <-release
+	if got := s.alertSummary(); got.Pending != before.Pending+1 || got.Nudgeable != before.Nudgeable+1 {
+		t.Errorf("waiting request not counted: %+v (before %+v)", got, before)
+	}
+	answer(false)
+	<-done
+	if got := s.alertSummary(); got.Pending != before.Pending || got.Nudgeable != before.Nudgeable {
+		t.Errorf("still counted after the answer: %+v", got)
 	}
 }

@@ -2,7 +2,7 @@ package ui
 
 /*
 #cgo CFLAGS: -Wno-deprecated-declarations
-#cgo LDFLAGS: -framework Cocoa -framework WebKit -framework UserNotifications
+#cgo LDFLAGS: -framework Cocoa -framework WebKit
 #include <stdlib.h>
 #include "ui_darwin.h"
 */
@@ -84,23 +84,6 @@ func (n *native) SetAppSwitcher(mode string) {
 }
 
 func (n *native) SetCharacterSize(scale float64) { C.buddy_set_character_size(C.double(scale)) }
-
-// AskPair tells the user an app wants to pair: a notification that opens the overview, where the
-// request waits as a card (see server.PairAsker). The answer comes from that card.
-func (n *native) AskPair(id, app string, _ func(bool)) {
-	i, freeID := cstr(id)
-	defer freeID()
-	a, freeApp := cstr(app)
-	defer freeApp()
-	C.buddy_ask_pair(i, a)
-}
-
-// DismissPair takes the notification away once the request is over.
-func (n *native) DismissPair(id string) {
-	i, free := cstr(id)
-	defer free()
-	C.buddy_dismiss_pair(i)
-}
 
 //export goBuddyWillTerminate
 func goBuddyWillTerminate() {
