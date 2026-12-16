@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/dlebee/k8s-buddy/internal/alert"
+	"github.com/dlebee/k8s-buddy/internal/proc"
 )
 
 // StatusSignIn means the cluster is fine but its credentials need a fresh `az login`.
@@ -79,7 +80,7 @@ func (m *Manager) azureSignedIn(force bool) (bool, string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var out bytes.Buffer
-	cmd := exec.CommandContext(ctx, azCommand, "account", "get-access-token", "--output", "none", "--only-show-errors")
+	cmd := proc.Background(exec.CommandContext(ctx, azCommand, "account", "get-access-token", "--output", "none", "--only-show-errors"))
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()
 	ok, reason := err == nil, ""
@@ -204,7 +205,8 @@ func (m *Manager) StartAzureLogin() AzureStatus {
 		ctx, cancel := context.WithTimeout(m.ctx, azureLoginTimeout)
 		defer cancel()
 		var out bytes.Buffer
-		cmd := exec.CommandContext(ctx, azCommand, "login", "--output", "none", "--only-show-errors")
+		// The sign-in happens in the browser az opens; its console would only show progress text.
+		cmd := proc.Background(exec.CommandContext(ctx, azCommand, "login", "--output", "none", "--only-show-errors"))
 		cmd.Stdout, cmd.Stderr = &out, &out
 		err := cmd.Run()
 		errMsg := ""

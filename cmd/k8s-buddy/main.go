@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/dlebee/k8s-buddy/internal/history"
 	"github.com/dlebee/k8s-buddy/internal/logstore"
+	"github.com/dlebee/k8s-buddy/internal/proc"
 	"log/slog"
 	"net/http"
 	"os"
@@ -52,6 +53,13 @@ func main() {
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 	// client-go is chatty about watch errors; we surface those per cluster in the UI instead.
 	klog.SetLogger(logr.Discard())
+	// Windows: kubeconfig exec plugins (kubelogin, which may run az) are started by client-go,
+	// not by us. Without a console of our own each of them would open a visible window.
+	if how, err := proc.ShareHiddenConsole(); err != nil {
+		log.Warn("hidden console for helper programs", "err", err)
+	} else {
+		log.Debug("hidden console for helper programs", "how", how)
+	}
 
 	if err := run(log, *headless, *openOverview, *kubeconfig, *dataDir); err != nil {
 		log.Error("fatal", "err", err)
