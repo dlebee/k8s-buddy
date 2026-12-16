@@ -1,16 +1,44 @@
+# A pull request runs the Linux job on every push, to keep its checks quick. The macOS and
+# Windows jobs run on main, when started by hand, and on a pull request that has the `full-ci`
+# label: add it (or run the workflow by hand on the branch) before merging.
 name: ci
 on:
   push: {branches: [main]}
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
 permissions:
   contents: read
 
 jobs:
+  linux:
+    # Not again when a label is added: it ran for this commit already.
+    if: github.event.action != 'labeled'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod}
+      - run: go vet ./...
+      - run: go test ./...
+      - name: The web UI's scripts parse
+        run: |
+          for f in internal/server/web/*.js; do
+            node --check --input-type=module < "$f" || { echo "::error file=$f::syntax error"; exit 1; }
+          done
+      - run: go build -o k8s-buddy-bin ./cmd/k8s-buddy
+
   build:
+    # On a pull request: only with the full-ci label (and when a label is added, only for that one).
+    if: >-
+      github.event_name != 'pull_request' ||
+      (contains(github.event.pull_request.labels.*.name, 'full-ci') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'full-ci'))
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+        os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -22,6 +50,10 @@ jobs:
       - run: go build -o k8s-buddy-bin ./cmd/k8s-buddy
 
   windows-msi:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (contains(github.event.pull_request.labels.*.name, 'full-ci') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'full-ci'))
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -1,5 +1,6 @@
 # Starts the Windows build on a real Windows desktop and checks its native window (WebView2):
 # the app must stay up, open its windows, and the screenshot is kept to look at.
+# On a pull request it runs only with the `full-ci` label (see ci.yml).
 name: Windows UI smoke test
 
 on:
@@ -7,7 +8,7 @@ on:
     branches: [main]
     paths: ['internal/ui/**', 'go.mod', '.github/workflows/windows-ui.yml']
   pull_request:
-    paths: ['internal/ui/**', 'go.mod', '.github/workflows/windows-ui.yml']
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
 
 permissions:
@@ -15,6 +16,10 @@ permissions:
 
 jobs:
   smoke:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (contains(github.event.pull_request.labels.*.name, 'full-ci') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'full-ci'))
     runs-on: windows-latest
     timeout-minutes: 15
     steps:

@@ -68,3 +68,9 @@ workloads that trigger the detectors and doctor checks. See *Testing against a t
 1. Fork, branch from `main`, keep the change focused.
 2. `go vet ./...` and `go test ./...` pass, and you've signed the CLA.
 3. Describe what you changed and how you tested it; screenshots help for UI changes.
+
+Each push to a pull request runs the quick checks on Linux only (vet, tests, the web UI's scripts,
+build). The macOS and Windows builds, the Windows installer and the Windows UI smoke test run once
+the pull request has the `full-ci` label, or when a maintainer runs the `ci` and
+`Windows UI smoke test` workflows by hand on the branch. They must pass before it merges, and they
+run again on `main`.
