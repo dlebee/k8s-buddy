@@ -278,7 +278,9 @@ type winDriver struct {
 	dragOffset            point // the cursor's place in the buddy's window while it's dragged
 	panelFromTray         bool
 	bubbleOn              bool
-	makingOverview        bool // its web view is being made (WebView2 handles messages meanwhile)
+	makingOverview        bool      // its web view is being made (WebView2 handles messages meanwhile)
+	clickAt               time.Time // when the last buddy click or double-click came in
+	overviewShownAt       time.Time // when showOverview last showed the overview (for the log)
 	iconBig, iconSmall    uintptr
 	tray                  notifyIconData
 	taskbarCreated        uint32
@@ -517,7 +519,18 @@ func (d *winDriver) makeView(slot *view, hwnd uintptr, u string, transparent boo
 	c.Debug = d.o.Inspectable
 	c.SetErrorCallback(func(err error) { d.o.Log.Error("WebView2 failed", "page", ps.name, "err", err) })
 	c.MessageCallback = func(m string, _ *edge.ICoreWebView2, _ *edge.ICoreWebView2WebMessageReceivedEventArgs) {
+		if m == "painted" {
+			// The page's first frame after it became visible.
+			if slot.hwnd == d.overview.hwnd && !d.overviewShownAt.IsZero() && time.Since(d.overviewShownAt) < 10*time.Second {
+				d.o.Log.Info("overview painted", "sinceShown", time.Since(d.overviewShownAt).Round(time.Millisecond),
+					"sinceClick", time.Since(d.clickAt).Round(time.Millisecond))
+			}
+			return
+		}
 		if state, ok := strings.CutPrefix(m, "ping:"); ok {
+			if state == "visible" && ps.asleep && slot.hwnd == d.overview.hwnd && !d.overviewShownAt.IsZero() {
+				d.o.Log.Info("overview page visible", "sinceShown", time.Since(d.overviewShownAt).Round(time.Millisecond))
+			}
 			if ps.pingAt.IsZero() || time.Since(ps.pingAt) > pingLost {
 				d.o.Log.Info("page answers", "page", ps.name, "state", state)
 			}
@@ -632,7 +645,13 @@ func (d *winDriver) makeView(slot *view, hwnd uintptr, u string, transparent boo
 const pingScript = `if (window.top === window) {
   const ping = () => { try { window.chrome.webview.postMessage('ping:' + document.visibilityState); } catch (e) {} };
   setInterval(ping, 5000);
-  document.addEventListener('visibilitychange', ping);
+  document.addEventListener('visibilitychange', () => {
+    ping();
+    // Two frames after it shows: the first frame drawn with the page in it.
+    if (document.visibilityState === 'visible') requestAnimationFrame(() => requestAnimationFrame(() => {
+      try { window.chrome.webview.postMessage('painted'); } catch (e) {}
+    }));
+  });
 }`
 
 // pingLost is how long a shown page may go without a ping before it is loaded again.
@@ -770,9 +789,9 @@ func charScript(doubleClickMs int) string {
 	return strings.ReplaceAll(charScriptTmpl, "DOUBLE_CLICK_MS", strconv.Itoa(doubleClickMs))
 }
 
-// A click waits out the double-click time before it counts, so a double-click is one 'dblclick'
-// (straight to the overview, where a double-click ends up on macOS too) and never a click that
-// opens the panel followed by one that closes it.
+// A click acts right away (the alert panel), as on macOS. A second click within the system's
+// double-click time is a 'dblclick', which goes on to the overview: where a double-click ends up
+// on macOS too, and never a second click that closes the panel again.
 const charScriptTmpl = `window.addEventListener('DOMContentLoaded', () => {
   const post = (m) => window.chrome.webview.postMessage(m);
   const buddy = document.getElementById('buddy');
@@ -786,7 +805,8 @@ const charScriptTmpl = `window.addEventListener('DOMContentLoaded', () => {
     if (!down) return;
     down = null;
     if (pending) { cancelPending(); post('dblclick'); return; }
-    pending = setTimeout(() => { pending = null; post('click'); }, DOUBLE_CLICK_MS);
+    post('click');
+    pending = setTimeout(() => { pending = null; }, DOUBLE_CLICK_MS);
   });
   window.addEventListener('contextmenu', (e) => { e.preventDefault(); cancelPending(); post('menu'); });
   const bubble = document.getElementById('bubble');
@@ -866,6 +886,9 @@ func (d *winDriver) charMessage(m string) {
 		d.o.Log.Debug("buddy", "event", m)
 	} else {
 		d.o.Log.Info("buddy", "event", m, "panelShown", visible(d.panel.hwnd), "overviewShown", visible(d.overview.hwnd))
+	}
+	if m == "click" || m == "dblclick" {
+		d.clickAt = time.Now()
 	}
 	if d.makingOverview && (m == "click" || m == "dblclick") {
 		d.o.Log.Info("buddy click ignored: the overview's web view is still being made")
@@ -1088,6 +1111,12 @@ func (d *winDriver) showOverview(tab string) {
 	d.showView(d.overview)
 	if d.overview.web != nil {
 		d.overview.web.Focus()
+	}
+	d.overviewShownAt = time.Now()
+	if since := time.Since(d.clickAt); since < 5*time.Second {
+		d.o.Log.Info("overview shown", "sinceClick", since.Round(time.Millisecond))
+	} else {
+		d.o.Log.Info("overview shown")
 	}
 	// A safety net: a page that still hasn't loaded shortly after it's shown is loaded again.
 	if ps, c := d.overview.page, d.overview.web; ps != nil && c != nil && !ps.loaded {
