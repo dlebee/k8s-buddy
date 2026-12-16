@@ -1,9 +1,11 @@
 // Logs tab: streams a pod's containers, or every pod of a workload merged, over server-sent events.
-import { api, esc, TOKEN } from '/static/common.js';
-import { html, useState, useRef, useEffect } from '/static/ui.js';
-import { Island } from '/static/components.js';
+import { api, TOKEN } from '/static/common.js';
+import { html, useState, useRef, useEffect, useLayoutEffect } from '/static/ui.js';
 
 const MAX_LINES = 5000;
+// Lines are rendered in blocks of this many, so a new line re-renders only the last block, not all
+// MAX_LINES of them.
+const BLOCK = 100;
 const PALETTE = ['#60a5fa', '#f472b6', '#34d399', '#fbbf24', '#a78bfa', '#f87171', '#2dd4bf', '#fb923c', '#93c5fd', '#c084fc'];
 // ---------- ANSI colour codes ----------
 // Programs that log with terminal colours (tracing, zap, logrus…) emit SGR escape sequences. We
@@ -20,10 +22,12 @@ function color256(n) {
   return `rgb(${c(Math.floor(n / 36))},${c(Math.floor(n / 6) % 6)},${c(n % 6)})`;
 }
 export const stripAnsi = (t) => t.replace(ANSI, '');
-export function ansiHTML(t) {
+// ansiSegments splits a line at its escape sequences into pieces of text, each with the inline style
+// its colour codes give it ('' for none). Unstyled text next to unstyled text is one piece.
+export function ansiSegments(t) {
   const st = {};
-  let out = '';
-  const span = (text) => {
+  const out = [];
+  const piece = (text) => {
     if (!text) return;
     const css = [];
     if (st.fg) css.push(`color:${st.fg}`);
@@ -32,11 +36,14 @@ export function ansiHTML(t) {
     if (st.dim) css.push('opacity:.6');
     if (st.italic) css.push('font-style:italic');
     if (st.under) css.push('text-decoration:underline');
-    out += css.length ? `<span style="${css.join(';')}">${esc(text)}</span>` : esc(text);
+    const style = css.join(';');
+    const prev = out.at(-1);
+    if (!style && prev && !prev.style) prev.text += text;
+    else out.push({ text, style });
   };
   let last = 0;
   for (const m of t.matchAll(ANSI)) {
-    span(t.slice(last, m.index));
+    piece(t.slice(last, m.index));
     last = m.index + m[0].length;
     if (!m[0].endsWith('m') || m[0][1] !== '[') continue; // only colours/styles; drop cursor moves etc.
     const codes = m[0].slice(2, -1).split(';').map((x) => (x === '' ? 0 : +x));
@@ -60,9 +67,13 @@ export function ansiHTML(t) {
       else if ((c === 38 || c === 48) && codes[i + 1] === 2) { st[c === 38 ? 'fg' : 'bg'] = `rgb(${codes[i + 2] || 0},${codes[i + 3] || 0},${codes[i + 4] || 0})`; i += 4; }
     }
   }
-  span(t.slice(last));
+  piece(t.slice(last));
   return out;
 }
+
+// ansi renders a line's text with its colours: a styled span per coloured piece, plain text for the
+// rest. Preact escapes the text.
+export const ansi = (t) => ansiSegments(t).map((x) => (x.style ? html`<span style=${x.style}>${x.text}</span>` : x.text));
 
 // Log time in local time: HH:MM:SS.mmm today, with the date in front for older lines.
 export function stamp(ts) {
@@ -72,9 +83,7 @@ export function stamp(ts) {
 }
 export const LEVEL = [[/\b(panic|fatal|error|err|exception|failed|crit(ical)?)\b|level=error|"level":"error"/i, 'bad'], [/\b(warn(ing)?)\b|level=warn|"level":"warn/i, 'warn']];
 
-// logsTab is the drawer's Logs tab. Its controls are Preact; the lines go into an island that this
-// code appends to directly, because a busy stream adds hundreds of lines a second and keeps up to
-// MAX_LINES of them.
+// logsTab is the drawer's Logs tab.
 export function logsTab(kind, t) {
   let shows = 0;
   const ctl = { stop: () => {} };
@@ -89,6 +98,19 @@ export function logsTab(kind, t) {
   };
   return tab;
 }
+
+const shortPod = (p) => { const m = /-([a-z0-9]{4,6}|\d+)$/.exec(p); return m ? m[1] : p; };
+
+// LogLine is one line of the output. Its props don't change once it is drawn, and each line keeps
+// the same element, so Preact leaves drawn lines alone while new ones stream in.
+function LogLine({ l, ts, multiPod, multiC, color }) {
+  const lvl = l.raw ? '' : LEVEL.find(([re]) => re.test(l.text))?.[1] || '';
+  return html`<div class=${`lg-l ${lvl}`}>${ts && l.ts ? html`<s title=${`${new Date(l.ts).toLocaleString()} · ${l.ts}`}>${stamp(l.ts)}</s>` : null}${multiPod ? html`<b style=${`color:${color}`} title=${l.pod}>${shortPod(l.pod)}</b>` : null}${multiC ? html`<i>${l.container}</i>` : null}<span>${l.raw ? ansi(l.raw) : l.text}</span></div>`;
+}
+
+// LineBlock renders up to BLOCK lines straight into the output (no wrapper element). Preact looks at
+// a block again only when lines are added to it or cut from it.
+const LineBlock = ({ items }) => items.map((x) => x.vn);
 
 function LogsTab({ kind, t, tab, ctl }) {
   const workload = kind !== 'pods';
@@ -111,53 +133,88 @@ function LogsTab({ kind, t, tab, ctl }) {
   const [, setTick] = useState(0);
   const bump = () => setTick((n) => n + 1);
   // s: what the stream and the line output share, outside Preact's state so a line doesn't cost a
-  // render. msg, when set, replaces the computed status line.
+  // state change of its own. msg, when set, replaces the computed status line. lines are every line
+  // kept; blocks hold the elements of the ones the filter shows, in the same order.
   const S = useRef(null);
   if (!S.current) {
-    S.current = { out: null, es: null, lines: [], pending: [], raf: 0, colors: new Map(), multiPod: workload, multiC: false,
-      q: '', ts, paused: false, streams: 0, omitted: 0, failed: [], msg: 'Connecting…', disconnected: false, shown: undefined };
+    S.current = { es: null, lines: [], pending: [], raf: 0, colors: new Map(), multiPod: workload, multiC: false,
+      q: '', ts, paused: false, streams: 0, omitted: 0, failed: [], msg: 'Connecting…', disconnected: false, shown: undefined,
+      blocks: [], seq: 0, blockSeq: 0, toEnd: false, keepTop: null, gen: 0 };
   }
   const s = S.current;
+  const outRef = useRef(null);
   // Previous run needs one pod: a workload's pods don't all have one.
   const noPrev = workload && !pod;
   const prevOn = previous && !noPrev;
 
   const color = (p) => { if (!s.colors.has(p)) s.colors.set(p, PALETTE[s.colors.size % PALETTE.length]); return s.colors.get(p); };
-  const shortPod = (p) => { const m = /-([a-z0-9]{4,6}|\d+)$/.exec(p); return m ? m[1] : p; };
-  // lineHTML builds one line as HTML: every piece of log text is escaped by esc or ansiHTML.
-  const lineHTML = (l) => {
-    const lvl = LEVEL.find(([re]) => re.test(l.text))?.[1] || '';
-    const pre = (s.multiPod ? `<b style="color:${color(l.pod)}" title="${esc(l.pod)}">${esc(shortPod(l.pod))}</b>` : '') + (s.multiC ? `<i>${esc(l.container)}</i>` : '');
-    const stampHTML = s.ts && l.ts ? `<s title="${esc(new Date(l.ts).toLocaleString())} · ${esc(l.ts)}">${esc(stamp(l.ts))}</s>` : '';
-    return `<div class="lg-l ${l.raw ? '' : lvl}">${stampHTML}${pre}<span>${l.raw ? ansiHTML(l.raw) : esc(l.text)}</span></div>`;
-  };
   const match = (l) => { const f = s.q.trim().toLowerCase(); return !f || l.text.toLowerCase().includes(f) || l.pod.toLowerCase().includes(f); };
   const setMsg = (msg = null) => { s.msg = msg; bump(); };
-  // The output island is filled with escaped HTML from lineHTML: the only innerHTML in this tab.
-  const renderAll = () => { const out = s.out; out.innerHTML = s.lines.filter(match).map(lineHTML).join(''); out.scrollTop = out.scrollHeight; };
+  // show adds the lines the filter lets through to the last block, starting a new block when it is
+  // full. A line's element is made once, with the Time and pod/container columns as they are now.
+  const show = (ls) => {
+    for (const l of ls) {
+      if (!match(l)) continue;
+      let b = s.blocks.at(-1);
+      if (!b || b.items.length >= BLOCK) s.blocks.push(b = { id: ++s.blockSeq, items: [], vn: null });
+      b.items.push({ l, vn: html`<${LogLine} key=${l.seq} l=${l} ts=${s.ts} multiPod=${s.multiPod} multiC=${s.multiC} color=${s.multiPod ? color(l.pod) : ''} />` });
+      b.vn = null;
+    }
+  };
+  // reset starts the output over in a new element: dropping thousands of lines one by one is much
+  // slower than replacing the element that holds them.
+  const reset = () => { s.blocks = []; s.gen++; };
+  // renderAll redraws every kept line, for a new filter or Time setting, and scrolls to the end.
+  const renderAll = () => { reset(); show(s.lines); s.toEnd = true; bump(); };
   const flush = () => {
     s.raf = 0;
     if (s.paused || !s.pending.length) return;
-    const out = s.out;
-    const stick = out.scrollHeight - out.scrollTop - out.clientHeight < 40;
+    const out = outRef.current;
+    // Near the bottom: stay at the bottom once the new lines are drawn.
+    if (out.scrollHeight - out.scrollTop - out.clientHeight < 40) s.toEnd = true;
     const add = s.pending; s.pending = [];
+    for (const l of add) l.seq = ++s.seq;
     add.sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0));
     // Streams start with their own backlog, so keep the merged view in time order.
     const last = s.lines.at(-1)?.ts || '';
     const inOrder = !last || !add[0].ts || add[0].ts >= last;
     s.lines.push(...add);
-    if (!inOrder) s.lines.sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0));
-    if (!inOrder || s.lines.length > MAX_LINES) {
+    if (!inOrder) {
+      // A line older than what is shown: sort and redraw everything, at the same scroll position
+      // unless following the end.
+      if (!s.toEnd) s.keepTop = out.scrollTop;
+      s.lines.sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0));
       s.lines = s.lines.slice(-MAX_LINES);
-      out.innerHTML = s.lines.filter(match).map(lineHTML).join(''); // escaped by lineHTML
+      reset();
+      show(s.lines);
     } else {
-      out.insertAdjacentHTML('beforeend', add.filter(match).map(lineHTML).join('')); // escaped by lineHTML
-      while (out.childElementCount > MAX_LINES) out.firstElementChild.remove();
+      // Keep the newest MAX_LINES: mark the oldest as cut, then drop their elements from the front.
+      const cut = s.lines.length - MAX_LINES;
+      for (let i = 0; i < cut; i++) s.lines[i].cut = true;
+      if (cut > 0) s.lines = s.lines.slice(cut);
+      show(add.filter((l) => !l.cut));
+      while (s.blocks.length) {
+        const b = s.blocks[0];
+        let n = 0;
+        while (n < b.items.length && b.items[n].l.cut) n++;
+        if (!n) break;
+        if (n === b.items.length) { s.blocks.shift(); continue; }
+        b.items = b.items.slice(n); b.vn = null;
+        break;
+      }
     }
-    if (stick) out.scrollTop = out.scrollHeight;
     s.shown = s.lines.length;
     setMsg();
   };
+  // After a render: scroll to the end when flush or renderAll asked for it, or back to where the
+  // reader was after a redraw.
+  useLayoutEffect(() => {
+    const out = outRef.current;
+    if (!out) return;
+    if (s.toEnd) out.scrollTop = out.scrollHeight;
+    else if (s.keepTop != null) out.scrollTop = s.keepTop;
+    s.toEnd = false; s.keepTop = null;
+  });
 
   // When this namespace's logs are collected, link to them: a workload's are every pod whose
   // name starts with its name, deleted ones included.
@@ -174,7 +231,7 @@ function LogsTab({ kind, t, tab, ctl }) {
   // One stream per choice of pod, container, lines, follow and previous run; a new choice (or
   // reconnect) closes the old stream before opening the next.
   useEffect(() => {
-    s.lines = []; s.pending = []; s.out.innerHTML = ''; s.streams = 0; s.omitted = 0; s.failed = []; s.disconnected = false;
+    s.lines = []; s.pending = []; reset(); s.streams = 0; s.omitted = 0; s.failed = []; s.disconnected = false;
     const p = new URLSearchParams({ cluster: t.cluster, kind, namespace: t.namespace || '', name: t.name, tail, follow: follow && !prevOn ? '1' : '0', t: TOKEN });
     if (workload && pod) p.set('pod', pod);
     if (container) p.set('container', container);
@@ -248,11 +305,11 @@ function LogsTab({ kind, t, tab, ctl }) {
       <span class="spacer"></span>
       <button class="btn sm" data-l="pause" onClick=${() => { s.paused = !s.paused; setPaused(s.paused); if (!s.paused && s.pending.length) flush(); setMsg(); }}>${paused ? 'Resume' : 'Pause'}</button>
       <button class="btn sm" data-l="copy" title="Copy the visible lines" onClick=${() => { navigator.clipboard?.writeText(s.lines.filter(match).map((l) => (s.multiPod ? l.pod + ' ' : '') + l.text).join('\n')); setCopied(true); }}>${copied ? 'Copied' : 'Copy'}</button>
-      <button class="btn sm" data-l="clear" onClick=${() => { s.lines = []; s.out.innerHTML = ''; setMsg(); }}>Clear</button>
+      <button class="btn sm" data-l="clear" onClick=${() => { s.lines = []; reset(); setMsg(); }}>Clear</button>
       <a class="btn sm" data-l="history" hidden=${!historyHref} href=${historyHref || undefined} title="Logs k8s-buddy collected on this computer: earlier runs and deleted pods too">Collected history</a>
     </div>
     <div class="lg-status muted" data-l="status" data-lines=${s.shown}>${status}</div>
     <div class="lg-legend" data-l="legend" hidden=${!legend.length}>${legend.map((x) => html`<button key=${x} class="lg-key" data-pod=${x} title="Show only this pod" onClick=${() => setPod(x)}><b style=${`color:${color(x)}`}>${shortPod(x)}</b>${x}</button>`)}</div>
-    <${Island} tag="div" class=${wrap ? 'lg-out wrap' : 'lg-out'} build=${(el) => { el.dataset.l = 'out'; s.out = el; }} />
+    <div key=${s.gen} class=${wrap ? 'lg-out wrap' : 'lg-out'} data-l="out" ref=${outRef}>${s.blocks.map((b) => (b.vn ||= html`<${LineBlock} key=${b.id} items=${b.items} />`))}</div>
   </div>`;
 }
