@@ -17,6 +17,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 	"unsafe"
@@ -86,6 +88,7 @@ var (
 	pGetAsyncKeyState              = user32.NewProc("GetAsyncKeyState")
 	pSetWindowRgn                  = user32.NewProc("SetWindowRgn")
 	pRegisterWindowMessageW        = user32.NewProc("RegisterWindowMessageW")
+	pGetDoubleClickTime            = user32.NewProc("GetDoubleClickTime")
 	pCreateRectRgn                 = gdi32.NewProc("CreateRectRgn")
 	pCreateSolidBrush              = gdi32.NewProc("CreateSolidBrush")
 	pShellNotifyIconW              = shell32.NewProc("Shell_NotifyIconW")
@@ -140,6 +143,9 @@ const (
 	wmActivate       = 0x0006
 	wmClose          = 0x0010
 	wmGetMinMaxInfo  = 0x0024
+	sizeRestored     = 0
+	sizeMinimized    = 1
+	sizeMaximized    = 2
 	wmQueryEndSess   = 0x0011
 	wmEndSession     = 0x0016
 	wmLButtonUp      = 0x0202
@@ -237,6 +243,18 @@ type view struct {
 	hwnd uintptr
 	web  *edge.Chromium
 	nav  *navGuard
+	page *pageState
+}
+
+// pageState follows one web view's page, so one that doesn't load (or whose WebView2 process
+// fails) is loaded again, and the log says what happened.
+type pageState struct {
+	name     string    // the page's path, for the log
+	url      string    // what it shows
+	loaded   bool      // the last navigation finished
+	navAt    time.Time // when the last navigation started
+	tries    int       // reloads since it last loaded
+	rebuilds int       // times the web view was made again after its browser process ended
 }
 
 type winDriver struct {
@@ -259,6 +277,7 @@ type winDriver struct {
 	dragOffset            point // the cursor's place in the buddy's window while it's dragged
 	panelFromTray         bool
 	bubbleOn              bool
+	makingOverview        bool // its web view is being made (WebView2 handles messages meanwhile)
 	iconBig, iconSmall    uintptr
 	tray                  notifyIconData
 	taskbarCreated        uint32
@@ -277,10 +296,12 @@ type winState struct {
 var active *winDriver
 
 func newNative(o Options) Driver {
-	if _, err := webviewloader.GetAvailableCoreWebView2BrowserVersionString(""); err != nil {
+	ver, err := webviewloader.GetAvailableCoreWebView2BrowserVersionString("")
+	if err != nil {
 		o.Log.Warn("the WebView2 runtime isn't installed: opening k8s-buddy in the browser instead", "err", err)
 		return newHeadless(o)
 	}
+	o.Log.Info("WebView2 runtime", "version", ver)
 	dir := o.DataDir
 	if dir == "" {
 		if d, err := os.UserConfigDir(); err == nil {
@@ -475,19 +496,29 @@ func (g *navGuard) allowed(u string) bool {
 	return err == nil && p.Scheme == "http" && p.Host == g.host
 }
 
-// makeView embeds a WebView2 in hwnd, showing u. transparent lets the desktop show through where
-// the page draws nothing (the buddy). script runs before each page's own scripts.
-func (d *winDriver) makeView(hwnd uintptr, u string, transparent bool, script string, onMessage func(string)) view {
+// makeView embeds a WebView2 in hwnd, showing u, and puts it in slot. transparent lets the desktop
+// show through where the page draws nothing (the buddy). script runs before each page's own
+// scripts.
+func (d *winDriver) makeView(slot *view, hwnd uintptr, u string, transparent bool, script string, onMessage func(string)) {
 	home, _ := url.Parse(d.o.OverviewURL)
 	g := &navGuard{host: home.Host}
+	ps := &pageState{name: "page", url: u}
+	if p, err := url.Parse(u); err == nil {
+		ps.name = p.Path
+	}
+	if slot.page != nil {
+		ps.rebuilds = slot.page.rebuilds
+	}
 	c := edge.NewChromium()
 	c.DataPath = d.webviewDataDir()
 	c.Debug = d.o.Inspectable
-	c.SetErrorCallback(func(err error) { d.o.Log.Error("WebView2", "err", err) })
+	c.SetErrorCallback(func(err error) { d.o.Log.Error("WebView2 failed: the app stops", "page", ps.name, "err", err) })
 	if onMessage != nil {
 		c.MessageCallback = func(m string, _ *edge.ICoreWebView2, _ *edge.ICoreWebView2WebMessageReceivedEventArgs) { onMessage(m) }
 	}
+	start := time.Now()
 	c.Embed(hwnd)
+	d.o.Log.Info("web view ready", "page", ps.name, "took", time.Since(start).Round(time.Millisecond))
 	if ctl3 := c.GetController().GetICoreWebView2Controller3(); ctl3 != nil {
 		_ = ctl3.PutRasterizationScale(dpiScale(hwnd))
 	}
@@ -511,27 +542,141 @@ func (d *winDriver) makeView(hwnd uintptr, u string, transparent bool, script st
 			return false
 		})
 	}
-	name := "page"
-	if p, err := url.Parse(u); err == nil {
-		name = p.Path
-	}
+	current := func() bool { return slot.web == c } // not replaced by a newer web view
 	c.NavigationCompletedCallback = func(_ *edge.ICoreWebView2, args *edge.ICoreWebView2NavigationCompletedEventArgs) {
 		var ok, status int32
 		a := uintptr(unsafe.Pointer(args))
 		comCall(a, 3, uintptr(unsafe.Pointer(&ok)))     // get_IsSuccess
 		comCall(a, 4, uintptr(unsafe.Pointer(&status))) // get_WebErrorStatus
-		if ok == 0 {
-			d.o.Log.Warn("a window's page didn't load", "page", name, "webErrorStatus", status)
-		} else {
-			d.o.Log.Debug("page loaded", "page", name)
+		switch {
+		case ok != 0:
+			if !ps.loaded {
+				d.o.Log.Info("page loaded", "page", ps.name, "took", time.Since(ps.navAt).Round(time.Millisecond))
+			}
+			ps.loaded, ps.tries = true, 0
+		case status == webErrorOperationCanceled:
+			// Stopped on purpose (a link out of the app, or a newer navigation): nothing to fix.
+		default:
+			d.o.Log.Warn("a window's page didn't load", "page", ps.name, "webErrorStatus", status)
+			d.post(func() {
+				if current() {
+					d.reloadLater(slot, c, "it didn't load")
+				}
+			})
+		}
+	}
+	c.ProcessFailedCallback = func(_ *edge.ICoreWebView2, args *edge.ICoreWebView2ProcessFailedEventArgs) {
+		kind, _ := args.GetProcessFailedKind()
+		d.o.Log.Warn("a WebView2 process failed", "page", ps.name, "kind", processFailedKind(kind))
+		switch kind {
+		case edge.COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED:
+			// This web view is gone for good: make a new one in the same window.
+			d.post(func() {
+				if !current() {
+					return
+				}
+				if ps.rebuilds >= 3 {
+					d.o.Log.Error("WebView2 keeps failing: not making the web view again", "page", ps.name)
+					return
+				}
+				ps.rebuilds++
+				shown := visible(hwnd)
+				if ctl := c.GetController(); ctl != nil {
+					comCall(uintptr(unsafe.Pointer(ctl)), 24) // ICoreWebView2Controller::Close; it may be gone already
+				}
+				d.makeView(slot, hwnd, ps.url, transparent, script, onMessage)
+				if shown {
+					d.showView(*slot)
+				}
+			})
+		case edge.COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+			edge.COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
+			edge.COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED,
+			edge.COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED:
+			// The page (or what draws it) is gone: load it again.
+			d.post(func() {
+				if current() {
+					d.loadPage(slot, c)
+				}
+			})
 		}
 	}
 	if script != "" {
 		c.Init(script)
 	}
 	c.Resize()
-	c.Navigate(u)
-	return view{hwnd: hwnd, web: c, nav: g}
+	*slot = view{hwnd: hwnd, web: c, nav: g, page: ps}
+	d.loadPage(slot, c)
+}
+
+// webErrorOperationCanceled is COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED.
+const webErrorOperationCanceled = 16
+
+// pageLoadWait is how long a page may take to load before it is loaded again.
+const pageLoadWait = 20 * time.Second
+
+// loadPage (re)loads slot's page in web view c and checks that it finishes loading.
+func (d *winDriver) loadPage(slot *view, c *edge.Chromium) {
+	ps := slot.page
+	at := time.Now()
+	ps.loaded, ps.navAt = false, at
+	c.Navigate(ps.url)
+	time.AfterFunc(pageLoadWait, func() {
+		d.post(func() {
+			if slot.web == c && !ps.loaded && ps.navAt.Equal(at) {
+				d.reloadLater(slot, c, fmt.Sprintf("it hadn't loaded after %s", pageLoadWait))
+			}
+		})
+	})
+}
+
+var reloadDelays = []time.Duration{time.Second, 2 * time.Second, 5 * time.Second, 10 * time.Second, 30 * time.Second, time.Minute}
+
+// reloadLater loads slot's page again after a growing pause, a few times at most.
+func (d *winDriver) reloadLater(slot *view, c *edge.Chromium, why string) {
+	ps := slot.page
+	if ps.tries >= len(reloadDelays) {
+		d.o.Log.Error("a window's page won't load: giving up", "page", ps.name, "why", why)
+		return
+	}
+	wait := reloadDelays[ps.tries]
+	ps.tries++
+	d.o.Log.Info("loading a window's page again", "page", ps.name, "why", why, "in", wait, "try", ps.tries)
+	time.AfterFunc(wait, func() {
+		d.post(func() {
+			if slot.web == c {
+				d.loadPage(slot, c)
+			}
+		})
+	})
+}
+
+func processFailedKind(k edge.COREWEBVIEW2_PROCESS_FAILED_KIND) string {
+	names := []string{"browser process exited", "render process exited", "render process unresponsive",
+		"frame render process exited", "utility process exited", "sandbox helper process exited",
+		"GPU process exited", "PPAPI plugin process exited", "PPAPI broker process exited", "unknown process exited"}
+	if int(k) >= 0 && int(k) < len(names) {
+		return names[k]
+	}
+	return fmt.Sprint(int(k))
+}
+
+// showView makes v's web view visible and fills its window. It is called on every show, so a
+// view whose window was hidden, minimized or just made always draws again (a web view that thinks
+// it is hidden paints nothing).
+func (d *winDriver) showView(v view) {
+	if v.web == nil {
+		return
+	}
+	_ = v.web.Show()
+	v.web.Resize()
+}
+
+// hideView tells v's web view its window is hidden, so the next showView is a real change.
+func hideView(v view) {
+	if v.web != nil {
+		_ = v.web.Hide()
+	}
 }
 
 func (d *winDriver) webviewDataDir() string {
@@ -546,16 +691,29 @@ func (d *winDriver) webviewDataDir() string {
 // charScript turns the mouse over the buddy into the same click, drag and menu as the macOS hit
 // view, and says when the speech bubble shows (the window only takes the mouse over the buddy
 // otherwise, so the rest of it never blocks clicks meant for apps underneath).
-const charScript = `window.addEventListener('DOMContentLoaded', () => {
+func charScript(doubleClickMs int) string {
+	return strings.ReplaceAll(charScriptTmpl, "DOUBLE_CLICK_MS", strconv.Itoa(doubleClickMs))
+}
+
+// A click waits out the double-click time before it counts, so a double-click is one 'dblclick'
+// (straight to the overview, where a double-click ends up on macOS too) and never a click that
+// opens the panel followed by one that closes it.
+const charScriptTmpl = `window.addEventListener('DOMContentLoaded', () => {
   const post = (m) => window.chrome.webview.postMessage(m);
   const buddy = document.getElementById('buddy');
-  let down = null;
+  let down = null, pending = null;
+  const cancelPending = () => { if (pending) { clearTimeout(pending); pending = null; } };
   if (buddy) buddy.addEventListener('pointerdown', (e) => { if (e.button === 0) down = { x: e.screenX, y: e.screenY }; });
   window.addEventListener('pointermove', (e) => {
-    if (down && (Math.abs(e.screenX - down.x) > 3 || Math.abs(e.screenY - down.y) > 3)) { down = null; post('drag'); }
+    if (down && (Math.abs(e.screenX - down.x) > 3 || Math.abs(e.screenY - down.y) > 3)) { down = null; cancelPending(); post('drag'); }
   });
-  window.addEventListener('pointerup', () => { if (down) { down = null; post('click'); } });
-  window.addEventListener('contextmenu', (e) => { e.preventDefault(); post('menu'); });
+  window.addEventListener('pointerup', () => {
+    if (!down) return;
+    down = null;
+    if (pending) { cancelPending(); post('dblclick'); return; }
+    pending = setTimeout(() => { pending = null; post('click'); }, DOUBLE_CLICK_MS);
+  });
+  window.addEventListener('contextmenu', (e) => { e.preventDefault(); cancelPending(); post('menu'); });
   const bubble = document.getElementById('bubble');
   if (bubble) new MutationObserver(() => post(bubble.classList.contains('on') ? 'bubble:on' : 'bubble:off'))
     .observe(bubble, { attributes: true, attributeFilter: ['class'] });
@@ -580,8 +738,9 @@ func (d *winDriver) createCharacter() {
 	d.char.hwnd = hwnd
 	d.placeCharacter()
 	// The page sizes the character itself (window.buddyScale, then buddySetScale), as on macOS.
-	script := fmt.Sprintf("window.buddyScale = %g;\n%s", d.charScale, charScript)
-	d.char = d.makeView(hwnd, d.o.CharacterURL, true, script, d.charMessage)
+	dbl, _, _ := pGetDoubleClickTime.Call()
+	script := fmt.Sprintf("window.buddyScale = %g;\n%s", d.charScale, charScript(int(clamp(int32(dbl), 200, 500))))
+	d.makeView(&d.char, hwnd, d.o.CharacterURL, true, script, d.charMessage)
 	d.applyCharRegion()
 }
 
@@ -622,7 +781,12 @@ func (d *winDriver) applyCharRegion() {
 
 func (d *winDriver) charMessage(m string) {
 	d.o.Log.Debug("buddy", "event", m)
+	if d.makingOverview && (m == "click" || m == "dblclick") {
+		return // the overview is on its way: a click meanwhile would only put the panel over it
+	}
 	switch m {
+	case "dblclick":
+		d.showOverview("")
 	case "click":
 		// A second click while the alert panel is open goes on to the full overview.
 		if visible(d.panel.hwnd) || time.Since(d.panelAutoHiddenAt) < 300*time.Millisecond {
@@ -690,14 +854,10 @@ func (d *winDriver) setCharacterVisible(v, notify bool) {
 	if v {
 		pShowWindow.Call(d.char.hwnd, swShowNA)
 		pSetWindowPos.Call(d.char.hwnd, hwndTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
-		if d.char.web != nil {
-			_ = d.char.web.Show()
-		}
+		d.showView(d.char)
 	} else {
 		pShowWindow.Call(d.char.hwnd, swHide)
-		if d.char.web != nil {
-			_ = d.char.web.Hide() // nothing to animate while hidden
-		}
+		hideView(d.char) // nothing to animate while hidden
 		d.hidePanel()
 	}
 	if notify && d.o.OnCharacterVisible != nil {
@@ -713,7 +873,7 @@ func (d *winDriver) createPanel() {
 	d.panel.hwnd = hwnd
 	s := dpiScale(hwnd)
 	setPos(hwnd, 0, 0, int32(panelW*s), int32(panelH*s), swpNoMove)
-	d.panel = d.makeView(hwnd, d.o.PanelURL, true, "", nil)
+	d.makeView(&d.panel, hwnd, d.o.PanelURL, true, "", nil)
 }
 
 // positionPanel puts the panel beside the buddy, or above the tray icon when the buddy is hidden
@@ -765,13 +925,16 @@ func (d *winDriver) togglePanel(fromTray bool) {
 	d.positionPanel(fromTray)
 	pShowWindow.Call(d.panel.hwnd, swShow)
 	pSetForegroundWindow.Call(d.panel.hwnd)
-	_ = d.panel.web.Show()
-	d.panel.web.Focus()
+	d.showView(d.panel)
+	if d.panel.web != nil {
+		d.panel.web.Focus()
+	}
 }
 
 func (d *winDriver) hidePanel() {
 	if visible(d.panel.hwnd) {
 		pShowWindow.Call(d.panel.hwnd, swHide)
+		hideView(d.panel)
 	}
 }
 
@@ -798,22 +961,28 @@ func (d *winDriver) showOverview(tab string) {
 		if tab != "" {
 			u += "#" + tab
 		}
-		d.overview = d.makeView(hwnd, u, false, "", nil)
+		d.makingOverview = true
+		d.makeView(&d.overview, hwnd, u, false, "", nil)
+		d.makingOverview = false
 	} else if tab != "" && d.overview.web != nil {
 		d.overview.web.Eval(fmt.Sprintf("window.buddyShowTab && buddyShowTab('%s')", tab))
 	}
 	d.overviewOpen = true
+	if r, _, _ := pIsIconic.Call(d.overview.hwnd); r != 0 || !visible(d.overview.hwnd) {
+		// Coming back from hidden or minimized: make it a real change of visibility for the web
+		// view too, whatever it thought before.
+		hideView(d.overview)
+	}
 	if r, _, _ := pIsIconic.Call(d.overview.hwnd); r != 0 {
 		pShowWindow.Call(d.overview.hwnd, swRestore)
 	} else {
 		pShowWindow.Call(d.overview.hwnd, swShow)
 	}
 	pSetForegroundWindow.Call(d.overview.hwnd)
+	// Every time, also when it is already open: a web view made in a window that wasn't shown
+	// yet, or whose window was hidden or minimized, paints nothing until it is told otherwise.
+	d.showView(d.overview)
 	if d.overview.web != nil {
-		// A web view made in a window that wasn't shown yet thinks it is hidden and paints
-		// nothing until it is told otherwise.
-		_ = d.overview.web.Show()
-		d.overview.web.Resize()
 		d.overview.web.Focus()
 	}
 }
@@ -912,7 +1081,16 @@ func wndProc(hwnd, m, wp, lp uintptr) uintptr {
 	case wmSize:
 		for _, v := range []view{d.overview, d.panel, d.char} {
 			if v.hwnd == hwnd && v.web != nil {
-				v.web.Resize()
+				switch wp {
+				case sizeMinimized:
+					hideView(v)
+				case sizeRestored, sizeMaximized:
+					if visible(hwnd) {
+						d.showView(v) // back from minimized: visible again; otherwise a resize
+					} else {
+						v.web.Resize()
+					}
+				}
 			}
 		}
 	case wmDpiChanged:
@@ -942,6 +1120,7 @@ func wndProc(hwnd, m, wp, lp uintptr) uintptr {
 	case wmActivate:
 		if hwnd == d.panel.hwnd && wp&0xFFFF == waInactive && visible(hwnd) {
 			pShowWindow.Call(hwnd, swHide)
+			hideView(d.panel)
 			d.panelAutoHiddenAt = time.Now()
 		}
 	case wmTimer:
@@ -956,11 +1135,16 @@ func wndProc(hwnd, m, wp, lp uintptr) uintptr {
 			d.state.OverviewW, d.state.OverviewH = r.w(), r.h()
 			d.saveState()
 			pShowWindow.Call(hwnd, swHide)
+			hideView(d.overview)
 			d.overviewOpen = false
 			return 0
 		}
-		if hwnd == d.panel.hwnd || hwnd == d.char.hwnd {
-			pShowWindow.Call(hwnd, swHide)
+		if hwnd == d.panel.hwnd {
+			d.hidePanel()
+			return 0
+		}
+		if hwnd == d.char.hwnd {
+			d.setCharacterVisible(false, true)
 			return 0
 		}
 	case wmQueryEndSess:
