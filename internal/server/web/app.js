@@ -1,4 +1,4 @@
-import { api, post, stream, esc, ago, copy, debounce, RANK, TOKEN, showVersion, askDialog } from '/static/common.js';
+import { api, post, stream, ago, copy, debounce, RANK, TOKEN, showVersion, askDialog } from '/static/common.js';
 import { logsTab } from '/static/logs.js';
 import { costView } from '/static/cost.js';
 import { quotasView } from '/static/quotas.js';
@@ -8,7 +8,7 @@ import { html, mountScreen, mount, unmount, useRef, useLayoutEffect, useMemo, us
 import { Head, ScopeChip, Pickers, Island, registerPickers } from '/static/components.js';
 import { renderSummary } from '/static/summary.js';
 import { mountForwardsDock } from '/static/forwards.js';
-import { scope, setScope, scopeParam, inScope, picker, pruneClusters, tagPicker, refreshTags } from '/static/scope.js';
+import { scope, setScope, scopeParam, inScope, pruneClusters, refreshTags } from '/static/scope.js';
 import { openTagEditor } from '/static/tags.js';
 import { mountExposure } from '/static/exposure.js';
 import { collectedView } from '/static/collected.js';
@@ -71,19 +71,11 @@ window.addEventListener('hashchange', render);
 document.addEventListener('buddy:scope', () => { if (drawer.hidden) render(); });
 document.addEventListener('click', (e) => { if (e.target.closest('[data-scope-clear]')) setScope('clusters', []); });
 
-// mountPickers fills toolbar placeholders with the shared cluster/namespace pickers.
-function mountPickers(root, clusterNames, namespaceNames, { namespaced = true } = {}) {
-  const tags = Object.fromEntries((clustersCache?.clusters || []).map((c) => [c.name, c.tags || []]));
-  const slot = root.querySelector('[data-pick=clusters]');
-  if (slot) {
-    const cp = picker('clusters', clusterNames.map((value) => ({ value, tags: tags[value] })));
-    slot.replaceWith(cp);
-    cp.before(tagPicker(tagMap(), () => editTags()));
-  }
-  root.querySelector('[data-pick=namespaces]')?.replaceWith(picker('namespaces', namespaceNames.map((value) => ({ value })),
-    { disabled: !namespaced, note: 'This kind is cluster-wide, so the namespace filter doesn\'t apply' }));
-}
-registerPickers(mountPickers, () => (clustersCache?.clusters || []).map((c) => `${c.name}=${(c.tags || []).join(',')}`).join(';'));
+registerPickers(() => ({
+  byCluster: Object.fromEntries((clustersCache?.clusters || []).map((c) => [c.name, c.tags || []])),
+  byTag: tagMap(),
+  manage: () => editTags(),
+}));
 
 // tagMap: tag → clusters carrying it (excluded clusters left out).
 function tagMap() {
@@ -530,12 +522,8 @@ let drawerGo = () => {};
 // drawerRefresh reloads the open tab. The ↻ button calls it; the 8s timer calls it with auto for tabs
 // marked live (the Summary), which then re-render only when their data changed.
 let drawerRefresh = null;
-// setBody shows a tab's content: an HTML string, or a Preact tree (for tabs that moved to Preact).
-// A Preact tree is unmounted before a string replaces it, so its cleanups run.
-function setBody(content) {
-  const body = document.getElementById('dBody');
-  if (typeof content === 'string') { unmount(body); body.innerHTML = content; } else mount(body, content);
-}
+// setBody shows a tab's content, a Preact tree.
+function setBody(content) { mount(document.getElementById('dBody'), content); }
 
 // eyebrow is the line above the drawer's title: a pill, then where the object lives.
 const eyebrow = (tone, pill, cluster, namespace) => html`<span class=${`pill ${tone}`}>${pill}</span>${cluster}${namespace && ' · ' + namespace}`;
@@ -550,14 +538,10 @@ function openDrawer({ eyebrow, title, tabs }) {
   const refreshBtn = document.getElementById('dRefresh');
   const paintTabs = (on) => mount(tabsEl, html`${tabs.map((t, i) => html`<button key=${i} data-i=${i} class=${i === on ? 'on' : ''} onClick=${() => show(i)}>${t.label}</button>`)}`);
   codeQuery = '';
-  const bind = () => bindCodeSearch(body);
-  // A tab whose load failed shows an error message, so its bind (written for the real content) is
-  // skipped: it would look for elements that aren't there.
+  // A tab whose load failed shows the error instead of its content.
   const failed = (e) => html`<div class="empty" style="color:var(--bad)">${e.message}</div>`;
   const paint = (t) => {
     setBody(t.html);
-    bind();
-    if (!t.failed) t.bind?.(body);
     drawerCleanup = t.cleanup || null;
   };
   let active = 0, refreshing = false, queued = false;
@@ -569,7 +553,7 @@ function openDrawer({ eyebrow, title, tabs }) {
     refreshBtn.disabled = !t.load;
     body.scrollTop = 0;
     if (t.load && t.html == null) {
-      setBody('<div class="empty">Loading…</div>');
+      setBody(html`<div class="empty">Loading…</div>`);
       try { t.html = await t.load(); t.failed = false; } catch (e) { t.html = failed(e); t.failed = true; }
       if (seq !== drawerSeq || active !== i) return;
     }
@@ -740,90 +724,79 @@ const KIND_IDS = {
   Certificate: 'cr:cert-manager.io/certificates', Issuer: 'cr:cert-manager.io/issuers', ClusterIssuer: 'cr:cert-manager.io/clusterissuers',
 };
 
-// codeView shows read-only text (YAML, describe output) with a search bar and Copy; openDrawer's
-// bind wires the search up (bindCodeSearch).
-const codeView = (text) => `<div class="cs-bar">
-    <input class="input cs-input" data-cs-input type="search" placeholder="Search" aria-label="Search this text" title="Enter: next · Shift+Enter: previous · Esc: clear" spellcheck="false" autocomplete="off">
-    <span class="muted cs-count" data-cs-count></span>
-    <button class="btn sm" data-cs-prev title="Previous match (Shift+Enter)" disabled>↑</button>
-    <button class="btn sm" data-cs-next title="Next match (Enter)" disabled>↓</button>
-    <button class="btn sm" data-copy="${esc(text)}">Copy</button>
-  </div><pre class="code yaml" data-cs-text>${esc(text)}</pre>`;
+// codeView shows read-only text (YAML, describe output) with a search bar and Copy.
+const codeView = (text, key) => html`<${CodeView} key=${key} text=${text} />`;
 
 // The search text is kept across ↻ and tab switches within one drawer, and cleared when a drawer opens.
 let codeQuery = '';
 const MAX_CODE_HITS = 5000;
-// The typing pause timer is shared, so painting another tab (or drawer) cancels a search still
-// pending for the old one, which would otherwise run on the detached pane and change codeQuery.
-let codeSearchTimer = 0;
-function bindCodeSearch(root) {
-  clearTimeout(codeSearchTimer);
-  const input = root.querySelector('[data-cs-input]');
-  if (!input) return;
-  const pre = root.querySelector('[data-cs-text]'), count = root.querySelector('[data-cs-count]');
-  const prev = root.querySelector('[data-cs-prev]'), next = root.querySelector('[data-cs-next]');
-  const text = pre.textContent;
-  // Case-insensitive, unless lowercasing changes the length (some Unicode letters do), which would
-  // shift the match offsets: then search as typed.
+
+// codeHits finds q in text: case-insensitive, unless lowercasing changes the length (some Unicode
+// letters do), which would shift the match offsets; then it searches as typed.
+function codeHits(text, q) {
+  if (!q) return { at: [], capped: false };
   const folds = text.toLowerCase().length === text.length;
-  const hay = folds ? text.toLowerCase() : text;
-  let hits = [], cur = -1, capped = false;
-  const go = (i, scroll = true) => {
-    if (!hits.length) return;
-    hits[cur]?.classList.remove('on');
-    cur = (i + hits.length) % hits.length;
-    hits[cur].classList.add('on');
-    if (scroll) hits[cur].scrollIntoView({ block: 'center', inline: 'nearest' });
-    count.textContent = `${cur + 1} / ${hits.length}${capped ? '+' : ''}`;
-  };
-  const run = (scroll = true) => {
-    const q = input.value;
-    codeQuery = q;
-    hits = []; cur = -1; capped = false;
-    if (!q) { pre.textContent = text; count.textContent = ''; prev.disabled = next.disabled = true; return; }
-    const needle = folds ? q.toLowerCase() : q;
-    let html = '', from = 0, n = 0;
-    for (let at = hay.indexOf(needle); at !== -1; at = hay.indexOf(needle, at + needle.length)) {
-      if (n++ >= MAX_CODE_HITS) { capped = true; break; }
-      html += esc(text.slice(from, at)) + `<mark class="cs-hit">${esc(text.slice(at, at + needle.length))}</mark>`;
-      from = at + needle.length;
-    }
-    pre.innerHTML = html + esc(text.slice(from));
-    hits = [...pre.querySelectorAll('mark.cs-hit')];
-    prev.disabled = next.disabled = !hits.length;
-    if (!hits.length) count.textContent = 'no matches';
-    else if (scroll) go(0);
-    // A search carried over from another tab isn't on any match yet: the first step lands on the
-    // first (or, going back, the last) match instead of skipping it.
-    else count.textContent = `${hits.length}${capped ? '+' : ''} match${hits.length === 1 ? '' : 'es'}`;
-  };
+  const hay = folds ? text.toLowerCase() : text, needle = folds ? q.toLowerCase() : q;
+  const at = [];
+  for (let i = hay.indexOf(needle); i !== -1; i = hay.indexOf(needle, i + needle.length)) {
+    if (at.length >= MAX_CODE_HITS) return { at, capped: true };
+    at.push(i);
+  }
+  return { at, capped: false };
+}
+
+function CodeView({ text }) {
+  // q: the search being shown. cur: the match in focus, or -1 when a search carried over from
+  // another tab hasn't been stepped through yet (the first step lands on the first match).
+  const [q, setQ] = useState(codeQuery);
+  const [cur, setCur] = useState(-1);
+  const input = useRef(null), pre = useRef(null), timer = useRef(0), scroll = useRef(false);
+  const { at, capped } = useMemo(() => codeHits(text, q), [text, q]);
+  useLayoutEffect(() => { input.current.value = codeQuery; }, []);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  useLayoutEffect(() => {
+    if (scroll.current && cur >= 0) pre.current.querySelector('mark.cs-hit.on')?.scrollIntoView({ block: 'center', inline: 'nearest' });
+    scroll.current = false;
+  });
+  const run = (v) => { clearTimeout(timer.current); codeQuery = v; setQ(v); const n = codeHits(text, v).at.length; setCur(n ? 0 : -1); scroll.current = true; };
   // Typing searches after a short pause. Enter, Esc and ↑/↓ cancel that pending search and run it
   // now: otherwise it would fire after the step and jump back to the first match.
   const step = (d) => {
-    clearTimeout(codeSearchTimer);
-    if (input.value !== codeQuery) return run();
-    if (cur < 0) go(d > 0 ? 0 : hits.length - 1); else go(cur + d);
+    clearTimeout(timer.current);
+    if (input.current.value !== q) return run(input.current.value);
+    if (!at.length) return;
+    scroll.current = true;
+    setCur(cur < 0 ? (d > 0 ? 0 : at.length - 1) : (cur + d + at.length) % at.length);
   };
-  input.oninput = () => { clearTimeout(codeSearchTimer); codeSearchTimer = setTimeout(() => run(), 120); };
-  input.onkeydown = (e) => {
+  const onKey = (e) => {
     if (e.isComposing || e.keyCode === 229) return; // Enter that confirms IME input isn't a search step
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      step(e.shiftKey ? -1 : 1);
-    } else if (e.key === 'Escape' && input.value) {
+    if (e.key === 'Enter') { e.preventDefault(); step(e.shiftKey ? -1 : 1); }
+    else if (e.key === 'Escape' && input.current.value) {
       // First Esc clears the search; the next one reaches the document handler and closes the drawer.
       e.preventDefault(); e.stopPropagation();
-      clearTimeout(codeSearchTimer);
-      input.value = ''; run();
+      input.current.value = ''; run('');
     }
   };
-  prev.onclick = () => step(-1);
-  next.onclick = () => step(1);
-  if (codeQuery) { input.value = codeQuery; run(false); }
+  const count = !q ? '' : !at.length ? 'no matches' : cur < 0 ? `${at.length}${capped ? '+' : ''} match${at.length === 1 ? '' : 'es'}` : `${cur + 1} / ${at.length}${capped ? '+' : ''}`;
+  const parts = [];
+  let from = 0;
+  at.forEach((i, n) => {
+    parts.push(text.slice(from, i), html`<mark class=${`cs-hit ${n === cur ? 'on' : ''}`}>${text.slice(i, i + q.length)}</mark>`);
+    from = i + q.length;
+  });
+  parts.push(text.slice(from));
+  return html`<div class="cs-bar">
+      <input class="input cs-input" data-cs-input type="search" placeholder="Search" aria-label="Search this text" title="Enter: next · Shift+Enter: previous · Esc: clear" spellcheck=${false} autocomplete="off" ref=${input}
+        onInput=${(e) => { clearTimeout(timer.current); const v = e.target.value; timer.current = setTimeout(() => run(v), 120); }} onKeyDown=${onKey} />
+      <span class="muted cs-count" data-cs-count>${count}</span>
+      <button class="btn sm" data-cs-prev title="Previous match (Shift+Enter)" disabled=${!at.length} onClick=${() => step(-1)}>↑</button>
+      <button class="btn sm" data-cs-next title="Next match (Enter)" disabled=${!at.length} onClick=${() => step(1)}>↓</button>
+      <button class="btn sm" data-copy=${text}>Copy</button>
+    </div><pre class="code yaml" data-cs-text ref=${pre}>${parts}</pre>`;
 }
 
 function describeTab(kindId, target) {
-  return { label: 'Describe', load: async () => codeView(await describeText(kindId, target)) };
+  return { label: 'Describe', load: async () => codeView(await describeText(kindId, target), 'describe') };
 }
 
 // routingTab draws every ingress that shares a host with the given one: which is served, which is
@@ -894,13 +867,11 @@ function summaryTab(kindId, target, { row, detail, fallback }) {
       const msg = d.error.message.replace(/^\d+ /, '');
       const gone = /not found/i.test(msg), denied = /forbidden/i.test(msg);
       const note = html`<p class="muted">${gone ? '🔍 This object no longer exists.' : denied ? "🔒 You don't have access to read this object." : msg}</p>`;
-      tab.bind = null;
       return fallback ? html`${note}${fallback}` : html`<div class="empty">${note}</div>`;
     }
     // The list row is a snapshot from when the drawer opened, so only the first render uses it.
     const res = renderSummary(kindId, d, { row: again ? null : row, events, open: openRelated, fallback,
       showLogs: (preset) => drawerGo('Logs', preset), reload: () => drawerGo('Summary') });
-    tab.bind = res.bind;
     return res.html;
   };
   return tab;
@@ -968,7 +939,7 @@ async function resourceDrawer(kind, r, columns) {
     { label: kind === 'helm' ? 'Release' : 'YAML', load: async () => {
       const x = yamlFrom || await api('/api/resource?' + objectQuery(kind, r));
       yamlFrom = null;
-      return codeView(x.yaml);
+      return codeView(x.yaml, 'yaml');
     } },
     consoleTab(d.commands, r.cluster, r.namespace),
   );

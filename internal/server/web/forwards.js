@@ -1,5 +1,6 @@
 // Port forwards and shells: the floating "Port forwards" dock plus the pickers used by drawer summaries.
-import { api, esc, ago, copy } from '/static/common.js';
+import { api, ago, copy } from '/static/common.js';
+import { html, mount, unmount, useLayoutEffect, useRef } from '/static/ui.js';
 
 let dock;
 let list = [];
@@ -13,40 +14,38 @@ function renderDock() {
   if (!dock) return;
   document.body.classList.toggle('has-forwards', list.length > 0);
   dock.hidden = !list.length;
-  if (!list.length) { open = false; return; }
+  if (!list.length) open = false;
+  mount(dock, list.length ? html`<${Dock} list=${list} open=${open} />` : null);
+}
+
+const stop = async (id) => { await api(`/api/portforwards/${id}`, { method: 'DELETE' }).catch(() => {}); refreshForwards(); };
+
+function Dock({ list, open: isOpen }) {
   const failed = list.filter((f) => f.state === 'failed').length;
-  dock.innerHTML = `
-    <button class="pf-pill ${failed ? 'bad' : ''}" data-toggle>
-      <span class="pf-live"></span>${list.length} port forward${list.length === 1 ? '' : 's'}${failed ? ` · ${failed} stopped` : ''}<span class="pf-chev">${open ? '▾' : '▴'}</span>
-    </button>
-    ${open ? `<div class="pf-panel">
-      <div class="pf-head"><b>Port forwards</b><span class="muted">stop when k8s-buddy quits</span><button class="btn sm" data-stop-all>Stop all</button></div>
-      ${list.map((f) => `<div class="pf-row ${f.state}">
-        <span class="dot ${f.state === 'active' ? (f.error ? 'warn' : 'ok') : f.state === 'failed' ? 'bad' : 'connecting'}"></span>
-        <div class="pf-main">
-          <div class="pf-target" title="${esc(f.cluster)} · ${esc(f.namespace)}">${esc(label(f))}<span class="muted"> :${f.remotePort} · ${esc(f.cluster)}/${esc(f.namespace)}</span></div>
-          ${f.state === 'failed' ? `<div class="pf-err">${esc(f.error || 'stopped')}</div>`
-            : `<a class="pf-link" href="${esc(f.url)}" data-open="${f.id}">${esc(f.url.replace('http://', ''))}</a><span class="muted pf-age">${ago(f.startedAt)}</span>
-               ${f.error ? `<div class="pf-err warn">${esc(f.error)}</div>` : ''}`}
-        </div>
-        ${f.state === 'failed'
-          ? `<button class="btn sm" data-retry="${f.id}">Retry</button><button class="icon-btn" data-stop="${f.id}" title="Dismiss">✕</button>`
-          : `<button class="btn sm" data-copy-url="${esc(f.url)}">Copy</button><button class="icon-btn" data-stop="${f.id}" title="Stop">■</button>`}
-      </div>`).join('')}
-    </div>` : ''}`;
-  dock.querySelector('[data-toggle]').onclick = () => { open = !open; renderDock(); };
-  dock.querySelector('[data-stop-all]')?.addEventListener('click', async () => {
-    await Promise.all(list.map((f) => api(`/api/portforwards/${f.id}`, { method: 'DELETE' }).catch(() => {})));
-    refreshForwards();
-  });
-  dock.querySelectorAll('[data-stop]').forEach((b) => b.onclick = async () => { await api(`/api/portforwards/${b.dataset.stop}`, { method: 'DELETE' }).catch(() => {}); refreshForwards(); });
-  dock.querySelectorAll('[data-copy-url]').forEach((b) => b.onclick = async () => { await copy(b.dataset.copyUrl); say('Copied link'); });
-  dock.querySelectorAll('[data-open]').forEach((a) => a.onclick = (e) => { e.preventDefault(); openForward(a.dataset.open, a.href); });
-  dock.querySelectorAll('[data-retry]').forEach((b) => b.onclick = async () => {
-    const f = list.find((x) => x.id === b.dataset.retry);
+  const stopAll = async () => { await Promise.all(list.map((f) => api(`/api/portforwards/${f.id}`, { method: 'DELETE' }).catch(() => {}))); refreshForwards(); };
+  const retry = async (f) => {
     await api(`/api/portforwards/${f.id}`, { method: 'DELETE' }).catch(() => {});
     startForward({ cluster: f.cluster, namespace: f.namespace, kind: f.kind, name: f.name, port: f.remotePort, localPort: f.localPort });
-  });
+  };
+  return html`
+    <button class=${`pf-pill ${failed ? 'bad' : ''}`} data-toggle onClick=${() => { open = !open; renderDock(); }}>
+      <span class="pf-live"></span>${list.length} port forward${list.length === 1 ? '' : 's'}${failed > 0 && ` · ${failed} stopped`}<span class="pf-chev">${isOpen ? '▾' : '▴'}</span>
+    </button>
+    ${isOpen && html`<div class="pf-panel">
+      <div class="pf-head"><b>Port forwards</b><span class="muted">stop when k8s-buddy quits</span><button class="btn sm" data-stop-all onClick=${stopAll}>Stop all</button></div>
+      ${list.map((f) => html`<div class=${`pf-row ${f.state}`} key=${f.id}>
+        <span class=${`dot ${f.state === 'active' ? (f.error ? 'warn' : 'ok') : f.state === 'failed' ? 'bad' : 'connecting'}`}></span>
+        <div class="pf-main">
+          <div class="pf-target" title=${`${f.cluster} · ${f.namespace}`}>${label(f)}<span class="muted"> :${f.remotePort} · ${f.cluster}/${f.namespace}</span></div>
+          ${f.state === 'failed' ? html`<div class="pf-err">${f.error || 'stopped'}</div>`
+            : html`<a class="pf-link" href=${f.url} data-open=${f.id} onClick=${(e) => { e.preventDefault(); openForward(f.id, f.url); }}>${f.url.replace('http://', '')}</a><span class="muted pf-age">${ago(f.startedAt)}</span>
+               ${f.error && html`<div class="pf-err warn">${f.error}</div>`}`}
+        </div>
+        ${f.state === 'failed'
+          ? html`<button class="btn sm" data-retry=${f.id} onClick=${() => retry(f)}>Retry</button><button class="icon-btn" data-stop=${f.id} title="Dismiss" onClick=${() => stop(f.id)}>✕</button>`
+          : html`<button class="btn sm" data-copy-url=${f.url} onClick=${async () => { await copy(f.url); say('Copied link'); }}>Copy</button><button class="icon-btn" data-stop=${f.id} title="Stop" onClick=${() => stop(f.id)}>■</button>`}
+      </div>`)}
+    </div>`}`;
 }
 
 export async function openForward(id, url) {
@@ -73,7 +72,7 @@ export function mountForwardsDock() {
   dock.className = 'pf-dock';
   dock.hidden = true;
   document.body.appendChild(dock);
-  // composedPath, not dock.contains: clicking inside re-renders the dock and detaches the target.
+  // composedPath, not dock.contains: a click inside can re-render the dock and detach the target.
   document.addEventListener('click', (e) => { if (open && !e.composedPath().includes(dock)) { open = false; renderDock(); } });
   const tick = () => { if (!document.hidden) refreshForwards(); };
   tick();
@@ -97,7 +96,7 @@ export async function startForward(target) {
 
 // ---------- pickers ----------
 let menuEl;
-function closeMenu() { menuEl?.remove(); menuEl = null; }
+function closeMenu() { if (menuEl) { unmount(menuEl); menuEl.remove(); } menuEl = null; }
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && menuEl) { e.stopPropagation(); closeMenu(); } }, true);
 document.addEventListener('mousedown', (e) => { if (menuEl && !menuEl.contains(e.target)) closeMenu(); });
 
@@ -106,20 +105,22 @@ export function menu(anchor, { title, items, custom }) {
   closeMenu();
   menuEl = document.createElement('div');
   menuEl.className = 'rv-menu';
-  menuEl.innerHTML = `${title ? `<div class="rv-menu-title">${esc(title)}</div>` : ''}
-    ${items.map((it, i) => `<button data-i="${i}" ${it.disabled ? 'disabled' : ''}><span>${esc(it.label)}</span>${it.sub ? `<small>${esc(it.sub)}</small>` : ''}</button>`).join('')}
-    ${custom ? `<form class="rv-menu-custom"><input type="number" min="1" max="65535" placeholder="${esc(custom.placeholder)}"><button class="btn sm primary">Go</button></form>` : ''}`;
   document.body.appendChild(menuEl);
-  const r = anchor.getBoundingClientRect();
-  const w = menuEl.offsetWidth;
-  menuEl.style.top = `${Math.min(r.bottom + 6, innerHeight - menuEl.offsetHeight - 8)}px`;
-  menuEl.style.left = `${Math.max(8, Math.min(r.left, innerWidth - w - 8))}px`;
-  menuEl.querySelectorAll('button[data-i]').forEach((b) => b.onclick = () => { const it = items[+b.dataset.i]; closeMenu(); it.onPick(); });
-  const form = menuEl.querySelector('form');
-  if (form) {
-    form.onsubmit = (e) => { e.preventDefault(); const v = +form.querySelector('input').value; if (v > 0 && v < 65536) { closeMenu(); custom.onSubmit(v); } };
-    if (!items.length) form.querySelector('input').focus();
-  }
+  mount(menuEl, html`<${Menu} el=${menuEl} anchor=${anchor} title=${title} items=${items} custom=${custom} />`);
+}
+
+function Menu({ el, anchor, title, items, custom }) {
+  const input = useRef(null);
+  useLayoutEffect(() => {
+    const r = anchor.getBoundingClientRect();
+    el.style.top = `${Math.min(r.bottom + 6, innerHeight - el.offsetHeight - 8)}px`;
+    el.style.left = `${Math.max(8, Math.min(r.left, innerWidth - el.offsetWidth - 8))}px`;
+    if (custom && !items.length) input.current.focus();
+  }, []);
+  const submit = (e) => { e.preventDefault(); const v = +input.current.value; if (v > 0 && v < 65536) { closeMenu(); custom.onSubmit(v); } };
+  return html`${title && html`<div class="rv-menu-title">${title}</div>`}
+    ${items.map((it, i) => html`<button data-i=${i} disabled=${!!it.disabled} onClick=${() => { closeMenu(); it.onPick(); }}><span>${it.label}</span>${it.sub && html`<small>${it.sub}</small>`}</button>`)}
+    ${custom && html`<form class="rv-menu-custom" onSubmit=${submit}><input type="number" min="1" max="65535" placeholder=${custom.placeholder} ref=${input} /><button class="btn sm primary">Go</button></form>`}`;
 }
 
 // pickForward asks which remote port (unless there's only one), then which local port.

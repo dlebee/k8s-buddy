@@ -1,7 +1,6 @@
-// Shared Preact pieces for the screens: the page head, the scope chip, and islands for the parts
-// that still build their own DOM (the cluster/namespace pickers, charts).
+// Shared Preact pieces for the screens: the page head, the scope chip and the pickers.
 import { html, useRef, useLayoutEffect } from '/static/ui.js';
-import { scope } from '/static/scope.js';
+import { scope, Picker, TagPicker } from '/static/scope.js';
 
 export function Head({ title, sub, children }) {
   return html`<div class="page-head"><div><h1>${title}</h1>${sub && html`<p>${sub}</p>`}</div><div class="spacer"></div>${children}</div>`;
@@ -23,16 +22,14 @@ export function Island({ build, deps = [], tag = 'span', class: cls = '' }) {
 }
 
 // Pickers shows the shared tag, cluster and (with namespaces) namespace pickers. app.js registers
-// how they're built (it knows the clusters' tags), so modules can use them without importing app.js.
-let mountPickers = null, pickersKey = () => '';
-export function registerPickers(mount, key) { mountPickers = mount; pickersKey = key; }
+// the clusters' tags and the tag editor, so modules can use them without importing app.js.
+let tagInfo = () => ({ byCluster: {}, byTag: {}, manage: () => {} });
+export function registerPickers(info) { tagInfo = info; }
 
 export function Pickers({ clusters, namespaces = null, namespaced = true }) {
-  // Rebuilt when the choices, the clusters' tags or the scope change, so the buttons' text is current.
-  const key = [clusters.join('\n'), namespaces?.join('\n'), namespaced, pickersKey(),
-    [...scope.clusters].join('\n'), [...scope.namespaces].join('\n'), [...scope.tags].join('\n')].join('|');
-  return html`<${Island} deps=${[key]} build=${(el) => {
-    el.innerHTML = '<span data-pick="clusters"></span>' + (namespaces ? '<span data-pick="namespaces"></span>' : '');
-    mountPickers(el, clusters, namespaces || [], { namespaced });
-  }} />`;
+  const { byCluster, byTag, manage } = tagInfo();
+  return html`<${TagPicker} tagMap=${byTag} onManage=${manage} />
+    <${Picker} kind="clusters" options=${clusters.map((value) => ({ value, tags: byCluster[value] }))} />
+    ${namespaces && html`<${Picker} kind="namespaces" options=${namespaces.map((value) => ({ value }))} disabled=${!namespaced}
+      note="This kind is cluster-wide, so the namespace filter doesn't apply" />`}`;
 }

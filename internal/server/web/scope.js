@@ -1,5 +1,5 @@
 // The cluster/namespace scope shared by every screen, remembered across reloads, plus its picker.
-import { esc } from '/static/common.js';
+import { html, Layer, useState, useRef, useLayoutEffect, useEffect } from '/static/ui.js';
 
 const KEY = 'buddyScope';
 // tags: the tag filter. Picking tags selects the clusters carrying them (so every screen, which
@@ -38,47 +38,72 @@ export function refreshTags(tagMap) {
   setTags(keep, tagMap, { notify: false });
 }
 
-// tagPicker: a "# Tags" button that filters every screen by your cluster tags. With no tags yet it
-// opens the tag editor instead.
-export function tagPicker(tagMap, onManage) {
-  const el = document.createElement('div');
-  el.className = 'ms';
+// Only one picker is open at a time: opening another closes this one (without applying it).
+let closeOpen = null;
+
+// Popover holds a picker's dropdown: placed under its button, closed by a click outside (which
+// applies it) or Escape (which doesn't).
+function Popover({ anchor, cls, onOutside, onEscape, children }) {
+  const ref = useRef(null);
+  useLayoutEffect(() => {
+    const r = anchor.getBoundingClientRect(), pop = ref.current;
+    pop.style.top = `${r.bottom + 6}px`;
+    pop.style.left = `${Math.max(8, Math.min(r.left, innerWidth - pop.offsetWidth - 8))}px`;
+  }, []);
+  useEffect(() => {
+    const outside = (e) => { if (ref.current && !ref.current.contains(e.target) && !anchor.contains(e.target)) onOutside(); };
+    const keys = (e) => onEscape && onEscape(e);
+    document.addEventListener('mousedown', outside, true);
+    document.addEventListener('keydown', keys, true);
+    return () => { document.removeEventListener('mousedown', outside, true); document.removeEventListener('keydown', keys, true); };
+  });
+  return html`<${Layer}><div class=${cls} ref=${ref}>${children}</div><//>`;
+}
+
+// useDraft keeps a picker's ticks in a ref, so Apply right after another click sees that click's
+// change even before the popover has re-rendered.
+function useDraft(initial) {
+  const ref = useRef(null);
+  if (!ref.current) ref.current = new Set(initial);
+  const [, redraw] = useState(0);
+  const set = (fn) => { const n = new Set(ref.current); fn(n); ref.current = n; redraw((x) => x + 1); };
+  return [ref, set];
+}
+
+// usePopover: open state for a picker, with the one-at-a-time rule.
+function usePopover() {
+  const [open, setOpen] = useState(false);
+  const close = () => { setOpen(false); if (closeOpen === close) closeOpen = null; };
+  useEffect(() => () => { if (closeOpen === close) closeOpen = null; }, []);
+  const show = () => { closeOpen?.(); closeOpen = close; setOpen(true); };
+  return [open, show, close];
+}
+
+// TagPicker: a "# Tags" button that filters every screen by your cluster tags. With no tags yet it
+// opens the tag editor instead. tagMap: tag → cluster names.
+export function TagPicker({ tagMap, onManage }) {
+  const ref = useRef(null);
+  const [open, show, close] = usePopover();
   const tags = Object.keys(tagMap).sort();
   const sel = [...scope.tags].filter((t) => tagMap[t]);
   const text = !tags.length ? 'Tags' : !sel.length ? 'All tags' : sel.length === 1 ? '#' + sel[0] : `${sel.length} tags`;
-  el.innerHTML = `<button type="button" class="input ms-btn ${sel.length ? 'active' : ''}" title="${esc(tags.length ? 'Filter by your cluster tags' : 'Tag your clusters to filter by them')}">
-    <span class="ms-ico">#</span><span class="ms-text">${esc(text)}</span><span class="ms-chev">${tags.length ? '▾' : '+'}</span></button>`;
-  el.querySelector('button').onclick = (e) => {
-    e.stopPropagation();
-    if (!tags.length) return onManage();
-    popClose?.();
-    const draft = new Set(sel);
-    pop = document.createElement('div');
-    pop.className = 'ms-pop';
-    const draw = () => {
-      pop.innerHTML = `
-        <div class="ms-actions"><button type="button" data-all>All tags</button><span class="ms-count">${draft.size ? `${draft.size} selected` : 'showing all clusters'}</span></div>
-        <div class="ms-list">${tags.map((t) => `<label class="ms-item"><input type="checkbox" value="${esc(t)}" ${draft.has(t) ? 'checked' : ''}><span class="ms-name">#${esc(t)}</span><small>${tagMap[t].length} cluster${tagMap[t].length === 1 ? '' : 's'}</small><button type="button" class="ms-only" data-only="${esc(t)}">only</button></label>`).join('')}</div>
-        <div class="ms-foot"><button type="button" class="btn sm" data-manage>Manage tags…</button><span class="spacer"></span><button type="button" class="btn sm primary" data-apply>Apply</button></div>`;
-      pop.querySelectorAll('input').forEach((cb) => cb.onchange = () => { cb.checked ? draft.add(cb.value) : draft.delete(cb.value); draw(); });
-      pop.querySelectorAll('[data-only]').forEach((b) => b.onclick = (ev) => { ev.preventDefault(); draft.clear(); draft.add(b.dataset.only); apply(); });
-      pop.querySelector('[data-all]').onclick = () => { draft.clear(); draw(); };
-      pop.querySelector('[data-apply]').onclick = apply;
-      pop.querySelector('[data-manage]').onclick = () => { close(); onManage(); };
-    };
-    const changed = () => draft.size !== sel.length || [...draft].some((t) => !sel.includes(t));
-    const close = () => { pop?.remove(); pop = null; popClose = null; document.removeEventListener('mousedown', outside, true); };
-    const apply = () => { const c = changed(); close(); if (c) setTags([...draft], tagMap); };
-    const outside = (ev) => { if (pop && !pop.contains(ev.target) && !el.contains(ev.target)) apply(); };
-    popClose = close;
-    document.body.appendChild(pop);
-    draw();
-    const r = el.getBoundingClientRect();
-    pop.style.top = `${r.bottom + 6}px`;
-    pop.style.left = `${Math.max(8, Math.min(r.left, innerWidth - pop.offsetWidth - 8))}px`;
-    document.addEventListener('mousedown', outside, true);
-  };
-  return el;
+  const click = (e) => { e.stopPropagation(); if (!tags.length) return onManage(); open ? close() : show(); };
+  return html`<div class="ms" ref=${ref}><button type="button" class=${`input ms-btn ${sel.length ? 'active' : ''}`} title=${tags.length ? 'Filter by your cluster tags' : 'Tag your clusters to filter by them'} onClick=${click}>
+    <span class="ms-ico">#</span><span class="ms-text">${text}</span><span class="ms-chev">${tags.length ? '▾' : '+'}</span></button>
+    ${open && html`<${TagPop} anchor=${ref.current} tags=${tags} tagMap=${tagMap} sel=${sel} close=${close} onManage=${onManage} />`}</div>`;
+}
+
+function TagPop({ anchor, tags, tagMap, sel, close, onManage }) {
+  const [ref, set] = useDraft(sel);
+  const draft = ref.current;
+  const changed = (d) => d.size !== sel.length || [...d].some((t) => !sel.includes(t));
+  const apply = (d = ref.current) => { close(); if (changed(d)) setTags([...d], tagMap); };
+  const toggle = (t, on) => set((n) => (on ? n.add(t) : n.delete(t)));
+  return html`<${Popover} anchor=${anchor} cls="ms-pop" onOutside=${() => apply()}>
+    <div class="ms-actions"><button type="button" data-all onClick=${() => set((n) => n.clear())}>All tags</button><span class="ms-count">${draft.size ? `${draft.size} selected` : 'showing all clusters'}</span></div>
+    <div class="ms-list">${tags.map((t) => html`<label class="ms-item" key=${t}><input type="checkbox" value=${t} checked=${draft.has(t)} onChange=${(e) => toggle(t, e.target.checked)} /><span class="ms-name">#${t}</span><small>${tagMap[t].length} cluster${tagMap[t].length === 1 ? '' : 's'}</small><button type="button" class="ms-only" data-only=${t} onClick=${(e) => { e.preventDefault(); apply(new Set([t])); }}>only</button></label>`)}</div>
+    <div class="ms-foot"><button type="button" class="btn sm" data-manage onClick=${() => { close(); onManage(); }}>Manage tags…</button><span class="spacer"></span><button type="button" class="btn sm primary" data-apply onClick=${() => apply()}>Apply</button></div>
+  <//>`;
 }
 
 export const scopeParam = (kind) => [...scope[kind]].join(',');
@@ -93,88 +118,51 @@ export function pruneClusters(names) {
 
 const NOUN = { clusters: 'cluster', namespaces: 'namespace' };
 
-// picker returns a button that opens a searchable multi-select. Changes apply when it closes, so
-// ticking several boxes reloads the view once. options: [{ value, sub }]
-export function picker(kind, options, { disabled = false, note = '' } = {}) {
-  const el = document.createElement('div');
-  el.className = 'ms';
+// Picker is a button that opens a searchable multi-select. Changes apply when it closes, so
+// ticking several boxes reloads the view once. options: [{ value, sub, tags }]
+export function Picker({ kind, options, disabled = false, note = '' }) {
+  const ref = useRef(null);
+  const [open, show, close] = usePopover();
   const sel = scope[kind];
   const text = !sel.size ? `All ${NOUN[kind]}s` : sel.size === 1 ? [...sel][0] : `${sel.size} ${NOUN[kind]}s`;
-  el.innerHTML = `<button type="button" class="input ms-btn ${sel.size ? 'active' : ''}" ${disabled ? 'disabled' : ''}
-      title="${esc(disabled ? note : [...sel].join(', ') || `All ${NOUN[kind]}s`)}">
-      <span class="ms-ico">${kind === 'clusters' ? '⎈' : '▤'}</span><span class="ms-text">${esc(text)}</span><span class="ms-chev">▾</span></button>`;
-  if (!disabled) el.querySelector('button').onclick = (e) => { e.stopPropagation(); open(el, kind, options); };
-  return el;
+  return html`<div class="ms" ref=${ref}><button type="button" class=${`input ms-btn ${sel.size ? 'active' : ''}`} disabled=${disabled}
+      title=${disabled ? note : [...sel].join(', ') || `All ${NOUN[kind]}s`} onClick=${(e) => { e.stopPropagation(); open ? close() : show(); }}>
+      <span class="ms-ico">${kind === 'clusters' ? '⎈' : '▤'}</span><span class="ms-text">${text}</span><span class="ms-chev">▾</span></button>
+    ${open && html`<${PickerPop} anchor=${ref.current} kind=${kind} options=${options} close=${close} />`}</div>`;
 }
 
-let pop, popClose;
-
-function open(anchor, kind, options) {
-  popClose?.();
-  const draft = new Set(scope[kind]);
+function PickerPop({ anchor, kind, options, close }) {
+  const [ref, set] = useDraft(scope[kind]);
+  const draft = ref.current;
+  const [q, setQ] = useState('');
+  const search = useRef(null);
+  useLayoutEffect(() => { search.current.focus(); }, []);
   // Keep selections that this screen has no data for, so they aren't lost on the next screen.
-  const extra = [...draft].filter((v) => !options.some((o) => o.value === v)).map((value) => ({ value, sub: 'not in this view' }));
+  const extra = [...scope[kind]].filter((v) => !options.some((o) => o.value === v)).map((value) => ({ value, sub: 'not in this view' }));
   const all = [...extra, ...options];
-  pop = document.createElement('div');
-  pop.className = `ms-pop ms-pop-${kind}`;
-  pop.innerHTML = `
-    <input class="ms-search" placeholder="Filter ${NOUN[kind]}s…" spellcheck="false">
-    <div class="ms-actions"><button type="button" data-all>All ${NOUN[kind]}s</button><span class="ms-count"></span></div>
-    <div class="ms-tags"></div>
-    <div class="ms-list"></div>
-    <div class="ms-foot"><button type="button" class="btn sm" data-cancel>Cancel</button><button type="button" class="btn sm primary" data-apply>Apply</button></div>`;
-  document.body.appendChild(pop);
-  const r = anchor.getBoundingClientRect();
-  pop.style.top = `${r.bottom + 6}px`;
-  pop.style.left = `${Math.max(8, Math.min(r.left, innerWidth - pop.offsetWidth - 8))}px`;
-
-  const listEl = pop.querySelector('.ms-list');
   // Tags (your own labels per cluster, from Settings) select every cluster that carries them.
-  const tagsEl = pop.querySelector('.ms-tags');
   const tagMap = new Map();
   for (const o of all) for (const t of o.tags || []) { if (!tagMap.has(t)) tagMap.set(t, []); tagMap.get(t).push(o.value); }
-  const drawTags = () => {
-    tagsEl.hidden = !tagMap.size;
-    tagsEl.innerHTML = [...tagMap].sort().map(([t, vs]) => `<button type="button" class="ms-tag ${vs.every((v) => draft.has(v)) ? 'on' : ''}" data-tag="${esc(t)}" title="${esc(vs.join(', '))}">#${esc(t)} <small>${vs.length}</small></button>`).join('');
-    tagsEl.querySelectorAll('[data-tag]').forEach((b) => b.onclick = () => {
-      const vs = tagMap.get(b.dataset.tag);
-      if (vs.every((v) => draft.has(v))) vs.forEach((v) => draft.delete(v)); else vs.forEach((v) => draft.add(v));
-      draw();
-    });
-  };
-  const search = pop.querySelector('.ms-search');
-  const count = () => { pop.querySelector('.ms-count').textContent = draft.size ? `${draft.size} selected` : 'showing all'; };
-  const draw = () => {
-    const q = search.value.toLowerCase();
-    const shown = all.filter((o) => !q || o.value.toLowerCase().includes(q) || (o.tags || []).some((t) => t.includes(q.replace(/^#/, ''))));
-    listEl.innerHTML = shown.length ? shown.map((o) => `
-      <label class="ms-item ${o.sub === 'not in this view' ? 'dim' : ''}">
-        <input type="checkbox" value="${esc(o.value)}" ${draft.has(o.value) ? 'checked' : ''}>
-        <span class="ms-main"><span class="ms-name" title="${esc(o.value)}">${esc(o.value)}</span>${o.sub ? `<small>${esc(o.sub)}</small>` : ''}
-          ${(o.tags || []).length ? `<span class="ms-meta">${o.tags.map((t) => `<span class="ms-chip">#${esc(t)}</span>`).join('')}</span>` : ''}</span>
-        <button type="button" class="ms-only" data-only="${esc(o.value)}">only</button>
-      </label>`).join('') : `<div class="ms-empty">No ${NOUN[kind]}s match</div>`;
-    listEl.querySelectorAll('input').forEach((cb) => cb.onchange = () => { cb.checked ? draft.add(cb.value) : draft.delete(cb.value); count(); drawTags(); });
-    drawTags();
-    listEl.querySelectorAll('[data-only]').forEach((b) => b.onclick = (e) => { e.preventDefault(); draft.clear(); draft.add(b.dataset.only); apply(); });
-    count();
-  };
-  const changed = () => draft.size !== scope[kind].size || [...draft].some((v) => !scope[kind].has(v));
-  const close = () => { pop?.remove(); pop = null; popClose = null; document.removeEventListener('mousedown', outside, true); document.removeEventListener('keydown', keys, true); };
-  const apply = () => { const c = changed(); close(); if (c) setScope(kind, draft); };
-  const outside = (e) => { if (pop && !pop.contains(e.target) && !anchor.contains(e.target)) apply(); };
+  const ql = q.toLowerCase();
+  const shown = all.filter((o) => !ql || o.value.toLowerCase().includes(ql) || (o.tags || []).some((t) => t.includes(ql.replace(/^#/, ''))));
+  const changed = (d) => d.size !== scope[kind].size || [...d].some((v) => !scope[kind].has(v));
+  const apply = (d = ref.current) => { close(); if (changed(d)) setScope(kind, d); };
   const keys = (e) => {
     if (e.key === 'Escape') { e.stopPropagation(); close(); }
-    if (e.key === 'Enter' && document.activeElement === search) { e.preventDefault(); apply(); }
+    if (e.key === 'Enter' && document.activeElement === search.current) { e.preventDefault(); apply(); }
   };
-  popClose = close;
-  pop.querySelector('[data-all]').onclick = () => { draft.clear(); draw(); };
-  pop.querySelector('[data-cancel]').onclick = close;
-  pop.querySelector('[data-apply]').onclick = apply;
-  search.oninput = draw;
-  document.addEventListener('mousedown', outside, true);
-  document.addEventListener('keydown', keys, true);
-  draw();
-  search.focus();
+  return html`<${Popover} anchor=${anchor} cls=${`ms-pop ms-pop-${kind}`} onOutside=${() => apply()} onEscape=${keys}>
+    <input class="ms-search" placeholder=${`Filter ${NOUN[kind]}s…`} spellcheck=${false} ref=${search} value=${q} onInput=${(e) => setQ(e.target.value)} />
+    <div class="ms-actions"><button type="button" data-all onClick=${() => set((n) => n.clear())}>All ${NOUN[kind]}s</button><span class="ms-count">${draft.size ? `${draft.size} selected` : 'showing all'}</span></div>
+    <div class="ms-tags" hidden=${!tagMap.size}>${[...tagMap].sort().map(([t, vs]) => html`<button type="button" key=${t} class=${`ms-tag ${vs.every((v) => draft.has(v)) ? 'on' : ''}`} data-tag=${t} title=${vs.join(', ')}
+      onClick=${() => set((n) => { if (vs.every((v) => n.has(v))) vs.forEach((v) => n.delete(v)); else vs.forEach((v) => n.add(v)); })}>#${t} <small>${vs.length}</small></button>`)}</div>
+    <div class="ms-list">${shown.length ? shown.map((o) => html`
+      <label class=${`ms-item ${o.sub === 'not in this view' ? 'dim' : ''}`} key=${o.value}>
+        <input type="checkbox" value=${o.value} checked=${draft.has(o.value)} onChange=${(e) => set((n) => (e.target.checked ? n.add(o.value) : n.delete(o.value)))} />
+        <span class="ms-main"><span class="ms-name" title=${o.value}>${o.value}</span>${o.sub && html`<small>${o.sub}</small>`}
+          ${(o.tags || []).length > 0 && html`<span class="ms-meta">${o.tags.map((t) => html`<span class="ms-chip">#${t}</span>`)}</span>`}</span>
+        <button type="button" class="ms-only" data-only=${o.value} onClick=${(e) => { e.preventDefault(); apply(new Set([o.value])); }}>only</button>
+      </label>`) : html`<div class="ms-empty">No ${NOUN[kind]}s match</div>`}</div>
+    <div class="ms-foot"><button type="button" class="btn sm" data-cancel onClick=${close}>Cancel</button><button type="button" class="btn sm primary" data-apply onClick=${() => apply()}>Apply</button></div>
+  <//>`;
 }
-

@@ -8,6 +8,7 @@ import { h, render, Fragment } from '/static/vendor/preact.js';
 import htm from '/static/vendor/htm.js';
 
 export { Fragment };
+import { useRef, useLayoutEffect } from '/static/vendor/preact-hooks.js';
 export { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from '/static/vendor/preact-hooks.js';
 export const html = htm.bind(h);
 
@@ -42,4 +43,14 @@ export function mountScreen(view, vnode) {
     view.replaceChildren(screenRoot);
   }
   mount(screenRoot, vnode);
+}
+
+// Layer renders its children into an element at the end of <body>, for popovers and dialogs that
+// must sit above everything (position: fixed would be thrown off by a transformed ancestor).
+export function Layer({ children }) {
+  const host = useRef(null);
+  if (!host.current) { host.current = document.createElement('div'); host.current.className = 'ui-layer'; }
+  useLayoutEffect(() => { document.body.appendChild(host.current); return () => { render(null, host.current); host.current.remove(); }; }, []);
+  useLayoutEffect(() => { render(children, host.current); });
+  return null;
 }
