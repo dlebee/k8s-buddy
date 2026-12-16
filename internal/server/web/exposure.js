@@ -491,13 +491,26 @@ export function mountExposure(root, { clusters: scoped, params, onState, openRes
     return best;
   }
   const zoomAt = (mx, my, f) => { const k = clamp(vw.k * f, .01, 8); const wx = (mx - vw.x) / vw.k, wy = (my - vw.y) / vw.k; vw = { k, x: mx - wx * k, y: my - wy * k }; gDirty(); };
-  // Mouse wheels zoom; trackpads pan with two fingers and zoom with a pinch (ctrl+wheel).
+  // Mouse wheels zoom; trackpads pan with two fingers and zoom with a pinch. Chrome and most other
+  // browsers send a pinch as ctrl+wheel; Safari and the Mac app's web view send gesture events
+  // (pinch() below). While one of those is under way, ctrl+wheel is ignored so a pinch never zooms twice.
+  let pinching = false;
   function wheel(e, zoomFn, panFn) {
     e.preventDefault();
+    if (pinching && e.ctrlKey) return;
     const r = e.currentTarget.getBoundingClientRect();
     const mouseWheel = e.deltaMode === 1 || (e.deltaX === 0 && Math.abs(e.deltaY) >= 40 && Number.isInteger(e.deltaY));
     if (e.ctrlKey || mouseWheel) zoomFn(e.clientX - r.left, e.clientY - r.top, Math.exp(-e.deltaY * (e.ctrlKey ? .012 : .0022)));
     else panFn(-e.deltaX, -e.deltaY);
+  }
+  // pinch zooms el around the fingers on WebKit's gesture events, by how much the pinch grew since the
+  // last event. preventDefault stops the page itself from magnifying.
+  function pinch(el, zoomFn, before) {
+    let last = 1;
+    const at = (e) => { const r = el.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+    on(el, 'gesturestart', (e) => { e.preventDefault(); pinching = true; last = 1; before?.(); }, { passive: false });
+    on(el, 'gesturechange', (e) => { e.preventDefault(); if (!(e.scale > 0)) return; zoomFn(...at(e), e.scale / last); last = e.scale; }, { passive: false });
+    on(el, 'gestureend', (e) => { e.preventDefault(); pinching = false; last = 1; }, { passive: false });
   }
   // The canvas pointer handlers. The "drag" class is set directly on the view: Preact never changes
   // that element's class while a drag can be under way (only switching views does).
@@ -918,6 +931,8 @@ export function mountExposure(root, { clusters: scoped, params, onState, openRes
   // both elements stay for the life of the page.
   on(gEl, 'wheel', (e) => { anim = null; wheel(e, zoomAt, (dx, dy) => { vw.x += dx; vw.y += dy; gDirty(); }); }, { passive: false });
   on(fEl, 'wheel', (e) => wheel(e, fzoom, (dx, dy) => { fview.x += dx; fview.y += dy; applyF(); }), { passive: false });
+  pinch(gEl, zoomAt, () => { anim = null; });
+  pinch(fEl, fzoom);
   on(window, 'pointermove', (e) => {
     if (!fdrag) return;
     const dx = e.clientX - fdrag.x, dy = e.clientY - fdrag.y;
