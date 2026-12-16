@@ -620,6 +620,13 @@ func (d *winDriver) makeView(slot *view, hwnd uintptr, u string, transparent boo
 				d.o.Log.Info("page loaded", "page", ps.name, "took", time.Since(ps.navAt).Round(time.Millisecond))
 			}
 			ps.loaded, ps.tries = true, 0
+			if !floatArgs && (hwnd == d.panel.hwnd || hwnd == d.overview.hwnd) {
+				d.post(func() { // the page's CSS zoom (zoomWeb) went with the page it replaced
+					if current() {
+						zoomWeb(c, d.zoom)
+					}
+				})
+			}
 		case status == webErrorOperationCanceled:
 			// Stopped on purpose (a link out of the app, or a newer navigation): nothing to fix.
 		default:
@@ -841,10 +848,22 @@ func evalWeb(c *edge.Chromium, js string) {
 	}
 }
 
+// zoomWeb zooms c's page by z (Display size). Where a double can't be passed to WebView2
+// (floatArgs, ARM64) the page is zoomed with CSS instead, as in a browser: window.buddyCssZoom
+// tells its popovers and resize handles (see cssZoom in web/common.js). A CSS zoom goes with the
+// page, so it is set again whenever the page loads (makeView).
 func zoomWeb(c *edge.Chromium, z float64) {
-	if ctl := c.GetController(); ctl != nil {
-		_ = ctl.PutZoomFactor(z)
+	if floatArgs {
+		if ctl := c.GetController(); ctl != nil {
+			_ = ctl.PutZoomFactor(z)
+		}
+		return
 	}
+	css := strconv.FormatFloat(z, 'f', -1, 64)
+	if z == 1 {
+		css = ""
+	}
+	evalWeb(c, fmt.Sprintf("document.documentElement.style.zoom = %q; window.buddyCssZoom = %s;", css, strconv.FormatFloat(z, 'f', -1, 64)))
 }
 
 func focusWeb(c *edge.Chromium) {
