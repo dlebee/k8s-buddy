@@ -225,9 +225,9 @@ function AlertRow({ a, after = render }) {
       ${a.detail && html`<div class="detail">${a.detail}</div>`}
     </div>
     <div class="actions">
-      <button class="btn sm primary" onClick=${(e) => act(e, 'open')}>Open</button>
-      ${!a.resolved && html`<button class="btn sm" onClick=${(e) => act(e, 'ack')}>Snooze</button>`}
-      <button class="btn sm" title="Never show this exact alert again" onClick=${(e) => act(e, 'mute')}>Mute</button>
+      <button class="btn sm primary" data-act="open" onClick=${(e) => act(e, 'open')}>Open</button>
+      ${!a.resolved && html`<button class="btn sm" data-act="ack" onClick=${(e) => act(e, 'ack')}>Snooze</button>`}
+      <button class="btn sm" data-act="mute" title="Never show this exact alert again" onClick=${(e) => act(e, 'mute')}>Mute</button>
     </div></div>`;
 }
 
