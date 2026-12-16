@@ -553,8 +553,13 @@ func (d *winDriver) makeView(slot *view, hwnd uintptr, u string, transparent boo
 		if m == "painted" {
 			// The page's first frame after it became visible.
 			if slot.hwnd == d.overview.hwnd && !d.overviewShownAt.IsZero() && time.Since(d.overviewShownAt) < 10*time.Second {
-				d.o.Log.Info("overview painted", "sinceShown", time.Since(d.overviewShownAt).Round(time.Millisecond),
-					"sinceClick", time.Since(d.clickAt).Round(time.Millisecond))
+				args := []any{"sinceShown", time.Since(d.overviewShownAt).Round(time.Millisecond)}
+				// Only when a buddy click opened it: without one, clickAt is zero and the time
+				// since it overflows.
+				if since := time.Since(d.clickAt); since < 15*time.Second {
+					args = append(args, "sinceClick", since.Round(time.Millisecond))
+				}
+				d.o.Log.Info("overview painted", args...)
 			}
 			return
 		}
