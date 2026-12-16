@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -251,6 +252,8 @@ type pageState struct {
 	url      string    // what it shows
 	loaded   bool      // the last navigation finished
 	navAt    time.Time // when the last navigation started
+	pingAt   time.Time // the page's last "I'm alive" message (pingScript)
+	asleep   bool      // the last ping said the page is hidden (Chromium slows its timers then)
 	tries    int       // reloads since it last loaded
 	rebuilds int       // times the web view was made again after its browser process ended
 }
@@ -374,6 +377,7 @@ func (d *winDriver) Run() {
 	d.ready = true
 	d.mu.Unlock()
 	d.drain()
+	go d.watch()
 
 	var m msg
 	for {
@@ -511,8 +515,17 @@ func (d *winDriver) makeView(slot *view, hwnd uintptr, u string, transparent boo
 	c.DataPath = d.webviewDataDir()
 	c.Debug = d.o.Inspectable
 	c.SetErrorCallback(func(err error) { d.o.Log.Error("WebView2 failed", "page", ps.name, "err", err) })
-	if onMessage != nil {
-		c.MessageCallback = func(m string, _ *edge.ICoreWebView2, _ *edge.ICoreWebView2WebMessageReceivedEventArgs) { onMessage(m) }
+	c.MessageCallback = func(m string, _ *edge.ICoreWebView2, _ *edge.ICoreWebView2WebMessageReceivedEventArgs) {
+		if state, ok := strings.CutPrefix(m, "ping:"); ok {
+			if ps.pingAt.IsZero() || time.Since(ps.pingAt) > pingLost {
+				d.o.Log.Info("page answers", "page", ps.name, "state", state)
+			}
+			ps.pingAt, ps.asleep = time.Now(), state != "visible"
+			return
+		}
+		if onMessage != nil {
+			onMessage(m)
+		}
 	}
 	start := time.Now()
 	c.Embed(hwnd)
@@ -599,12 +612,76 @@ func (d *winDriver) makeView(slot *view, hwnd uintptr, u string, transparent boo
 			})
 		}
 	}
+	c.Init(pingScript)
 	if script != "" {
 		c.Init(script)
 	}
 	c.Resize()
 	*slot = view{hwnd: hwnd, web: c, nav: g, page: ps}
 	d.loadPage(slot, c)
+}
+
+// pingScript has every page say it is alive every few seconds, through the same channel the
+// buddy's clicks and drags take. A page that is shown and has stopped saying so is loaded again
+// (watchPages): a page can stop answering without WebView2 reporting a failed process.
+const pingScript = `if (window.top === window) {
+  const ping = () => { try { window.chrome.webview.postMessage('ping:' + document.visibilityState); } catch (e) {} };
+  setInterval(ping, 5000);
+  document.addEventListener('visibilitychange', ping);
+}`
+
+// pingLost is how long a shown page may go without a ping before it is loaded again.
+const pingLost = 20 * time.Second
+
+// threadStuck is how long the window thread may take to run posted work before the log gets a
+// dump of every goroutine (the window thread's stack says where it is stuck).
+const threadStuck = 15 * time.Second
+
+// watch runs on its own goroutine: every few seconds it asks the window thread to check the pages
+// (watchPages), and logs once per episode when the window thread doesn't get to it.
+func (d *winDriver) watch() {
+	var answeredAt atomic.Int64
+	answeredAt.Store(time.Now().UnixNano())
+	stuck := false
+	for range time.Tick(5 * time.Second) {
+		d.post(func() {
+			answeredAt.Store(time.Now().UnixNano())
+			d.watchPages()
+		})
+		late := time.Since(time.Unix(0, answeredAt.Load()))
+		switch {
+		case late > threadStuck && !stuck:
+			stuck = true
+			buf := make([]byte, 1<<20)
+			buf = buf[:runtime.Stack(buf, true)]
+			d.o.Log.Error("the window thread is stuck: windows won't update", "for", late.Round(time.Second), "goroutines", string(buf))
+		case late <= threadStuck && stuck:
+			stuck = false
+			d.o.Log.Info("the window thread answers again")
+		}
+	}
+}
+
+// watchPages loads a shown window's page again when it has stopped pinging (main thread).
+func (d *winDriver) watchPages() {
+	for _, slot := range []*view{&d.char, &d.panel, &d.overview} {
+		ps, c := slot.page, slot.web
+		// Only a page that is shown and said so: Chromium slows a hidden page's timers (a covered
+		// or minimized window) to as little as once a minute.
+		iconic, _, _ := pIsIconic.Call(slot.hwnd)
+		if ps == nil || c == nil || !visible(slot.hwnd) || iconic != 0 || !ps.loaded || ps.asleep {
+			continue
+		}
+		since := ps.pingAt
+		if since.Before(ps.navAt) {
+			since = ps.navAt
+		}
+		if time.Since(since) > pingLost {
+			d.o.Log.Warn("a shown window's page stopped answering: loading it again", "page", ps.name,
+				"lastPing", time.Since(ps.pingAt).Round(time.Second))
+			d.loadPage(slot, c)
+		}
+	}
 }
 
 // webErrorOperationCanceled is COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED (14 in

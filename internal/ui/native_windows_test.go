@@ -30,3 +30,9 @@ func TestProcessFailedKind(t *testing.T) {
 		t.Errorf("unknown kind = %q", got)
 	}
 }
+
+func TestPingScriptSaysVisibility(t *testing.T) {
+	if !strings.Contains(pingScript, "'ping:' + document.visibilityState") || !strings.Contains(pingScript, "visibilitychange") {
+		t.Fatalf("pages must say whether they are visible when they ping:\n%s", pingScript)
+	}
+}
