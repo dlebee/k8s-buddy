@@ -37,6 +37,11 @@ step. Before sending a change to `app.js`, check it parses as a module:
 cp internal/server/web/app.js /tmp/app.mjs && node --check /tmp/app.mjs
 ```
 
+Screens are moving, one at a time, from HTML strings to [Preact](https://preactjs.com) with
+[htm](https://github.com/developit/htm) templates (the Overview is the first). Import `html` and
+`mountScreen` from `ui.js`; the libraries are vendored in `web/vendor/` (see its README), so there is
+still no build step. Text in an `html` template is escaped for you, so a Preact screen doesn't call `esc()`.
+
 ### Test against a throwaway cluster
 
 Please don't develop against clusters you care about. `testdata/demo/` holds deliberately broken

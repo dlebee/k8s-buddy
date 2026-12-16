@@ -3,10 +3,11 @@ import { logsTab } from '/static/logs.js';
 import { costView } from '/static/cost.js';
 import { quotasView } from '/static/quotas.js';
 import { spikesView } from '/static/spikes.js';
-import { loadReleases, verSpan } from '/static/versions.js';
+import { loadReleases, verSpan, versionInfo } from '/static/versions.js';
+import { html, mountScreen, useRef, useLayoutEffect } from '/static/ui.js';
 import { renderSummary } from '/static/summary.js';
 import { mountForwardsDock } from '/static/forwards.js';
-import { setScope, scopeParam, inScope, picker, pruneClusters, scopeChip, tagPicker, refreshTags } from '/static/scope.js';
+import { scope, setScope, scopeParam, inScope, picker, pruneClusters, scopeChip, tagPicker, refreshTags } from '/static/scope.js';
 import { openTagEditor } from '/static/tags.js';
 import { mountExposure } from '/static/exposure.js';
 import { collectedView } from '/static/collected.js';
@@ -162,10 +163,16 @@ async function exposure(params) {
 }
 
 // ---------- overview ----------
+// The overview is a Preact screen: its 8-second refresh updates the cards in place, so an open
+// cluster picker or a version card under the pointer stays put.
 async function overview() {
   const [ov, pending] = await Promise.all([loadClusters(), api('/api/alerts?' + new URLSearchParams({ scope: 'pending', limit: '3000', cluster: scopeParam('clusters') })), loadReleases()]);
   if (current !== 'overview') return;
   pruneClusters(ov.clusters.filter((c) => c.status !== 'excluded').map((c) => c.name));
+  mountScreen(view, html`<${Overview} ov=${ov} pending=${pending} />`);
+}
+
+function Overview({ ov, pending }) {
   const allMonitored = ov.clusters.filter((c) => c.status !== 'excluded');
   const monitored = allMonitored.filter((c) => inScope('clusters', c.name));
   const shown = ov.clusters.filter((c) => inScope('clusters', c.name));
@@ -176,54 +183,108 @@ async function overview() {
   const unreachable = monitored.filter((c) => c.status === 'error').length;
   const signin = monitored.filter((c) => c.status === 'signin').length;
   const nodes = total('nodes'), nodesReady = total('nodesReady'), unhealthy = total('podsProblem');
-  view.innerHTML = `
-    ${head('Overview', `${plural(allMonitored.length, 'cluster')} monitored${unreachable ? ` · <span style="color:var(--bad)">${unreachable} unreachable</span>` : ''}`,
-      `<span data-pick="clusters"></span><button class="btn" id="toDoctor">✚ Run doctor</button>`)}
-    ${scopeChip(allMonitored.length)}
-    ${ov.kubeconfigError ? `<div class="card empty" style="color:var(--bad)">Kubeconfig error: ${esc(ov.kubeconfigError)}</div>` : ''}
+  const sub = html`${plural(allMonitored.length, 'cluster')} monitored${unreachable ? html` · <span style="color:var(--bad)">${unreachable} unreachable</span>` : ''}`;
+  return html`
+    <${Head} title="Overview" sub=${sub}>
+      <${ClusterPickers} names=${allMonitored.map((c) => c.name)} />
+      <button class="btn" onClick=${() => go('doctor')}>✚ Run doctor</button>
+    <//>
+    <${ScopeChip} total=${allMonitored.length} />
+    ${ov.kubeconfigError && html`<div class="card empty" style="color:var(--bad)">Kubeconfig error: ${ov.kubeconfigError}</div>`}
     <div class="stats">
-      <div class="card stat ${sum.pending ? 'warn' : ''}"><div class="label">Needs a look</div><div class="value">${sum.pending}</div><div class="foot">on ${plural(sum.clusters, 'cluster')}</div></div>
+      <div class=${`card stat ${sum.pending ? 'warn' : ''}`}><div class="label">Needs a look</div><div class="value">${sum.pending}</div><div class="foot">on ${plural(sum.clusters, 'cluster')}</div></div>
       <div class="card stat"><div class="label">Clusters online</div><div class="value">${up.length}<small> / ${monitored.length}</small></div><div class="foot">${[unreachable && plural(unreachable, 'unreachable'), signin && `${signin} waiting for Azure sign-in`].filter(Boolean).join(' · ') || 'all reachable'}</div></div>
-      <div class="card stat ${nodesReady < nodes ? 'bad' : ''}"><div class="label">Nodes ready</div><div class="value">${nodesReady}<small> / ${nodes}</small></div><div class="foot">across all clusters</div></div>
+      <div class=${`card stat ${nodesReady < nodes ? 'bad' : ''}`}><div class="label">Nodes ready</div><div class="value">${nodesReady}<small> / ${nodes}</small></div><div class="foot">across all clusters</div></div>
       <div class="card stat"><div class="label">Pods running</div><div class="value">${total('podsRunning')}<small> / ${total('pods') - total('podsDone')}</small></div><div class="foot">+ ${total('podsDone')} completed · ${total('warnings1h')} warnings/1h</div></div>
-      <div class="card stat ${unhealthy ? 'bad' : ''}"><div class="label">Unhealthy pods</div><div class="value">${unhealthy}</div><div class="foot">${total('pvcPending')} PVC · ${total('lbPending')} LB pending</div></div>
+      <div class=${`card stat ${unhealthy ? 'bad' : ''}`}><div class="label">Unhealthy pods</div><div class="value">${unhealthy}</div><div class="foot">${total('pvcPending')} PVC · ${total('lbPending')} LB pending</div></div>
     </div>
-    ${latest.length ? `<div class="section-title">Needs a look <small>most important first</small><span class="spacer" style="flex:1"></span><a style="font-weight:500;font-size:12.5px;cursor:pointer" id="allAlerts">See all →</a></div>
-      <div class="card alerts">${latest.map(alertRow).join('')}</div>` : ''}
+    ${latest.length > 0 && html`
+      <div class="section-title">Needs a look <small>most important first</small><span class="spacer" style="flex:1"></span><a style="font-weight:500;font-size:12.5px;cursor:pointer" onClick=${() => go('alerts')}>See all →</a></div>
+      <div class="card alerts">${latest.map((a) => html`<${AlertRow} key=${a.id} a=${a} />`)}</div>`}
     <div class="section-title">Clusters <small>click one to browse its resources</small></div>
-    <div class="clusters">${shown.map(clusterCard).join('')}</div>`;
-  mountPickers(view, allMonitored.map((c) => c.name), []);
-  view.querySelector('#toDoctor').onclick = () => go('doctor');
-  view.querySelector('#allAlerts')?.addEventListener('click', () => go('alerts'));
-  view.querySelectorAll('.cluster').forEach((el) => el.onclick = () => {
-    if (el.dataset.status === 'signin') { main.scrollTo({ top: 0, behavior: 'smooth' }); return; }
-    if (el.dataset.status === 'excluded' || el.dataset.status === 'error') { go('settings'); return; }
-    setScope('clusters', [el.dataset.name], { notify: false });
-    go('resources', { kind: 'pods' });
-  });
-  bindAlertRows(view, latest);
+    <div class="clusters">${shown.map((c) => html`<${ClusterCard} key=${c.name} c=${c} />`)}</div>`;
 }
 
-function clusterCard(c) {
+function Head({ title, sub, children }) {
+  return html`<div class="page-head"><div><h1>${title}</h1>${sub && html`<p>${sub}</p>`}</div><div class="spacer"></div>${children}</div>`;
+}
+
+function ScopeChip({ total }) {
+  const n = scope.clusters.size;
+  return n > 0 && html`<div class="scope-chip">Showing ${n} of ${total} clusters <button type="button" data-scope-clear>Show all</button></div>`;
+}
+
+// ClusterPickers holds the shared tag and cluster pickers, which build and manage their own DOM.
+// Preact leaves the span's contents alone; they are rebuilt only when the cluster list or tags change.
+function ClusterPickers({ names }) {
+  const ref = useRef(null);
+  const tags = (clustersCache?.clusters || []).map((c) => `${c.name}=${(c.tags || []).join(',')}`).join(';');
+  useLayoutEffect(() => {
+    const slot = document.createElement('span');
+    slot.dataset.pick = 'clusters';
+    ref.current.replaceChildren(slot);
+    mountPickers(ref.current, names, []);
+  }, [names.join('\n'), tags]);
+  return html`<span class="ui-island" ref=${ref}></span>`;
+}
+
+function AlertRow({ a, after = render }) {
+  const act = async (e, name) => {
+    e.stopPropagation();
+    if (name === 'open') return alertDrawer(a);
+    await post(`/api/alerts/${a.id}/${name}`);
+    toast(name === 'ack' ? 'Snoozed' : 'Muted — undo in Settings');
+    after();
+  };
+  return html`<div class=${`alert ${a.severity} ${a.resolved ? 'resolved' : ''}`} data-id=${a.id} style="cursor:pointer" onClick=${() => alertDrawer(a)}>
+    <div class="stripe"></div>
+    <div>
+      <div class="meta"><span class=${`pill ${SEV_PILL[a.severity]}`}>${a.severity}</span><b style="color:var(--text)">${a.cluster}</b>${a.namespace && html`<span>${a.namespace}</span>`}
+        ${' '}<span>${a.resolved ? 'resolved ' + ago(a.resolvedAt) + ' ago' : 'seen ' + ago(a.lastSeen) + ' ago'}</span>${a.count > 1 && html`<span>×${a.count}</span>`}${a.ackedAt && !a.resolved && html`<span class="pill">snoozed</span>`}</div>
+      <div class="title">${a.title}</div>
+      ${a.detail && html`<div class="detail">${a.detail}</div>`}
+    </div>
+    <div class="actions">
+      <button class="btn sm primary" onClick=${(e) => act(e, 'open')}>Open</button>
+      ${!a.resolved && html`<button class="btn sm" onClick=${(e) => act(e, 'ack')}>Snooze</button>`}
+      <button class="btn sm" title="Never show this exact alert again" onClick=${(e) => act(e, 'mute')}>Mute</button>
+    </div></div>`;
+}
+
+function VerSpan({ v }) {
+  if (!v) return html`<span class="ver"></span>`;
+  const i = versionInfo(v);
+  if (!i) return html`<span class="ver">${v}</span>`;
+  return html`<span class=${`ver k8sv ${i.tone}`} data-k8sv=${v} tabindex="0">${v}${i.behind >= 2 && html` <small>−${i.behind}</small>`}</span>`;
+}
+
+function ClusterCard({ c }) {
   const h = clusterHealth(c), s = c.stats;
-  const flags = [];
-  if (s?.podsProblem) flags.push(`<span class="pill bad">${plural(s.podsProblem, 'unhealthy pod')}</span>`);
-  if (s?.pvcPending) flags.push(`<span class="pill warn">${s.pvcPending} PVC pending</span>`);
-  if (s?.lbPending) flags.push(`<span class="pill warn">${s.lbPending} LB pending</span>`);
-  if (c.alerts) flags.push(`<span class="pill accent">${plural(c.alerts, 'alert')}</span>`);
-  if (c.resourceErrors) flags.push(`<span class="pill warn" title="${esc(accessTooltip(c.resourceErrors))}">limited access</span>`);
   const active = s ? s.pods - s.podsDone : 0;
   const podPct = active ? (s.podsRunning / active) * 100 : 0, badPct = active ? (s.podsProblem / active) * 100 : 0;
-  return `<div class="card cluster h-${h}" data-name="${esc(c.name)}" data-status="${c.status}">
-    <div class="top"><span class="dot ${c.status === 'connected' ? h : c.status}"></span><span class="name" title="${esc(c.name)}">${esc(c.name)}</span>${verSpan(c.version)}</div>
-    <div class="ctags">${(c.tags || []).map((t) => `<span class="ms-chip">#${esc(t)}</span>`).join('')}<button class="ctag-add" data-tag-edit="${esc(c.name)}" title="Tag this cluster">${c.tags?.length ? '✎' : '+ tag'}</button></div>
-    ${s ? `<div class="metrics">
-        <div><b class="${s.nodesReady < s.nodes ? 'bad' : ''}">${s.nodesReady}/${s.nodes}</b>nodes</div>
-        <div title="${s.podsDone} completed job pods not counted"><b>${s.podsRunning}/${s.pods - s.podsDone}</b>pods${s.podsDone ? ` · ${s.podsDone} done` : ''}</div>
+  const flags = s && [
+    s.podsProblem > 0 && html`<span class="pill bad">${plural(s.podsProblem, 'unhealthy pod')}</span>`,
+    s.pvcPending > 0 && html`<span class="pill warn">${s.pvcPending} PVC pending</span>`,
+    s.lbPending > 0 && html`<span class="pill warn">${s.lbPending} LB pending</span>`,
+    c.alerts > 0 && html`<span class="pill accent">${plural(c.alerts, 'alert')}</span>`,
+    c.resourceErrors && html`<span class="pill warn" title=${accessTooltip(c.resourceErrors)}>limited access</span>`,
+  ].filter(Boolean);
+  const open = () => {
+    if (c.status === 'signin') { main.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    if (c.status === 'excluded' || c.status === 'error') { go('settings'); return; }
+    setScope('clusters', [c.name], { notify: false });
+    go('resources', { kind: 'pods' });
+  };
+  return html`<div class=${`card cluster h-${h}`} data-name=${c.name} data-status=${c.status} onClick=${open}>
+    <div class="top"><span class=${`dot ${c.status === 'connected' ? h : c.status}`}></span><span class="name" title=${c.name}>${c.name}</span><${VerSpan} v=${c.version} /></div>
+    <div class="ctags">${(c.tags || []).map((t) => html`<span class="ms-chip">#${t}</span>`)}<button class="ctag-add" data-tag-edit=${c.name} title="Tag this cluster">${c.tags?.length ? '✎' : '+ tag'}</button></div>
+    ${s ? html`<div class="metrics">
+        <div><b class=${s.nodesReady < s.nodes ? 'bad' : ''}>${s.nodesReady}/${s.nodes}</b>nodes</div>
+        <div title=${`${s.podsDone} completed job pods not counted`}><b>${s.podsRunning}/${s.pods - s.podsDone}</b>pods${s.podsDone ? ` · ${s.podsDone} done` : ''}</div>
         <div><b>${s.warnings1h}</b>warnings/1h</div></div>
-      <div class="bar"><span style="width:${podPct - badPct}%;background:var(--ok)"></span><span style="width:${badPct}%;background:var(--bad)"></span></div>
-      <div class="flags">${flags.join('') || '<span class="muted" style="font-size:12px">All good</span>'}</div>`
-    : `<div class="muted" style="margin-top:8px;font-size:12.5px">${statusLabel[c.status] || c.status}</div>${c.error ? `<div class="err">${esc(c.error)}</div>` : ''}`}
+      <div class="bar"><span style=${`width:${podPct - badPct}%;background:var(--ok)`}></span><span style=${`width:${badPct}%;background:var(--bad)`}></span></div>
+      <div class="flags">${flags.length ? flags : html`<span class="muted" style="font-size:12px">All good</span>`}</div>`
+    : html`<div class="muted" style="margin-top:8px;font-size:12.5px">${statusLabel[c.status] || c.status}</div>${c.error && html`<div class="err">${c.error}</div>`}`}
   </div>`;
 }
 
