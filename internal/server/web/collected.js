@@ -1,10 +1,10 @@
 // Collected logs: search what local log collection kept on this computer (Settings → Log collection).
 // Deleted pods and earlier runs of restarted containers are what people come here for, so the pod
 // list marks the gone ones and the container list says how often a live one restarted.
-import { api, esc } from '/static/common.js';
-import { ansiHTML, stamp, LEVEL } from '/static/logs.js';
-import { html, mountScreen, useState, useRef, useEffect } from '/static/ui.js';
-import { Head, Island } from '/static/components.js';
+import { api } from '/static/common.js';
+import { ansi, stamp, LEVEL } from '/static/logs.js';
+import { html, mountScreen, useState, useRef, useEffect, useLayoutEffect } from '/static/ui.js';
+import { Head } from '/static/components.js';
 
 const PAGE = 500;
 const RANGES = [['1h', 'Last hour', 3600], ['6h', 'Last 6 hours', 21600], ['24h', 'Last 24 hours', 86400], ['7d', 'Last 7 days', 604800], ['90d', 'Everything kept', Infinity]];
@@ -81,13 +81,27 @@ function normalize(all, f0) {
   };
 }
 
+// CLine is one collected line. exact: one pod is picked, so the pod column is left out; container:
+// one container is picked, so the container column is left out.
+function CLine({ l, exact, container }) {
+  const lvl = LEVEL.find(([re]) => re.test(l.text))?.[1] || '';
+  return html`<div class=${`lg-l ${lvl}`}><s title=${new Date(l.time).toLocaleString()}>${stamp(l.time)}</s>${!exact ? html`<b title=${`${l.cluster} · ${l.namespace}`}>${l.pod}</b>` : null}${container ? null : html`<i>${l.container}</i>`}<span>${ansi(l.text)}</span></div>`;
+}
+
 function Collected({ all, clusters, first, current }) {
   const [f, setF] = useState(first);
   const [wrap, setWrap] = useState(true);
   const [status, setStatus] = useState('');
+  // shown: the last search's result as drawn: its lines (oldest first), whether older ones match
+  // too, and the choices it was made with, which decide the pod and container columns. null until
+  // the first search answers.
+  const [shown, setShown] = useState(null);
   const qRef = useRef(null);
-  // The lines live outside Preact: the output island below is drawn from them directly.
-  const S = useRef({ out: null, lines: [], more: false, seq: 0, alive: true });
+  const outRef = useRef(null);
+  // lines: the lines shown, for "Load older lines" to page back from. key numbers lines for Preact:
+  // up for a new search, down for older pages put in front, so a line keeps its key. keep: where to
+  // scroll once the result is drawn.
+  const S = useRef({ lines: [], more: false, seq: 0, alive: true, key: 0, keep: -1 });
   const s = S.current;
   useEffect(() => () => { s.alive = false; }, []);
   const info = normalize(all, f);
@@ -96,16 +110,9 @@ function Collected({ all, clusters, first, current }) {
     inf.goneOnly ? 'this pod is gone: these lines are all that is left of it' : '',
     inf.restarts ? `restarted ${inf.restarts}×: earlier runs are in the lines, in time order` : '',
   ].filter(Boolean).join(' · ');
-  // lineHTML builds one line as HTML; every piece of log text is escaped by esc or ansiHTML.
-  const lineHTML = (l, ff, inf) => {
-    const lvl = LEVEL.find(([re]) => re.test(l.text))?.[1] || '';
-    return `<div class="lg-l ${lvl}"><s title="${esc(new Date(l.time).toLocaleString())}">${esc(stamp(l.time))}</s>${!inf.exact ? `<b title="${esc(l.cluster)} · ${esc(l.namespace)}">${esc(l.pod)}</b>` : ''}${ff.container ? '' : `<i>${esc(l.container)}</i>`}<span>${ansiHTML(l.text)}</span></div>`;
-  };
-  // draw fills the output island. Its HTML comes from lineHTML (escaped), so innerHTML is safe here.
+  // draw shows the lines in s.lines with the choices they were searched with.
   const draw = (ff, inf) => {
-    s.out.innerHTML = (s.more ? '<div style="text-align:center;margin:4px 0 10px"><button class="btn sm" data-l="older">Load older lines</button></div>' : '')
-      + (s.lines.length ? s.lines.map((l) => lineHTML(l, ff, inf)).join('') : '<div class="muted" style="padding:8px">No lines match. Try a longer time range.</div>');
-    s.out.querySelector('[data-l="older"]')?.addEventListener('click', () => search(ff, true));
+    setShown({ lines: s.lines, more: s.more, ff, exact: inf.exact });
     setStatus([`${s.lines.length} line${s.lines.length === 1 ? '' : 's'}${s.more ? ', older ones match too' : ''}`, note(inf)].filter(Boolean).join(' · '));
   };
   // Keep the choices in the address, so a reload or the back button returns to them.
@@ -126,14 +133,20 @@ function Collected({ all, clusters, first, current }) {
     try { r = await api('/api/collected-logs?' + q); } catch (e) { if (s.alive && me === s.seq) setStatus(e.message.replace(/^\d+ /, '')); return; }
     if (!s.alive || current() !== 'logs' || me !== s.seq) return;
     const got = r.lines.reverse(); // oldest first on screen
+    if (older) { let k = s.lines[0]?.key ?? 0; for (let i = got.length - 1; i >= 0; i--) got[i].key = --k; } else for (const l of got) l.key = ++s.key;
     s.lines = older ? got.concat(s.lines) : got;
     s.more = r.more;
-    const out = s.out;
-    const keep = older ? out.scrollHeight - out.scrollTop : -1;
+    // Older lines go on top: keep the lines on screen where they are. A new search starts at the end.
+    const out = outRef.current;
+    s.keep = older ? out.scrollHeight - out.scrollTop : -1;
     draw(ff, normalize(all, ff));
-    out.scrollTop = keep < 0 ? out.scrollHeight : out.scrollHeight - keep;
   };
   useEffect(() => { search(f); }, []);
+  useLayoutEffect(() => {
+    const out = outRef.current;
+    if (!shown || !out) return;
+    out.scrollTop = s.keep < 0 ? out.scrollHeight : out.scrollHeight - s.keep;
+  }, [shown]);
 
   const pick = (k) => (e) => {
     const next = { ...f, [k]: e.target.value };
@@ -146,6 +159,13 @@ function Collected({ all, clusters, first, current }) {
   };
   const submit = (e) => { e.preventDefault(); const next = { ...f, q: qRef.current.value.trim() }; setF(next); search(next); };
 
+  // A line's element is made once per way of showing it, so a re-render (a new status, Wrap, a
+  // picker) leaves the drawn lines alone.
+  const lineVN = (l) => {
+    const how = `${shown.exact}|${shown.ff.container}`;
+    if (l.how !== how) { l.how = how; l.vn = html`<${CLine} key=${l.key} l=${l} exact=${shown.exact} container=${shown.ff.container} />`; }
+    return l.vn;
+  };
   const byName = (a, b) => a.name.localeCompare(b.name);
   const pods = [...info.pods.values()];
   const live = pods.filter((p) => p.gone === false).sort(byName), gone = pods.filter((p) => p.gone === true).sort((a, b) => b.last - a.last);
@@ -170,6 +190,9 @@ function Collected({ all, clusters, first, current }) {
       <label class="lg-chk"><input type="checkbox" data-l="wrap" checked=${wrap} onChange=${(e) => setWrap(e.target.checked)} /> Wrap</label>
     </form>
     <div class="lg-status muted" data-l="status">${status}</div>
-    <${Island} tag="div" class=${wrap ? 'lg-out wrap' : 'lg-out'} build=${(el) => { el.dataset.l = 'out'; s.out = el; }} />
+    <div class=${wrap ? 'lg-out wrap' : 'lg-out'} data-l="out" ref=${outRef}>${shown ? html`
+      ${shown.more ? html`<div key="older" style="text-align:center;margin:4px 0 10px"><button class="btn sm" data-l="older" onClick=${() => search(shown.ff, true)}>Load older lines</button></div>` : null}
+      ${shown.lines.length ? shown.lines.map(lineVN)
+        : html`<div key="none" class="muted" style="padding:8px">No lines match. Try a longer time range.</div>`}` : null}</div>
   </div>`;
 }
