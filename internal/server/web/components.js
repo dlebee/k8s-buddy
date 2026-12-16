@@ -56,7 +56,7 @@ export function PairAlertRow({ kr, variant = 'overview' }) {
     } catch (err) { window.buddyToast?.(err.message.replace(/^\d+ /, '')); setBusy(false); }
   };
   const title = `“${kr.app}” wants to pair with k8s-buddy to read your clusters through MCP`;
-  const detail = 'A program on this computer asked, and named itself. Approve only if you just started it: it gets its own read-only key, which you can take back in Settings → Paired apps.';
+  const detail = 'A program on this computer asked, and named itself. Approve only if you just started it: it gets its own read-only key, which you can take back in Settings → MCP.';
   const buttons = html`<button class=${variant === 'panel' ? '' : 'btn sm primary'} data-pair="approve" disabled=${busy || left === 0} onClick=${(e) => answer(e, true)}>Approve</button>
     <button class=${variant === 'panel' ? '' : 'btn sm'} data-pair="deny" disabled=${busy} onClick=${(e) => answer(e, false)}>Deny</button>`;
   if (variant === 'panel') {

@@ -1155,7 +1155,7 @@ function Doctor({ rep }) {
 }
 
 // ---------- settings ----------
-const SETTINGS_TABS = [['clusters', 'Clusters'], ['alerts', 'Alerts & buddy'], ['doctor', 'Doctor'], ['usage', 'Usage & quotas'], ['logs', 'Log collection'], ['mcp', 'MCP'], ['pairs', 'Paired apps'], ['updates', 'Updates'], ['beta', 'Beta']];
+const SETTINGS_TABS = [['clusters', 'Clusters'], ['alerts', 'Alerts & buddy'], ['doctor', 'Doctor'], ['usage', 'Usage & quotas'], ['logs', 'Log collection'], ['mcp', 'MCP'], ['updates', 'Updates'], ['beta', 'Beta']];
 const loadTab = () => { try { return localStorage.getItem('buddy.settings.tab') || 'clusters'; } catch { return 'clusters'; } };
 const storeTab = (t) => { try { localStorage.setItem('buddy.settings.tab', t); } catch { /* private mode */ } };
 
@@ -1334,10 +1334,9 @@ function Settings({ s, ov, startTab }) {
             <button class="btn sm" id="mcpShow" type="button" onClick=${() => setShowKey(!showKey)}>${showKey ? 'Hide' : 'Show'}</button><button class="btn sm" id="mcpNew" type="button" onClick=${() => { set({ mcpKey: newMCPKey() }); setShowKey(true); }}>Regenerate</button><button class="btn sm" id="mcpCopy" type="button" onClick=${() => copyCmd(form.mcpKey)}>Copy key</button>
           </div>
           <${MCPStatus} tick=${mcpTick} keyNow=${() => live.current.form.mcpKey.trim()} />
-          <p class="muted" style="font-size:12px;margin:0">Apps can also pair with k8s-buddy and get a key of their own, which this key doesn't affect: <a href="#settings?tab=pairs" onClick=${(e) => { e.preventDefault(); pickTab('pairs'); }}>Paired apps (${(s.mcp?.pairs || []).length}) →</a></p>
           <p class="muted" style="font-size:12px;margin:0">Only this computer can reach it (127.0.0.1), and every request must send the key as <code>${'Authorization: Bearer <key>'}</code> (any word works in place of Bearer). Anyone with the key can read everything k8s-buddy shows you, so treat it like a password.</p>
         </div>`)}
-      ${row('pairs', 'Paired apps', 'Apps on this computer that asked to pair with k8s-buddy and you approved. Each has its own read-only MCP key; the fingerprint is a short hash of it, never the key. Unpair takes back that app\'s key only.', html`
+      ${row('mcp', 'Paired apps', 'Apps on this computer that asked to pair with k8s-buddy and you approved. Each has its own read-only MCP key, which a new key above doesn\'t affect; the fingerprint is a short hash of it, never the key. Unpair takes back that app\'s key only.', html`
         <${PairedApps} initial=${s.mcp?.pairs || []} />`)}
       ${row('alerts', 'Nudge me for', 'The buddy bounces and the menu bar count goes up at this level and above.', html`
         <div class="seg" id="nudge" style="width:max-content">${['info', 'notice', 'warning', 'critical'].map((l) => html`<button data-v=${l} class=${l === form.nudgeLevel ? 'on' : ''} onClick=${() => set({ nudgeLevel: l })}>${l[0].toUpperCase() + l.slice(1)}+</button>`)}</div>`)}
@@ -1377,7 +1376,7 @@ function Settings({ s, ov, startTab }) {
     <div class="save-bar"><span class="muted" id="dirty">${dirty ? 'Unsaved changes' : ''}</span><button class="btn primary" id="save" disabled=${dead} onClick=${() => save()}>Save changes</button></div>`;
 }
 
-// PairedApps is Settings → Paired apps: each app paired with k8s-buddy (it has its own MCP key),
+// PairedApps is Settings → MCP: each app paired with k8s-buddy (it has its own MCP key),
 // with a short fingerprint of that key, and Unpair, which takes back that app's key only.
 const keyFingerprint = (hash) => `${hash.slice(0, 4)} ${hash.slice(4, 8)}`;
 function PairedApps({ initial }) {
