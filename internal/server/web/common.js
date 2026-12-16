@@ -85,9 +85,6 @@ export function debounce(fn, ms) {
 // resolves with the key of the button picked, or null for Escape, the ✕ or a click outside.
 // buttons: [{ key, label, kind: 'primary' | 'danger' | '' }], in display order.
 let askOpen = null; // the open dialog's close function
-
-// closeAskDialog takes an open question away, as if it was cancelled.
-export function closeAskDialog() { askOpen?.(null); }
 export function askDialog({ title, text, buttons }) {
   askOpen?.(null); // a newer question replaces an open one, which counts as Cancel
   const prev = document.activeElement;

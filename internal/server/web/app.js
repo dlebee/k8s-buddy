@@ -1,4 +1,4 @@
-import { api, post, stream, ago, closeAskDialog, copy, debounce, RANK, TOKEN, showVersion, askDialog } from '/static/common.js';
+import { api, post, stream, ago, copy, debounce, RANK, TOKEN, showVersion, askDialog } from '/static/common.js';
 import { logsTab } from '/static/logs.js';
 import { costView } from '/static/cost.js';
 import { quotasView } from '/static/quotas.js';
@@ -1154,7 +1154,7 @@ function Doctor({ rep }) {
 }
 
 // ---------- settings ----------
-const SETTINGS_TABS = [['clusters', 'Clusters'], ['alerts', 'Alerts & buddy'], ['doctor', 'Doctor'], ['usage', 'Usage & quotas'], ['logs', 'Log collection'], ['mcp', 'MCP'], ['updates', 'Updates'], ['beta', 'Beta']];
+const SETTINGS_TABS = [['clusters', 'Clusters'], ['alerts', 'Alerts & buddy'], ['doctor', 'Doctor'], ['usage', 'Usage & quotas'], ['logs', 'Log collection'], ['mcp', 'MCP'], ['pairs', 'Paired apps'], ['updates', 'Updates'], ['beta', 'Beta']];
 const loadTab = () => { try { return localStorage.getItem('buddy.settings.tab') || 'clusters'; } catch { return 'clusters'; } };
 const storeTab = (t) => { try { localStorage.setItem('buddy.settings.tab', t); } catch { /* private mode */ } };
 
@@ -1330,12 +1330,14 @@ function Settings({ s, ov, startTab }) {
           <div class="mcp-fields">
             <label class="toggle" style="color:var(--text)">Port <input class="input" type="number" id="mcpPort" min="1024" max="65535" value=${form.mcpPort} onInput=${field('mcpPort')} style="width:100px" /></label>
             <label class="toggle mcp-key" style="color:var(--text)">Key <input class="input" type=${showKey ? 'text' : 'password'} id="mcpKey" value=${form.mcpKey} onInput=${field('mcpKey')} placeholder="at least 16 characters" spellcheck="false" autocomplete="off" /></label>
-            <button class="btn sm" id="mcpShow" type="button" onClick=${() => setShowKey(!showKey)}>${showKey ? 'Hide' : 'Show'}</button><button class="btn sm" id="mcpNew" type="button" onClick=${() => { set({ mcpKey: newMCPKey() }); setShowKey(true); }}>New key</button><button class="btn sm" id="mcpCopy" type="button" onClick=${() => copyCmd(form.mcpKey)}>Copy key</button>
+            <button class="btn sm" id="mcpShow" type="button" onClick=${() => setShowKey(!showKey)}>${showKey ? 'Hide' : 'Show'}</button><button class="btn sm" id="mcpNew" type="button" onClick=${() => { set({ mcpKey: newMCPKey() }); setShowKey(true); }}>Regenerate</button><button class="btn sm" id="mcpCopy" type="button" onClick=${() => copyCmd(form.mcpKey)}>Copy key</button>
           </div>
           <${MCPStatus} tick=${mcpTick} keyNow=${() => live.current.form.mcpKey.trim()} />
-          <${PairedApps} initial=${s.mcp?.pairs || []} />
+          <p class="muted" style="font-size:12px;margin:0">Apps can also pair with k8s-buddy and get a key of their own, which this key doesn't affect: <a href="#settings?tab=pairs" onClick=${(e) => { e.preventDefault(); pickTab('pairs'); }}>Paired apps (${(s.mcp?.pairs || []).length}) →</a></p>
           <p class="muted" style="font-size:12px;margin:0">Only this computer can reach it (127.0.0.1), and every request must send the key as <code>${'Authorization: Bearer <key>'}</code> (any word works in place of Bearer). Anyone with the key can read everything k8s-buddy shows you, so treat it like a password.</p>
         </div>`)}
+      ${row('pairs', 'Paired apps', 'Apps on this computer that asked to pair with k8s-buddy and you approved. Each has its own read-only MCP key; the fingerprint is a short hash of it, never the key. Unpair takes back that app\'s key only.', html`
+        <${PairedApps} initial=${s.mcp?.pairs || []} />`)}
       ${row('alerts', 'Nudge me for', 'The buddy bounces and the menu bar count goes up at this level and above.', html`
         <div class="seg" id="nudge" style="width:max-content">${['info', 'notice', 'warning', 'critical'].map((l) => html`<button data-v=${l} class=${l === form.nudgeLevel ? 'on' : ''} onClick=${() => set({ nudgeLevel: l })}>${l[0].toUpperCase() + l.slice(1)}+</button>`)}</div>`)}
       ${row('alerts', 'Buddy', 'The floating character on your screen.', html`
@@ -1374,28 +1376,31 @@ function Settings({ s, ov, startTab }) {
     <div class="save-bar"><span class="muted" id="dirty">${dirty ? 'Unsaved changes' : ''}</span><button class="btn primary" id="save" disabled=${dead} onClick=${() => save()}>Save changes</button></div>`;
 }
 
-// PairedApps lists the apps paired with k8s-buddy (each with its own MCP key) and unpairs one,
-// which takes back only that app's key.
+// PairedApps is Settings → Paired apps: each app paired with k8s-buddy (it has its own MCP key),
+// with a short fingerprint of that key, and Unpair, which takes back that app's key only.
+const keyFingerprint = (hash) => `${hash.slice(0, 4)} ${hash.slice(4, 8)}`;
 function PairedApps({ initial }) {
   const [pairs, setPairs] = useState(initial);
-  if (!pairs.length) return null;
+  if (!pairs.length) return html`<div class="muted" id="mcpPairs">No paired apps. An app pairs by asking k8s-buddy while the MCP server is on; you approve it here.</div>`;
   const unpair = async (p) => {
+    const k = await askDialog({ title: `Unpair ${p.app}?`, text: `${p.app} loses its key and can't read your clusters through MCP any more. It can ask to pair again.`,
+      buttons: [{ key: 'cancel', label: 'Cancel' }, { key: 'unpair', label: 'Unpair', kind: 'danger' }] });
+    if (k !== 'unpair') return;
     try {
       await api(`/api/mcp/pairs/${encodeURIComponent(p.id)}`, { method: 'DELETE' });
       setPairs((all) => all.filter((x) => x.id !== p.id));
       toast(`Unpaired ${p.app}`);
     } catch (e) { toast(e.message.replace(/^\d+ /, '')); }
   };
-  const when = (t) => new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-  return html`<div class="mcp-pairs" id="mcpPairs">
-    <b style="font-size:12px">Paired apps</b> <span class="muted" style="font-size:12px">each has its own key; a new key above doesn't affect them</span>
-    ${pairs.map((p) => html`<div key=${p.id} style="display:flex;gap:8px;align-items:center;margin-top:6px;font-size:12px">
-      <b style="flex:1">${p.app}</b>
-      <span class="muted">paired ${when(p.pairedAt)}</span>
-      <span class="muted">${p.lastUsed && !p.lastUsed.startsWith('0001') ? `last used ${ago(p.lastUsed)} ago` : 'not used yet'}</span>
-      <button class="btn sm" type="button" data-unpair=${p.id} onClick=${() => unpair(p)}>Unpair</button>
-    </div>`)}
-  </div>`;
+  const when = (t) => new Date(t).toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const used = (t) => (t && !t.startsWith('0001') ? html`<span title=${when(t)}>${ago(t)} ago</span>` : html`<span class="muted">not yet</span>`);
+  return html`<div class="card q-table" id="mcpPairs"><table>
+    <thead><tr><th>App</th><th>Paired on</th><th>Last used</th><th>Key fingerprint</th><th></th></tr></thead>
+    <tbody>${pairs.map((p) => html`<tr key=${p.id}>
+      <td><b>${p.app}</b></td><td>${when(p.pairedAt)}</td><td>${used(p.lastUsed)}</td>
+      <td><code title="The first characters of the key's SHA-256: the app can show the same to tell its key apart">${keyFingerprint(p.keyHash)}</code></td>
+      <td style="text-align:right"><button class="btn sm danger" type="button" data-unpair=${p.id} onClick=${() => unpair(p)}>Unpair</button></td>
+    </tr>`)}</tbody></table></div>`;
 }
 
 // LogNamespaces: per watched cluster, the chosen namespaces as chips; open a cluster to tick
@@ -1546,27 +1551,36 @@ const onChange = debounce(() => {
   refreshAzure();
   if ((current === 'alerts' || current === 'history') && drawer.hidden) render();
 }, 600);
-stream({ summary: (sum) => { onChange(); askPairRequest(sum.pairRequest); } });
+stream({ summary: (sum) => { onChange(); showPairRequest(sum.pairRequest); } });
 
-// askPairRequest asks whether an app may pair (get its own MCP key), when one is waiting and
-// there's no Mac app to ask in (k8s-buddy in a browser). Deny is the default; a request that ends
-// while the question is open (it timed out, or the app gave up) takes the question away.
-let pairAsking = null;
-async function askPairRequest(kr) {
-  if (!kr) { if (pairAsking) { pairAsking = null; closeAskDialog(); } return; }
-  if (pairAsking === kr.id) return;
-  pairAsking = kr.id;
-  const k = await askDialog({
-    title: `Pair “${kr.app}”? It will be able to read your clusters through MCP.`,
-    text: `A program on this computer asked to pair, and it calls itself “${kr.app}”. Allow only if you just started it. It gets its own key for k8s-buddy's read-only tools. You can unpair it any time in Settings → MCP.`,
-    buttons: [{ key: 'allow', label: 'Allow' }, { key: 'deny', label: 'Deny', kind: 'primary' }],
-  });
-  if (pairAsking !== kr.id) return; // taken away: the request is over
-  pairAsking = null;
-  try {
-    await api(`/api/mcp/pair-request/${encodeURIComponent(kr.id)}`, { method: 'POST', body: JSON.stringify({ allow: k === 'allow' }) });
-    if (k === 'allow') toast(`Paired ${kr.app}`);
-  } catch (e) { toast(e.message.replace(/^\d+ /, '')); }
+// A pending pairing request shows as a card at the top of every screen (the Mac app also posts a
+// notification that opens it): Approve or Deny, and the time left before it's turned down. It goes
+// away when the request is answered anywhere, times out, or the app stops waiting.
+const pairHost = document.createElement('div');
+pairHost.id = 'pairBanner';
+document.getElementById('view').before(pairHost);
+function showPairRequest(kr) { mount(pairHost, kr ? html`<${PairCard} key=${kr.id} kr=${kr} />` : null); }
+
+function PairCard({ kr }) {
+  const [now, setNow] = useState(Date.now());
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
+  const left = Math.max(0, Math.round((new Date(kr.expiresAt) - now) / 1000));
+  const answer = async (allow) => {
+    setBusy(true);
+    try {
+      await api(`/api/mcp/pair-request/${encodeURIComponent(kr.id)}`, { method: 'POST', body: JSON.stringify({ allow }) });
+      toast(allow ? `Paired ${kr.app}` : `Didn't pair ${kr.app}`);
+      showPairRequest(null);
+    } catch (e) { toast(e.message.replace(/^\d+ /, '')); setBusy(false); }
+  };
+  return html`<div class="banner pair-banner" role="alertdialog" aria-labelledby="pairT">
+    <span class="banner-ico">🔗</span>
+    <div><b id="pairT">“${kr.app}” wants to pair with k8s-buddy to read your clusters through MCP</b>
+      <small>A program on this computer asked, and named itself. Approve only if you just started it: it gets its own read-only key, which you can take back in Settings → Paired apps. ${left > 0 ? `Turned down in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} if you don't answer.` : 'Time is up.'}</small></div>
+    <button class="btn" data-pair="deny" disabled=${busy} onClick=${() => answer(false)}>Deny</button>
+    <button class="btn primary" data-pair="approve" disabled=${busy || left === 0} onClick=${() => answer(true)}>Approve</button>
+  </div>`;
 }
 
 setInterval(() => {

@@ -4,6 +4,7 @@
 
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
+#import <UserNotifications/UserNotifications.h>
 #include "ui_darwin.h"
 #include "_cgo_export.h"
 
@@ -448,39 +449,49 @@ void buddy_set_character_size(double scale) {
     });
 }
 
-// The pairing question: one at a time (the server makes sure). gPairAlertID is the request it
-// belongs to, so a request that ended without an answer can close it.
-static NSString *gPairAlertID;
+// A pairing request: a notification that opens the overview, where the request waits as a card to
+// Approve or Deny. (Not a modal dialog: it would block the overview window, so the card couldn't be
+// used.) If notifications aren't allowed, the overview opens right away instead.
+@interface BuddyNotifications : NSObject <UNUserNotificationCenterDelegate>
+@end
+@implementation BuddyNotifications
+- (void)userNotificationCenter:(UNUserNotificationCenter *)c didReceiveNotificationResponse:(UNNotificationResponse *)r
+         withCompletionHandler:(void (^)(void))done {
+    dispatch_async(dispatch_get_main_queue(), ^{ showOverview(nil); });
+    done();
+}
+- (void)userNotificationCenter:(UNUserNotificationCenter *)c willPresentNotification:(UNNotification *)n
+         withCompletionHandler:(void (^)(UNNotificationPresentationOptions))show {
+    show(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionSound);
+}
+@end
+
+static BuddyNotifications *gNotifications;
 
 void buddy_ask_pair(const char *requestID, const char *app) {
-    NSString *rid = [NSString stringWithUTF8String:requestID];
+    NSString *rid = [NSString stringWithFormat:@"pair-%s", requestID];
     NSString *name = [NSString stringWithUTF8String:app];
     dispatch_async(dispatch_get_main_queue(), ^{
-        NSAlert *a = [[[NSAlert alloc] init] autorelease];
-        a.alertStyle = NSAlertStyleWarning;
-        a.messageText = [NSString stringWithFormat:@"Pair “%@”? It will be able to read your clusters through MCP.", name];
-        a.informativeText = [NSString stringWithFormat:
-            @"A program on this computer asked to pair, and it calls itself “%@”. Allow only if you just started it. "
-            @"It gets its own key for k8s-buddy's read-only tools. You can unpair it any time in Settings → MCP.", name];
-        // Deny is the default button, so pressing Return never pairs an app.
-        [a addButtonWithTitle:@"Deny"];
-        NSButton *allow = [a addButtonWithTitle:@"Allow"];
-        allow.keyEquivalent = @"";
-        [gPairAlertID release];
-        gPairAlertID = [rid retain];
-        [NSApp activateIgnoringOtherApps:YES];
-        NSModalResponse r = [a runModal];
-        BOOL current = [gPairAlertID isEqualToString:rid];
-        if (current) { [gPairAlertID release]; gPairAlertID = nil; }
-        if (r == NSModalResponseAbort || !current) return; // ended without an answer
-        goBuddyPairAnswer((char *)rid.UTF8String, r == NSAlertSecondButtonReturn ? 1 : 0);
+        UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+        if (!gNotifications) { gNotifications = [[BuddyNotifications alloc] init]; center.delegate = gNotifications; }
+        [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
+                              completionHandler:^(BOOL granted, NSError *err) {
+            if (!granted) { dispatch_async(dispatch_get_main_queue(), ^{ showOverview(nil); }); return; }
+            UNMutableNotificationContent *c = [[[UNMutableNotificationContent alloc] init] autorelease];
+            c.title = [NSString stringWithFormat:@"“%@” wants to pair with k8s-buddy", name];
+            c.body = @"It asks to read your clusters through MCP. Click to approve or deny in k8s-buddy.";
+            c.sound = UNNotificationSound.defaultSound;
+            [center addNotificationRequest:[UNNotificationRequest requestWithIdentifier:rid content:c trigger:nil] withCompletionHandler:nil];
+        }];
     });
 }
 
 void buddy_dismiss_pair(const char *requestID) {
-    NSString *rid = [NSString stringWithUTF8String:requestID];
+    NSString *rid = [NSString stringWithFormat:@"pair-%s", requestID];
     dispatch_async(dispatch_get_main_queue(), ^{
-        if ([gPairAlertID isEqualToString:rid]) [NSApp abortModal];
+        UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+        [center removeDeliveredNotificationsWithIdentifiers:@[ rid ]];
+        [center removePendingNotificationRequestsWithIdentifiers:@[ rid ]];
     });
 }
 

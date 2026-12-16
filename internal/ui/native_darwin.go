@@ -2,7 +2,7 @@ package ui
 
 /*
 #cgo CFLAGS: -Wno-deprecated-declarations
-#cgo LDFLAGS: -framework Cocoa -framework WebKit
+#cgo LDFLAGS: -framework Cocoa -framework WebKit -framework UserNotifications
 #include <stdlib.h>
 #include "ui_darwin.h"
 */
@@ -10,7 +10,6 @@ import "C"
 
 import (
 	"runtime"
-	"sync"
 	"unsafe"
 )
 
@@ -86,17 +85,9 @@ func (n *native) SetAppSwitcher(mode string) {
 
 func (n *native) SetCharacterSize(scale float64) { C.buddy_set_character_size(C.double(scale)) }
 
-// pairAnswers holds the callbacks of pairing questions shown in a native dialog, by request id.
-var (
-	pairMu      sync.Mutex
-	pairAnswers = map[string]func(bool){}
-)
-
-// AskPair asks, in a native dialog, whether app may pair with k8s-buddy (see server.PairAsker).
-func (n *native) AskPair(id, app string, answer func(bool)) {
-	pairMu.Lock()
-	pairAnswers[id] = answer
-	pairMu.Unlock()
+// AskPair tells the user an app wants to pair: a notification that opens the overview, where the
+// request waits as a card (see server.PairAsker). The answer comes from that card.
+func (n *native) AskPair(id, app string, _ func(bool)) {
 	i, freeID := cstr(id)
 	defer freeID()
 	a, freeApp := cstr(app)
@@ -104,25 +95,11 @@ func (n *native) AskPair(id, app string, answer func(bool)) {
 	C.buddy_ask_pair(i, a)
 }
 
-// DismissPair closes the dialog for a request that ended without an answer.
+// DismissPair takes the notification away once the request is over.
 func (n *native) DismissPair(id string) {
-	pairMu.Lock()
-	delete(pairAnswers, id)
-	pairMu.Unlock()
 	i, free := cstr(id)
 	defer free()
 	C.buddy_dismiss_pair(i)
-}
-
-//export goBuddyPairAnswer
-func goBuddyPairAnswer(id *C.char, allow C.int) {
-	pairMu.Lock()
-	answer := pairAnswers[C.GoString(id)]
-	delete(pairAnswers, C.GoString(id))
-	pairMu.Unlock()
-	if answer != nil {
-		go answer(allow != 0)
-	}
 }
 
 //export goBuddyWillTerminate

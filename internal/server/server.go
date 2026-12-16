@@ -39,9 +39,9 @@ type Actions interface {
 	HidePanel()
 }
 
-// PairAsker is implemented by a native UI that can ask whether an app may pair. AskPair
-// shows the question and calls answer once with the user's choice; Dismiss takes the question
-// away when the request ended without an answer (it timed out, or the app gave up).
+// PairAsker is implemented by a native UI that can tell the user an app wants to pair (the Mac
+// app posts a notification that opens the overview). The answer comes from the pages' card;
+// DismissPair takes the notification away once the request is over, answered or not.
 type PairAsker interface {
 	AskPair(id, app string, answer func(allow bool))
 	DismissPair(id string)
@@ -763,8 +763,7 @@ type summary struct {
 	Doctor     doctorSummary `json:"doctor"`
 	Update     updateSummary `json:"update"`
 	Version    string        `json:"version"` // this build, shown in the panel and the overview
-	// PairRequest is an app's pairing request waiting for an answer, when the page should ask
-	// (no native app to ask in).
+	// PairRequest is an app's pairing request waiting for an answer, shown as a card to approve or deny.
 	PairRequest *PairRequest `json:"pairRequest,omitempty"`
 }
 

@@ -41,8 +41,9 @@ const (
 
 // PairRequest is a request waiting for the user, as the overview page shows it.
 type PairRequest struct {
-	ID  string `json:"id"`
-	App string `json:"app"`
+	ID        string    `json:"id"`
+	App       string    `json:"app"`
+	ExpiresAt time.Time `json:"expiresAt"` // when it's turned down unless answered
 }
 
 type pairRequests struct {
@@ -54,19 +55,18 @@ type pairRequests struct {
 
 type pairRequest struct {
 	PairRequest
-	native bool      // asked in a native dialog rather than on the page
 	answer chan bool // receives the user's choice once
 	once   sync.Once
 }
 
 func (k *pairRequest) give(allow bool) { k.once.Do(func() { k.answer <- allow }) }
 
-// pairRequestForPage is the waiting request for the overview page to ask about, when there's no
-// native app to ask in.
+// pairRequestForPage is the waiting request, which the pages show as a card to approve or deny
+// (the Mac app also posts a notification that opens it).
 func (s *Server) pairRequestForPage() *PairRequest {
 	s.pairs.mu.Lock()
 	defer s.pairs.mu.Unlock()
-	if p := s.pairs.pending; p != nil && !p.native {
+	if p := s.pairs.pending; p != nil {
 		r := p.PairRequest
 		return &r
 	}
@@ -170,16 +170,14 @@ func (m *mcpServer) pair(w http.ResponseWriter, r *http.Request) {
 	}
 	var b [8]byte
 	_, _ = rand.Read(b[:])
-	req := &pairRequest{PairRequest: PairRequest{ID: hex.EncodeToString(b[:]), App: app}, answer: make(chan bool, 1)}
+	req := &pairRequest{PairRequest: PairRequest{ID: hex.EncodeToString(b[:]), App: app, ExpiresAt: time.Now().Add(pairWait).UTC()}, answer: make(chan bool, 1)}
 	asker, native := s.actions.(PairAsker)
-	req.native = native
 	k.pending = req
 	k.mu.Unlock()
 
+	s.touch() // the pages show the request
 	if native {
 		asker.AskPair(req.ID, app, req.give)
-	} else {
-		s.touch() // the overview page asks
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), pairWait)
 	defer cancel()
@@ -202,14 +200,11 @@ func (m *mcpServer) pair(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	k.mu.Unlock()
-	if !answered {
-		if native {
-			asker.DismissPair(req.ID)
-		}
+	// Wherever it was answered (or not), the notification and the pages' card go away.
+	if native {
+		asker.DismissPair(req.ID)
 	}
-	if !native {
-		s.touch() // the page takes its question away
-	}
+	s.touch()
 
 	if !allow {
 		http.Error(w, "pairing was turned down", http.StatusForbidden)
