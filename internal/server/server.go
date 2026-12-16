@@ -39,6 +39,14 @@ type Actions interface {
 	HidePanel()
 }
 
+// KeyAsker is implemented by a native UI that can ask whether an app may have the MCP key. Ask
+// shows the question and calls answer once with the user's choice; Dismiss takes the question
+// away when the request ended without an answer (it timed out, or the app gave up).
+type KeyAsker interface {
+	AskMCPKey(id, app string, answer func(allow bool))
+	DismissMCPKey(id string)
+}
+
 type Server struct {
 	token    string
 	addr     string
@@ -50,6 +58,7 @@ type Server struct {
 	updates  *update.Checker
 	api      http.Handler // the routes without the token guard, for the MCP server's in-process reads
 	mcp      *mcpServer
+	keys     keyRequests     // an app's request for the MCP key, see keyrequest.go
 	logs     *logstore.Store // tests only: otherwise the manager's
 
 	codesMu sync.Mutex
@@ -494,6 +503,7 @@ func (s *Server) Handler() http.Handler {
 		s.mgr.StartDoctor()
 		writeJSON(w, s.mgr.DoctorReport())
 	})
+	mux.HandleFunc("POST /api/mcp/key-request/{id}", s.answerKeyRequest)
 	mux.HandleFunc("GET /api/settings", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.settings.Get()) })
 	mux.HandleFunc("PUT /api/settings", func(w http.ResponseWriter, r *http.Request) {
 		var in config.Settings
@@ -513,8 +523,16 @@ func (s *Server) Handler() http.Handler {
 			http.Error(w, "The MCP port must be between 1024 and 65535.", http.StatusBadRequest)
 			return
 		}
-		// OOM mutes are changed from Quotas, not from the Settings page: keep the current ones.
-		if err := s.settings.Update(func(st *config.Settings) { in.MutedOOMs = st.MutedOOMs; *st = in }); err != nil {
+		// OOM mutes are changed from Quotas, and key grants by the key request, not from the Settings
+		// page: keep the current ones. A new key revokes every grant, so the list starts over.
+		if err := s.settings.Update(func(st *config.Settings) {
+			in.MutedOOMs = st.MutedOOMs
+			in.MCP.Grants = nil
+			if in.MCP.Key == st.MCP.Key {
+				in.MCP.Grants = st.MCP.Grants
+			}
+			*st = in
+		}); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -746,6 +764,9 @@ type summary struct {
 	Doctor     doctorSummary `json:"doctor"`
 	Update     updateSummary `json:"update"`
 	Version    string        `json:"version"` // this build, shown in the panel and the overview
+	// KeyRequest is an app's request for the MCP key waiting for an answer, when the page should ask
+	// (no native app to ask in).
+	KeyRequest *KeyRequest `json:"keyRequest,omitempty"`
 }
 
 // updateSummary says whether a newer release is out, for the buddy's update badge.
@@ -776,6 +797,7 @@ func (s *Server) summary() summary {
 		Doctor:     s.doctorSummary(),
 		Update:     s.updateSummary(),
 		Version:    s.version(),
+		KeyRequest: s.keyRequestForPage(),
 	}
 }
 

@@ -1,4 +1,4 @@
-import { api, post, stream, ago, copy, debounce, RANK, TOKEN, showVersion, askDialog } from '/static/common.js';
+import { api, post, stream, ago, closeAskDialog, copy, debounce, RANK, TOKEN, showVersion, askDialog } from '/static/common.js';
 import { logsTab } from '/static/logs.js';
 import { costView } from '/static/cost.js';
 import { quotasView } from '/static/quotas.js';
@@ -1333,6 +1333,10 @@ function Settings({ s, ov, startTab }) {
             <button class="btn sm" id="mcpShow" type="button" onClick=${() => setShowKey(!showKey)}>${showKey ? 'Hide' : 'Show'}</button><button class="btn sm" id="mcpNew" type="button" onClick=${() => { set({ mcpKey: newMCPKey() }); setShowKey(true); }}>New key</button><button class="btn sm" id="mcpCopy" type="button" onClick=${() => copyCmd(form.mcpKey)}>Copy key</button>
           </div>
           <${MCPStatus} tick=${mcpTick} keyNow=${() => live.current.form.mcpKey.trim()} />
+          ${(s.mcp?.grants || []).length > 0 && html`<div class="muted" style="font-size:12px" id="mcpGrants">
+            <b style="color:var(--text)">Apps given the key</b> (they asked, and you allowed it):${' '}
+            ${[...s.mcp.grants].reverse().map((g, i) => html`${i > 0 && ', '}${g.app} <span title=${new Date(g.at).toLocaleString()}>(${ago(g.at)} ago)</span>`)}.
+            New key takes it back from all of them.</div>`}
           <p class="muted" style="font-size:12px;margin:0">Only this computer can reach it (127.0.0.1), and every request must send the key as <code>${'Authorization: Bearer <key>'}</code> (any word works in place of Bearer). Anyone with the key can read everything k8s-buddy shows you, so treat it like a password.</p>
         </div>`)}
       ${row('alerts', 'Nudge me for', 'The buddy bounces and the menu bar count goes up at this level and above.', html`
@@ -1521,7 +1525,28 @@ const onChange = debounce(() => {
   refreshAzure();
   if ((current === 'alerts' || current === 'history') && drawer.hidden) render();
 }, 600);
-stream({ summary: onChange });
+stream({ summary: (sum) => { onChange(); askKeyRequest(sum.keyRequest); } });
+
+// askKeyRequest asks whether an app may have the MCP key, when one is waiting and there's no Mac
+// app to ask in (k8s-buddy in a browser). Deny is the default; a request that ends while the
+// question is open (it timed out, or the app gave up) takes the question away.
+let keyAsking = null;
+async function askKeyRequest(kr) {
+  if (!kr) { if (keyAsking) { keyAsking = null; closeAskDialog(); } return; }
+  if (keyAsking === kr.id) return;
+  keyAsking = kr.id;
+  const k = await askDialog({
+    title: `“${kr.app}” is asking for the MCP key to read your clusters. Allow?`,
+    text: `A program on this computer asked, and it calls itself “${kr.app}”. Allow only if you just started it. With the key it can read everything k8s-buddy shows you, read-only. Making a new key in Settings → MCP takes it back.`,
+    buttons: [{ key: 'allow', label: 'Allow' }, { key: 'deny', label: 'Deny', kind: 'primary' }],
+  });
+  if (keyAsking !== kr.id) return; // taken away: the request is over
+  keyAsking = null;
+  try {
+    await api(`/api/mcp/key-request/${encodeURIComponent(kr.id)}`, { method: 'POST', body: JSON.stringify({ allow: k === 'allow' }) });
+    if (k === 'allow') toast(`Gave the MCP key to ${kr.app}`);
+  } catch (e) { toast(e.message.replace(/^\d+ /, '')); }
+}
 setInterval(() => {
   if (document.hidden) return;
   // The resource list keeps updating under an open drawer, so the row you opened and the drawer

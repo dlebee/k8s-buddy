@@ -110,6 +110,15 @@ type MCP struct {
 	Enabled bool   `json:"enabled"`
 	Port    int    `json:"port"`
 	Key     string `json:"key"`
+	// Grants are the apps that asked for the key and were allowed (see the key request on the MCP
+	// server). A new key revokes them all, and the list starts over.
+	Grants []MCPGrant `json:"grants,omitempty"`
+}
+
+// MCPGrant is one app given the MCP key: the name it sent, and when.
+type MCPGrant struct {
+	App string    `json:"app"`
+	At  time.Time `json:"at"`
 }
 
 const (

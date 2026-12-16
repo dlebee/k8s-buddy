@@ -447,6 +447,42 @@ void buddy_set_character_size(double scale) {
     });
 }
 
+// The MCP key question: one at a time (the server makes sure). gKeyAlertID is the request it
+// belongs to, so a request that ended without an answer can close it.
+static NSString *gKeyAlertID;
+
+void buddy_ask_mcp_key(const char *requestID, const char *app) {
+    NSString *rid = [NSString stringWithUTF8String:requestID];
+    NSString *name = [NSString stringWithUTF8String:app];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSAlert *a = [[[NSAlert alloc] init] autorelease];
+        a.alertStyle = NSAlertStyleWarning;
+        a.messageText = [NSString stringWithFormat:@"“%@” is asking for the MCP key to read your clusters. Allow?", name];
+        a.informativeText = [NSString stringWithFormat:
+            @"A program on this computer asked, and it calls itself “%@”. Allow only if you just started it. "
+            @"With the key it can read everything k8s-buddy shows you, read-only. Making a new key in Settings → MCP takes it back.", name];
+        // Deny is the default button, so pressing Return never hands out the key.
+        [a addButtonWithTitle:@"Deny"];
+        NSButton *allow = [a addButtonWithTitle:@"Allow"];
+        allow.keyEquivalent = @"";
+        [gKeyAlertID release];
+        gKeyAlertID = [rid retain];
+        [NSApp activateIgnoringOtherApps:YES];
+        NSModalResponse r = [a runModal];
+        BOOL current = [gKeyAlertID isEqualToString:rid];
+        if (current) { [gKeyAlertID release]; gKeyAlertID = nil; }
+        if (r == NSModalResponseAbort || !current) return; // ended without an answer
+        goBuddyMCPKeyAnswer((char *)rid.UTF8String, r == NSAlertSecondButtonReturn ? 1 : 0);
+    });
+}
+
+void buddy_dismiss_mcp_key(const char *requestID) {
+    NSString *rid = [NSString stringWithUTF8String:requestID];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if ([gKeyAlertID isEqualToString:rid]) [NSApp abortModal];
+    });
+}
+
 void buddy_quit(void) {
     dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
 }

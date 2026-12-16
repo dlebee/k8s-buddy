@@ -330,6 +330,7 @@ func (m *mcpServer) apply(cfg config.MCP) {
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", m.guard(cfg.Port, http.HandlerFunc(m.serve)))
+	mux.Handle("/mcp/key-request", keyRequestGuard(cfg.Port, http.HandlerFunc(m.keyRequest)))
 	m.srv = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second}
 	m.port, m.err = cfg.Port, ""
 	go func(srv *http.Server) { _ = srv.Serve(ln) }(m.srv)

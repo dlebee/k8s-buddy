@@ -10,5 +10,7 @@ void buddy_set_character_visible(int visible);
 void buddy_quit(void);
 void buddy_set_app_switcher(int mode);
 void buddy_set_character_size(double scale);
+void buddy_ask_mcp_key(const char *requestID, const char *app);
+void buddy_dismiss_mcp_key(const char *requestID);
 
 #endif
