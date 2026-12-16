@@ -585,7 +585,7 @@ func (d *winDriver) makeView(slot *view, hwnd uintptr, u string, transparent boo
 	c.Embed(hwnd)
 	d.o.Log.Info("web view ready", "page", ps.name, "took", time.Since(start).Round(time.Millisecond))
 	if ctl3 := c.GetController().GetICoreWebView2Controller3(); ctl3 != nil {
-		_ = ctl3.PutRasterizationScale(dpiScale(hwnd))
+		setRasterScale(ctl3, dpiScale(hwnd))
 	}
 	if transparent {
 		c.SetBackgroundColour(0, 0, 0, 0)
@@ -841,6 +841,25 @@ func focusWeb(c *edge.Chromium) {
 	}
 }
 
+// setRasterScale sets the web view's scale to the screen's. Where a double can't be passed
+// (floatArgs, ARM64), WebView2 is told to follow the monitor's scale itself instead.
+func setRasterScale(ctl3 *edge.ICoreWebView2Controller3, scale float64) {
+	if floatArgs {
+		_ = ctl3.PutRasterizationScale(scale)
+		return
+	}
+	_ = ctl3.PutShouldDetectMonitorScaleChanges(true)
+}
+
+// putBounds is ICoreWebView2Controller::put_Bounds, whose RECT goes by value: how depends on the
+// processor (putBoundsArgs). The binding's own PutBounds passes a pointer everywhere, which is only
+// right on x64; on ARM64 the web view got bounds like -32768,0 65535x0 and showed nothing. Errors
+// are ignored, as for the other calls here.
+func putBounds(ctl *edge.ICoreWebView2Controller, r *rect) {
+	const slotPutBounds = 6 // IUnknown 0-2, get_IsVisible, put_IsVisible, get_Bounds, put_Bounds
+	comCall(uintptr(unsafe.Pointer(ctl)), slotPutBounds, putBoundsArgs(r)...)
+}
+
 // resizeWeb makes c fill hwnd's client area.
 func resizeWeb(c *edge.Chromium, hwnd uintptr) {
 	ctl := c.GetController()
@@ -851,7 +870,7 @@ func resizeWeb(c *edge.Chromium, hwnd uintptr) {
 	if ok, _, _ := pGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&r))); ok == 0 {
 		return
 	}
-	_ = ctl.PutBounds(edge.Rect{Left: r.Left, Top: r.Top, Right: r.Right, Bottom: r.Bottom})
+	putBounds(ctl, &r)
 }
 
 // showView makes sure v's web view is visible and fills its window. It is called on every show
@@ -1339,7 +1358,7 @@ func wndProc(hwnd, m, wp, lp uintptr) uintptr {
 		for _, v := range []view{d.overview, d.panel, d.char} {
 			if v.hwnd == hwnd && v.web != nil {
 				if ctl3 := v.web.GetController().GetICoreWebView2Controller3(); ctl3 != nil {
-					_ = ctl3.PutRasterizationScale(float64(wp&0xFFFF) / 96)
+					setRasterScale(ctl3, float64(wp&0xFFFF)/96)
 				}
 			}
 		}
