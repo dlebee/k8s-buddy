@@ -1,7 +1,8 @@
 // Exposure map: what each cluster exposes to the outside and where that traffic lands.
 // Two views over one model: a zoomable "galaxy" of many clusters (canvas) and a left-to-right
 // "flow" of a single cluster (SVG). Layers: entry point → ingress → service → workload → pod.
-import { api, esc } from '/static/common.js';
+import { api } from '/static/common.js';
+import { html, mount, unmount, useState, useLayoutEffect } from '/static/ui.js';
 
 const LAYER = { cluster: 0, controller: 1, gateway: 1, lb: 1, nodeport: 1, ingress: 2, service: 3, workload: 4, pod: 5 };
 const KLABEL = { cluster: 'Cluster', controller: 'Ingress controller', gateway: 'Gateway', lb: 'LoadBalancer service', nodeport: 'NodePort service', ingress: 'Ingress', service: 'Service', workload: 'Workload', pod: 'Pod', source: 'Traffic source' };
@@ -35,8 +36,12 @@ function attachAlerts(clusters, alerts) {
     for (const n of c.nodes) n.asev = (n.alerts || []).reduce((m, a) => (SEV_RANK[a.severity] > (SEV_RANK[m] || 0) ? a.severity : m), '');
   }
 }
-const alertLines = (list, max = 4) => list.slice().sort((a, b) => SEV_RANK[b.severity] - SEV_RANK[a.severity]).slice(0, max)
-  .map((a) => `<span style="color:${SEV[a.severity]}">● ${esc(a.title)}</span>`).join('<br>') + (list.length > max ? `<br><span style="opacity:.7">+${list.length - max} more</span>` : '');
+// joinBr puts a line break between parts (text or Preact nodes).
+const joinBr = (parts) => parts.flatMap((p, i) => (i ? [html`<br />`, p] : [p]));
+const alertLines = (list, max = 4) => joinBr([
+  ...list.slice().sort((a, b) => SEV_RANK[b.severity] - SEV_RANK[a.severity]).slice(0, max).map((a) => html`<span style=${`color:${SEV[a.severity]}`}>● ${a.title}</span>`),
+  ...(list.length > max ? [html`<span style="opacity:.7">+${list.length - max} more</span>`] : []),
+]);
 const RING = [0, 190, 280, 365, 445, 515];
 // Kind labels: an "ingress" node is an Ingress or a Gateway API route.
 const kindLabel = (n) => n.kind === 'ingress' && n.rkind && n.rkind !== 'Ingress' ? n.rkind : n.pseudo && n.type === 'Gateway' ? 'Gateway (missing)' : KLABEL[n.kind];
@@ -177,46 +182,25 @@ function layoutGalaxy(clusters) {
 }
 
 // ---------- page ----------
+// The page is a Preact tree rendered into root by draw(). The galaxy is still painted on a canvas
+// every animation frame and both views pan and zoom without a re-render (the canvas and the flow's
+// transform group are elements Preact never changes); everything else (the bar, the flow's cards and
+// edges, the side panel, the legends, the tooltip) is redrawn from S whenever it changes.
 export function mountExposure(root, { clusters: scoped, params, onState, openResource }) {
   const S = {
     view: params.get('v') === 'flow' ? 'flow' : 'galaxy', depth: clamp(+params.get('d') || 4, 1, 5), lanes: new Set((params.get('open') || '').split(',').filter(Boolean)), lanesInit: params.has('open'),
     sel: null, related: null, collapsed: new Set(), expanded: new Set(), data: [], clusters: [], families: [], loaded: false,
+    summary: '', gnote: 'Loading exposure…', gnoteHidden: false, flowOn: false, flowBuilt: false,
   };
-  let destroyed = false, timer = null;
+  let destroyed = false, timer = null, loadSeq = 0;
   const cleanups = [];
   const on = (target, ev, fn, opts) => { target.addEventListener(ev, fn, opts); cleanups.push(() => target.removeEventListener(ev, fn, opts)); };
 
-  root.innerHTML = `
-    <div class="xp-bar">
-      <div class="xp-seg" data-role="views"><button data-v="galaxy">Galaxy</button><button data-v="flow">Flow</button></div>
-      <span class="xp-label">Depth</span>
-      <div class="xp-seg" data-role="depth">${DEPTHS.map(([l, d]) => `<button data-d="${d}" title="Show down to ${l.toLowerCase()} (key ${d})">${l}</button>`).join('')}</div>
-      <input class="input search" data-role="search" placeholder="Find host, service, pod, IP…  ⏎" autocomplete="off" spellcheck="false">
-      <span class="spacer" style="flex:1"></span><span class="muted" data-role="summary"></span>
-    </div>
-    <div class="xp-stage">
-      <div class="xp-views">
-        <div class="xp-view xp-galaxy" data-role="galaxy">
-          <canvas></canvas>
-          <div class="xp-crumb" data-role="crumb"></div>
-          <div class="xp-zoom"><button data-z="in" title="Zoom in">+</button><button data-z="out" title="Zoom out">−</button><button data-z="fit" title="Fit all (F)">⤢</button></div>
-          <div class="xp-legend" data-role="glegend"></div>
-          <div class="xp-note" data-role="gnote">Loading exposure…</div>
-        </div>
-        <div class="xp-view xp-flow" data-role="flow">
-          <svg><g></g></svg>
-          <div class="xp-zoom"><button data-fz="in">+</button><button data-fz="out">−</button><button data-fz="fit">⤢</button></div>
-          <div class="xp-legend" data-role="flegend"></div>
-          <div class="xp-note" data-role="fnote" hidden></div>
-        </div>
-      </div>
-      <aside class="xp-panel" data-role="panel"></aside>
-    </div>`;
-  const $ = (r) => root.querySelector(`[data-role=${r}]`);
+  // The tooltip lives on <body> so it can float over the whole page; it's a small Preact root of its own.
   const tip = document.createElement('div');
   tip.className = 'xp-tip';
   document.body.appendChild(tip);
-  cleanups.push(() => tip.remove());
+  cleanups.push(() => { unmount(tip); tip.remove(); });
 
   const saveState = () => onState?.({ v: S.view === 'flow' ? 'flow' : '', d: S.depth === 4 ? '' : String(S.depth), open: S.view === 'flow' ? [...S.lanes].join(',') : '' });
   const allNodes = () => S.clusters.flatMap((c) => c.nodes);
@@ -254,12 +238,12 @@ export function mountExposure(root, { clusters: scoped, params, onState, openRes
     S.sel = n; S.related = n ? relatedSet(n) : null;
     if (n && n.kind === 'pod' && S.depth < 4) setDepth(4, false);
     else if (n && n.kind !== 'pod' && LAYER[n.kind] > S.depth) setDepth(LAYER[n.kind], false);
-    renderPanel();
     if (S.view === 'flow') {
       if (n && !S.lanes.has(S.clusters[n.ci].name)) { S.lanes.add(S.clusters[n.ci].name); saveState(); }
       buildFlow(false);
       if (opts.reveal && n) flowReveal(n);
     } else {
+      draw();
       if (opts.fly && n) flyTo(n);
       gDirty();
     }
@@ -267,6 +251,7 @@ export function mountExposure(root, { clusters: scoped, params, onState, openRes
 
   // ---------- data ----------
   async function load() {
+    const seq = ++loadSeq;
     let data, alerts;
     try {
       [data, alerts] = await Promise.all([
@@ -274,10 +259,11 @@ export function mountExposure(root, { clusters: scoped, params, onState, openRes
         api('/api/alerts?' + new URLSearchParams({ scope: 'pending', limit: '3000', cluster: scoped.join(',') })).catch(() => []),
       ]);
     } catch (e) {
-      if (!destroyed) $('gnote').textContent = 'Could not load exposure: ' + e.message;
+      if (!destroyed && seq === loadSeq) { S.gnote = 'Could not load exposure: ' + e.message; draw(); }
       return;
     }
-    if (destroyed) return;
+    // A refresh that was overtaken by a newer one, or that lands after the page closed, is dropped.
+    if (destroyed || seq !== loadSeq) return;
     const selKey = S.sel && [S.clusters[S.sel.ci]?.name, S.sel.key];
     S.data = data.filter((c) => !scoped.length || scoped.includes(c.cluster)).sort((a, b) => a.cluster.localeCompare(b.cluster));
     S.clusters = S.data.map(buildCluster);
@@ -285,28 +271,30 @@ export function mountExposure(root, { clusters: scoped, params, onState, openRes
     S.families = layoutGalaxy(S.clusters);
     const tot = S.clusters.reduce((a, c) => { for (const k in c.stats) a[k] = (a[k] || 0) + c.stats[k]; return a; }, {});
     const waiting = S.clusters.filter((c) => c.status !== 'ok').length;
-    $('summary').textContent = S.clusters.length ? `${S.clusters.length} clusters · ${tot.entries} entry points · ${tot.ing} ingresses · ${tot.hosts} hosts · ${tot.pods} exposed pods${waiting ? ` · ${waiting} not synced yet` : ''}` : '';
+    S.summary = S.clusters.length ? `${S.clusters.length} clusters · ${tot.entries} entry points · ${tot.ing} ingresses · ${tot.hosts} hosts · ${tot.pods} exposed pods${waiting ? ` · ${waiting} not synced yet` : ''}` : '';
     if (!S.lanesInit) { // first load: open every lane for a small selection, else just the first that exposes something
       S.lanesInit = true;
       const exposing = S.clusters.filter((c) => c.stats.entries);
       (S.clusters.length <= 3 ? exposing : exposing.slice(0, 1)).forEach((c) => S.lanes.add(c.name));
     }
-    $('gnote').hidden = !!S.clusters.length;
-    $('gnote').textContent = 'No connected clusters in this selection yet.';
+    S.gnoteHidden = !!S.clusters.length;
+    S.gnote = 'No connected clusters in this selection yet.';
     if (selKey) {
       const ci = S.clusters.findIndex((c) => c.name === selKey[0]);
       const n = ci >= 0 && S.clusters[ci].nodes.find((x) => x.key === selKey[1]);
       S.sel = n || null; S.related = n ? relatedSet(n) : null;
-      renderPanel();
     }
+    const fitF = S.view === 'flow' && !S.flowBuilt;
+    if (S.view === 'flow') S.flowOn = true;
+    draw();
     if (!S.loaded) { S.loaded = true; resize(); vw = fitAllView(); }
-    if (S.view === 'flow') buildFlow(!S.flowBuilt);
+    if (fitF) fitFlow();
     gDirty();
   }
 
   // ---------- galaxy ----------
-  const gEl = $('galaxy'), cv = gEl.querySelector('canvas'), ctx = cv.getContext('2d');
   let W = 0, H = 0, DPR = 1, vw = { k: .05, x: 0, y: 0 }, anim = null, dirty = true;
+  let gEl = null, cv = null, ctx = null; // set after the first draw
   const stars = Array.from({ length: 380 }, () => ({ x: Math.random(), y: Math.random(), r: Math.random() * 1.1 + .2, a: Math.random() * .6 + .15, p: Math.random() * .04 + .005 }));
   const gDirty = () => { dirty = true; };
   function resize() {
@@ -472,8 +460,12 @@ export function mountExposure(root, { clusters: scoped, params, onState, openRes
         ctx.globalAlpha = 1;
       }
     }
+    // The breadcrumb follows the zoom; it only re-renders when what it says changes.
     const focus = S.sel ? S.clusters[S.sel.ci] : nearestCluster();
-    $('crumb').innerHTML = `<a data-c="all">All clusters</a>${focus && vw.k > .12 ? ` › <a data-c="${S.clusters.indexOf(focus)}">${esc(focus.name)}</a>` : ''}${S.sel && S.sel.kind !== 'cluster' ? ` › ${esc(S.sel.name)}` : ''}<span style="color:#6f7ca8"> · ${Math.round(vw.k * 100)}%</span>`;
+    setCrumb({
+      focus: focus && vw.k > .12 ? S.clusters.indexOf(focus) : -1, focusName: focus?.name || '',
+      selName: S.sel && S.sel.kind !== 'cluster' ? S.sel.name : '', pct: Math.round(vw.k * 100),
+    });
   }
   function nearestCluster() {
     const cx = (W / 2 - vw.x) / vw.k, cy = (H / 2 - vw.y) / vw.k;
@@ -507,10 +499,11 @@ export function mountExposure(root, { clusters: scoped, params, onState, openRes
     if (e.ctrlKey || mouseWheel) zoomFn(e.clientX - r.left, e.clientY - r.top, Math.exp(-e.deltaY * (e.ctrlKey ? .012 : .0022)));
     else panFn(-e.deltaX, -e.deltaY);
   }
-  on(gEl, 'wheel', (e) => { anim = null; wheel(e, zoomAt, (dx, dy) => { vw.x += dx; vw.y += dy; gDirty(); }); }, { passive: false });
+  // The canvas pointer handlers. The "drag" class is set directly on the view: Preact never changes
+  // that element's class while a drag can be under way (only switching views does).
   let gdrag = null;
-  on(cv, 'pointerdown', (e) => { anim = null; gdrag = { x: e.clientX, y: e.clientY, vx: vw.x, vy: vw.y, moved: false }; cv.setPointerCapture(e.pointerId); });
-  on(cv, 'pointermove', (e) => {
+  const gPointerDown = (e) => { anim = null; gdrag = { x: e.clientX, y: e.clientY, vx: vw.x, vy: vw.y, moved: false }; cv.setPointerCapture(e.pointerId); };
+  const gPointerMove = (e) => {
     const r = cv.getBoundingClientRect();
     if (gdrag) {
       const dx = e.clientX - gdrag.x, dy = e.clientY - gdrag.y;
@@ -520,46 +513,56 @@ export function mountExposure(root, { clusters: scoped, params, onState, openRes
     const n = hit(e.clientX - r.left, e.clientY - r.top);
     cv.style.cursor = n ? 'pointer' : '';
     n ? showTip(n, e.clientX, e.clientY) : hideTip();
-  });
-  on(cv, 'pointerup', (e) => {
+  };
+  const gPointerUp = (e) => {
     gEl.classList.remove('drag');
     if (gdrag && !gdrag.moved) {
       const r = cv.getBoundingClientRect(), n = hit(e.clientX - r.left, e.clientY - r.top);
       select(n, { fly: !!n && n.kind === 'cluster' && vw.k < .25 });
     }
     gdrag = null;
-  });
-  on(cv, 'dblclick', (e) => { const r = cv.getBoundingClientRect(), n = hit(e.clientX - r.left, e.clientY - r.top); if (n) select(n, { fly: true }); else zoomAt(e.clientX - r.left, e.clientY - r.top, 2); });
-  on(cv, 'pointerleave', () => hideTip());
-  gEl.querySelector('[data-z=in]').onclick = () => zoomAt(W / 2, H / 2, 1.6);
-  gEl.querySelector('[data-z=out]').onclick = () => zoomAt(W / 2, H / 2, 1 / 1.6);
-  gEl.querySelector('[data-z=fit]').onclick = () => animateTo(fitAllView());
-  $('crumb').onclick = (e) => {
-    const c = e.target.dataset?.c;
-    if (c === 'all') { select(null); animateTo(fitAllView()); } else if (c != null) select(S.clusters[+c].root, { fly: true });
   };
+  const gDblClick = (e) => { const r = cv.getBoundingClientRect(), n = hit(e.clientX - r.left, e.clientY - r.top); if (n) select(n, { fly: true }); else zoomAt(e.clientX - r.left, e.clientY - r.top, 2); };
+
+  // Breadcrumb: its own small component, so the per-frame zoom readout doesn't redraw the page.
+  let crumb = null, crumbKey = '', crumbSet = null;
+  function setCrumb(c) {
+    const key = JSON.stringify(c);
+    if (key === crumbKey) return;
+    crumbKey = key; crumb = c;
+    crumbSet?.(c);
+  }
+  function Crumb() {
+    const [c, set] = useState(crumb);
+    useLayoutEffect(() => { crumbSet = set; set(crumb); return () => { crumbSet = null; }; }, []);
+    if (!c) return html`<div class="xp-crumb" data-role="crumb"></div>`;
+    return html`<div class="xp-crumb" data-role="crumb"><a data-c="all" onClick=${() => { select(null); animateTo(fitAllView()); }}>All clusters</a>${c.focus >= 0 ? html` › <a data-c=${c.focus} onClick=${() => { const cl = S.clusters[c.focus]; if (cl) select(cl.root, { fly: true }); }}>${c.focusName}</a>` : ''}${c.selName ? ` › ${c.selName}` : ''}<span style="color:#6f7ca8"> · ${c.pct}%</span></div>`;
+  }
 
   // ---------- tooltip ----------
   function summary(n) {
     switch (n.kind) {
       case 'cluster': {
         const s = S.clusters[n.ci].stats;
-        if (n.status !== 'ok') return n.status === 'error' ? `unreachable${n.error ? ': ' + esc(n.error.slice(0, 120)) : ''}` : 'still syncing';
-        return `${s.ctrl} controller${s.gw ? ` · ${s.gw} gateway` : ''} · ${s.lb} LB · ${s.np} NodePort<br>${s.ing} ingresses · ${s.hosts} hosts · ${s.svc} services<br>${s.wl} workloads · ${s.pods} exposed pods`;
+        if (n.status !== 'ok') return n.status === 'error' ? `unreachable${n.error ? ': ' + n.error.slice(0, 120) : ''}` : 'still syncing';
+        return joinBr([`${s.ctrl} controller${s.gw ? ` · ${s.gw} gateway` : ''} · ${s.lb} LB · ${s.np} NodePort`, `${s.ing} ingresses · ${s.hosts} hosts · ${s.svc} services`, `${s.wl} workloads · ${s.pods} exposed pods`]);
       }
-      case 'controller': return n.pseudo ? `${esc(n.ctrl || 'unknown controller')}<br>${n.children.length} ingresses` : `${esc(n.ctrl)} · ${esc(n.ip.join(', ') || 'no address')}<br>${n.children.filter((k) => k.kind === 'ingress').length} ingresses · pods ${n.ready}/${n.total}`;
-      case 'gateway': return `${esc(n.ctrl)} · ${esc(n.ip.join(', ') || 'no address')}<br>${esc(n.ports.join(', '))}<br>${n.children.filter((k) => k.kind === 'ingress').length} routes · pods ${n.ready}/${n.total}`;
-      case 'lb': case 'nodeport': return `${esc(n.ns)} · ${esc(n.ip.join(', ') || n.type)}${n.internal ? ' (internal)' : ''}<br>${esc(n.ports.join(', '))}`;
-      case 'ingress': { const rs = routesOf(n); return `${esc(n.ns)} · ${n.rkind !== 'Ingress' ? esc(n.rkind) : `class ${esc(n.cls || 'default')}`}${n.tls ? ' · TLS' : ''}<br>${rs.slice(0, 8).map((r) => `${esc(r.r)} → ${esc(r.svc)}`).join('<br>')}${rs.length > 8 ? `<br>+${rs.length - 8} more` : ''}`; }
-      case 'service': return `${esc(n.ns)} · ${esc(n.type)} · ${esc(n.ports.join(', '))}`;
-      case 'workload': return `${esc(n.wkind)} · ${esc(n.ns)}<br>pods ${n.ready}/${n.total} ready`;
-      case 'pod': return `${esc(n.status)}${n.restarts ? ` · ${n.restarts} restarts` : ''}<br>${esc(n.node || '')} ${esc(n.ip || '')}`;
-      case 'source': return esc(n.sub);
+      case 'controller': return n.pseudo ? joinBr([n.ctrl || 'unknown controller', `${n.children.length} ingresses`]) : joinBr([`${n.ctrl} · ${n.ip.join(', ') || 'no address'}`, `${n.children.filter((k) => k.kind === 'ingress').length} ingresses · pods ${n.ready}/${n.total}`]);
+      case 'gateway': return joinBr([`${n.ctrl} · ${n.ip.join(', ') || 'no address'}`, n.ports.join(', '), `${n.children.filter((k) => k.kind === 'ingress').length} routes · pods ${n.ready}/${n.total}`]);
+      case 'lb': case 'nodeport': return joinBr([`${n.ns} · ${n.ip.join(', ') || n.type}${n.internal ? ' (internal)' : ''}`, n.ports.join(', ')]);
+      case 'ingress': {
+        const rs = routesOf(n);
+        return joinBr([`${n.ns} · ${n.rkind !== 'Ingress' ? n.rkind : `class ${n.cls || 'default'}`}${n.tls ? ' · TLS' : ''}`, ...rs.slice(0, 8).map((r) => `${r.r} → ${r.svc}`), ...(rs.length > 8 ? [`+${rs.length - 8} more`] : [])]);
+      }
+      case 'service': return `${n.ns} · ${n.type} · ${n.ports.join(', ')}`;
+      case 'workload': return joinBr([`${n.wkind} · ${n.ns}`, `pods ${n.ready}/${n.total} ready`]);
+      case 'pod': return joinBr([`${n.status}${n.restarts ? ` · ${n.restarts} restarts` : ''}`, `${n.node || ''} ${n.ip || ''}`]);
+      case 'source': return n.sub;
     }
     return '';
   }
   function showTip(n, x, y) {
-    tip.innerHTML = `<b>${esc(n.name)}</b><span class="m">${kindLabel(n)}</span><br>${summary(n)}${n.issue ? `<br><span style="color:#f87171">⚠ ${esc(n.issue)}</span>` : ''}${n.alerts?.length ? `<br>${alertLines(n.alerts)}` : ''}`;
+    mount(tip, html`<b>${n.name}</b><span class="m">${kindLabel(n)}</span><br />${summary(n)}${n.issue ? html`<br /><span style="color:#f87171">⚠ ${n.issue}</span>` : null}${n.alerts?.length ? html`<br />${alertLines(n.alerts)}` : null}`);
     tip.style.display = 'block';
     const r = tip.getBoundingClientRect();
     tip.style.left = Math.min(x + 14, innerWidth - r.width - 8) + 'px';
@@ -568,9 +571,13 @@ export function mountExposure(root, { clusters: scoped, params, onState, openRes
   const hideTip = () => { tip.style.display = 'none'; };
 
   // ---------- side panel ----------
-  const dot = (n) => `<i style="background:${cssColor(n)}"></i>`;
-  const li = (n, extra = '') => `<div class="xp-li" data-ci="${n.ci}" data-key="${esc(n.key)}">${dot(n)}<span>${esc(label(n))}</span><em>${extra}</em></div>`;
-  const healthPill = (h) => `<span class="pill ${h}">${({ ok: 'healthy', warn: 'degraded', bad: 'down', neutral: 'done' })[h]}</span>`;
+  const dot = (n) => html`<i style=${`background:${cssColor(n)}`}></i>`;
+  // A row jumps to its object; it's looked up by key so a row from before a refresh finds the fresh node.
+  const li = (n, extra = '') => html`<div key=${nk(n)} class="xp-li" data-ci=${n.ci} data-key=${n.key} onClick=${() => {
+    const m = S.clusters[n.ci]?.nodes.find((x) => x.key === n.key);
+    if (m) select(m, { fly: true, reveal: true });
+  }}>${dot(n)}<span>${label(n)}</span><em>${extra}</em></div>`;
+  const healthPill = (h) => html`<span class=${`pill ${h}`}>${({ ok: 'healthy', warn: 'degraded', bad: 'down', neutral: 'done' })[h]}</span>`;
   function pathsTo(n) {
     const out = [];
     const walk = (x, chain) => { if (out.length > 12) return; if (x.kind === 'cluster') { out.push(chain); return; } x.parents.forEach((p) => { if (!(p.sel && chain[0]?.kind === 'pod' && !p.sel.has(chain[0]))) walk(p, [x, ...chain]); }); };
@@ -586,90 +593,80 @@ export function mountExposure(root, { clusters: scoped, params, onState, openRes
     if ((n.kind === 'service' && !n.issue?.includes('not found')) || n.kind === 'lb' || n.kind === 'nodeport' || (n.kind === 'controller' && !n.pseudo)) return ['services', { cluster: c, namespace: n.ns, name: n.name }];
     return null;
   }
-  function renderPanel() {
-    const p = $('panel'), n = S.sel;
-    const was = p.classList.contains('on');
-    if (!n) { p.classList.remove('on'); if (was) requestAnimationFrame(resize); return; }
+  function togglePods(n) {
+    S.expanded.has(nk(n)) ? S.expanded.delete(nk(n)) : S.expanded.add(nk(n));
+    S.view === 'flow' ? buildFlow(false) : (draw(), gDirty());
+  }
+  function panelBody(n) {
     const c = S.clusters[n.ci];
-    let dl = `<dt>Cluster</dt><dd>${esc(c.name)}</dd>`;
-    if (n.ns) dl += `<dt>Namespace</dt><dd>${esc(n.ns)}</dd>`;
-    if (n.type && !['workload', 'pod'].includes(n.kind)) dl += `<dt>Type</dt><dd>${esc(n.type)}${n.internal ? ' · internal' : ''}</dd>`;
-    if (n.ip?.length && n.kind !== 'pod') dl += `<dt>Address</dt><dd class="mono">${n.ip.map(esc).join('<br>')}</dd>`;
-    if (n.ports?.length) dl += `<dt>Ports</dt><dd class="mono">${n.ports.map(esc).join('<br>')}</dd>`;
-    if (n.ctrl) dl += `<dt>Controller</dt><dd>${esc(n.ctrl)}</dd>`;
-    if (n.kind === 'ingress') dl += `${n.rkind === 'Ingress' ? `<dt>Class</dt><dd>${esc(n.cls || 'default')}</dd>` : `<dt>Kind</dt><dd>${esc(n.rkind)}</dd>`}<dt>TLS</dt><dd>${n.tls ? 'yes' : 'no'}</dd>`;
-    if (n.total != null && !n.pseudo) dl += `<dt>Pods</dt><dd>${n.ready}/${n.total} ready ${healthPill(n.total === 0 ? 'bad' : n.ready < n.total ? 'warn' : 'ok')}</dd>`;
-    if (n.wkind) dl += `<dt>Kind</dt><dd>${esc(n.wkind)}</dd>`;
-    if (n.kind === 'pod') dl += `<dt>Status</dt><dd>${esc(n.status)} ${healthPill(health(n))}</dd><dt>Restarts</dt><dd>${n.restarts}</dd>${n.node ? `<dt>Node</dt><dd>${esc(n.node)}</dd>` : ''}${n.ip ? `<dt>Pod IP</dt><dd class="mono">${esc(n.ip)}</dd>` : ''}`;
+    const dl = [];
+    const row = (t, d, cls) => dl.push(html`<dt>${t}</dt>`, html`<dd class=${cls}>${d}</dd>`);
+    row('Cluster', c.name);
+    if (n.ns) row('Namespace', n.ns);
+    if (n.type && !['workload', 'pod'].includes(n.kind)) row('Type', `${n.type}${n.internal ? ' · internal' : ''}`);
+    if (n.ip?.length && n.kind !== 'pod') row('Address', joinBr(n.ip), 'mono');
+    if (n.ports?.length) row('Ports', joinBr(n.ports), 'mono');
+    if (n.ctrl) row('Controller', n.ctrl);
+    if (n.kind === 'ingress') { n.rkind === 'Ingress' ? row('Class', n.cls || 'default') : row('Kind', n.rkind); row('TLS', n.tls ? 'yes' : 'no'); }
+    if (n.total != null && !n.pseudo) row('Pods', html`${n.ready}/${n.total} ready ${healthPill(n.total === 0 ? 'bad' : n.ready < n.total ? 'warn' : 'ok')}`);
+    if (n.wkind) row('Kind', n.wkind);
+    if (n.kind === 'pod') {
+      row('Status', html`${n.status} ${healthPill(health(n))}`);
+      row('Restarts', n.restarts);
+      if (n.node) row('Node', n.node);
+      if (n.ip) row('Pod IP', n.ip, 'mono');
+    }
     if (n.kind === 'cluster') {
       const s = c.stats;
-      dl += c.status === 'ok'
-        ? `<dt>Entry pts</dt><dd>${s.ctrl} controller${s.gw ? ` · ${s.gw} gateway` : ''} · ${s.lb} LB · ${s.np} NodePort</dd><dt>Ingresses</dt><dd>${s.ing} (${s.hosts} hosts)</dd><dt>Workloads</dt><dd>${s.wl} · ${s.pods} exposed pods of ${n.pods}</dd>`
-        : `<dt>Status</dt><dd>${n.status === 'error' ? 'unreachable' : 'syncing'}${n.error ? `<br><small>${esc(n.error)}</small>` : ''}</dd>`;
+      if (c.status === 'ok') {
+        row('Entry pts', `${s.ctrl} controller${s.gw ? ` · ${s.gw} gateway` : ''} · ${s.lb} LB · ${s.np} NodePort`);
+        row('Ingresses', `${s.ing} (${s.hosts} hosts)`);
+        row('Workloads', `${s.wl} · ${s.pods} exposed pods of ${n.pods}`);
+      } else row('Status', html`${n.status === 'error' ? 'unreachable' : 'syncing'}${n.error ? html`<br /><small>${n.error}</small>` : null}`);
     }
     const target = resourceTarget(n);
-    let html = `<button class="close" data-act="close" aria-label="Close">✕</button><div class="kind" style="color:${cssColor(n)}">${n.pseudo && n.type !== 'Gateway' ? 'Ingress class' : kindLabel(n)}</div><h2>${esc(n.name)}</h2>`;
-    if (n.issue) html += `<div class="pill bad" style="margin-top:6px">⚠ ${esc(n.issue)}</div>`;
-    if (n.note) html += `<div class="muted" style="margin-top:6px;font-size:12px">${esc(n.note)}</div>`;
     const alerts = n.kind === 'cluster' ? c.alerts || [] : n.alerts || [];
-    html += `<dl>${dl}</dl><div class="actions">
-      ${target ? '<button class="btn primary" data-act="open">Open details</button>' : ''}
-      ${S.view === 'galaxy' ? '<button class="btn" data-act="flow">Flow view</button><button class="btn" data-act="fly">Zoom to</button>' : '<button class="btn" data-act="galaxy">Show in galaxy</button>'}
-      ${n.kind === 'workload' && S.depth < 5 ? `<button class="btn" data-act="pods">${S.expanded.has(nk(n)) ? 'Hide pods' : 'Pin pods'}</button>` : ''}
-    </div>`;
-    if (alerts.length) html += `<h3>Alerts (${alerts.length})</h3>` + alerts.slice().sort((a, b) => SEV_RANK[b.severity] - SEV_RANK[a.severity]).slice(0, 30)
-      .map((a) => `<div class="xp-alert"><i style="background:${SEV[a.severity]}"></i><div><b>${esc(a.title)}</b>${a.kind && n.kind === 'cluster' ? `<span class="muted"> · ${esc(a.kind)} ${esc(a.name || '')}</span>` : ''}${a.detail ? `<div class="muted">${esc(a.detail.slice(0, 160))}</div>` : ''}</div></div>`).join('')
-      + (alerts.length > 30 ? `<div class="muted">+${alerts.length - 30} more on the Alerts page</div>` : '');
-    if (n.kind === 'ingress') html += `<h3>Routes (${routeCount(n)})</h3>` + routesOf(n).map((r) => `<div class="xp-route">${n.tls ? 'https' : 'http'}://${esc(r.r)} <span style="opacity:.6">→ ${esc(r.svc)}</span></div>`).join('');
-    if (n.routes?.length) html += '<h3>Routes into this service</h3>' + n.routes.slice(0, 30).map((r) => `<div class="xp-route">${esc(r.r)} <span style="opacity:.6">← ${esc(r.ingName)}</span></div>`).join('');
-    if (LAYER[n.kind] >= 2) {
-      const ps = pathsTo(n);
-      html += `<h3>How traffic reaches it (${ps.length})</h3>` + ps.map((ch) => `<div class="xp-route">${ch.map((x) => esc(label(x))).join(' → ')}</div>`).join('');
-    }
-    if (n.children.length) {
-      const head = { cluster: 'Entry points', controller: 'Ingresses', gateway: 'Routes', ingress: 'Backend services', workload: 'Pods' }[n.kind] || 'Workloads';
-      const extra = (k) => k.kind === 'workload' ? `${k.ready}/${k.total}` : k.kind === 'pod' ? esc(k.status) : k.kind === 'ingress' ? `${k.rkind !== 'Ingress' ? k.rkind + ' · ' : ''}${k.children.length} svc` : LAYER[k.kind] === 1 ? (k.pseudo ? 'class' : k.kind === 'controller' ? 'ingress' : k.kind === 'gateway' ? 'gateway' : k.kind === 'lb' ? 'LB' : 'NodePort') : '';
-      html += `<h3>${head} (${n.children.length})</h3>` + n.children.slice(0, 100).map((k) => li(k, extra(k))).join('');
-    }
-    if (n.parents.length && n.parents[0].kind !== 'cluster') html += `<h3>${n.kind === 'pod' ? 'Workload' : 'Exposed by'} (${n.parents.length})</h3>` + n.parents.map((k) => li(k)).join('');
-    p.innerHTML = html;
-    p.classList.add('on');
-    p.onclick = (e) => {
-      const row = e.target.closest('.xp-li');
-      if (row) { const m = S.clusters[+row.dataset.ci].nodes.find((x) => x.key === row.dataset.key); if (m) select(m, { fly: true, reveal: true }); return; }
-      const act = e.target.closest('[data-act]')?.dataset.act;
-      if (act === 'close') select(null);
-      if (act === 'open' && target) openResource(target[0], target[1]);
-      if (act === 'fly') flyTo(n);
-      if (act === 'flow') { S.lanes.add(c.name); setView('flow'); select(n, { reveal: true }); }
-      if (act === 'galaxy') { setView('galaxy'); select(n, { fly: true }); }
-      if (act === 'pods') { S.expanded.has(nk(n)) ? S.expanded.delete(nk(n)) : S.expanded.add(nk(n)); renderPanel(); S.view === 'flow' ? buildFlow(false) : gDirty(); }
-    };
-    if (!was) requestAnimationFrame(resize);
+    const ps = LAYER[n.kind] >= 2 ? pathsTo(n) : null;
+    const childHead = { cluster: 'Entry points', controller: 'Ingresses', gateway: 'Routes', ingress: 'Backend services', workload: 'Pods' }[n.kind] || 'Workloads';
+    const extra = (k) => k.kind === 'workload' ? `${k.ready}/${k.total}` : k.kind === 'pod' ? k.status : k.kind === 'ingress' ? `${k.rkind !== 'Ingress' ? k.rkind + ' · ' : ''}${k.children.length} svc` : LAYER[k.kind] === 1 ? (k.pseudo ? 'class' : k.kind === 'controller' ? 'ingress' : k.kind === 'gateway' ? 'gateway' : k.kind === 'lb' ? 'LB' : 'NodePort') : '';
+    return html`
+      <button class="close" data-act="close" aria-label="Close" onClick=${() => select(null)}>✕</button><div class="kind" style=${`color:${cssColor(n)}`}>${n.pseudo && n.type !== 'Gateway' ? 'Ingress class' : kindLabel(n)}</div><h2>${n.name}</h2>
+      ${n.issue ? html`<div class="pill bad" style="margin-top:6px">⚠ ${n.issue}</div>` : null}
+      ${n.note ? html`<div class="muted" style="margin-top:6px;font-size:12px">${n.note}</div>` : null}
+      <dl>${dl}</dl><div class="actions">
+        ${target ? html`<button class="btn primary" data-act="open" onClick=${() => openResource(target[0], target[1])}>Open details</button>` : null}
+        ${S.view === 'galaxy'
+          ? html`<button class="btn" data-act="flow" onClick=${() => { S.lanes.add(c.name); setView('flow'); select(n, { reveal: true }); }}>Flow view</button><button class="btn" data-act="fly" onClick=${() => flyTo(n)}>Zoom to</button>`
+          : html`<button class="btn" data-act="galaxy" onClick=${() => { setView('galaxy'); select(n, { fly: true }); }}>Show in galaxy</button>`}
+        ${n.kind === 'workload' && S.depth < 5 ? html`<button class="btn" data-act="pods" onClick=${() => togglePods(n)}>${S.expanded.has(nk(n)) ? 'Hide pods' : 'Pin pods'}</button>` : null}
+      </div>
+      ${alerts.length > 0 ? html`<h3>Alerts (${alerts.length})</h3>${alerts.slice().sort((a, b) => SEV_RANK[b.severity] - SEV_RANK[a.severity]).slice(0, 30).map((a, i) => html`<div key=${a.id ?? i} class="xp-alert"><i style=${`background:${SEV[a.severity]}`}></i><div><b>${a.title}</b>${a.kind && n.kind === 'cluster' ? html`<span class="muted"> · ${a.kind} ${a.name || ''}</span>` : null}${a.detail ? html`<div class="muted">${a.detail.slice(0, 160)}</div>` : null}</div></div>`)}${alerts.length > 30 ? html`<div class="muted">+${alerts.length - 30} more on the Alerts page</div>` : null}` : null}
+      ${n.kind === 'ingress' ? html`<h3>Routes (${routeCount(n)})</h3>${routesOf(n).map((r) => html`<div class="xp-route">${n.tls ? 'https' : 'http'}://${r.r} <span style="opacity:.6">→ ${r.svc}</span></div>`)}` : null}
+      ${n.routes?.length > 0 ? html`<h3>Routes into this service</h3>${n.routes.slice(0, 30).map((r) => html`<div class="xp-route">${r.r} <span style="opacity:.6">← ${r.ingName}</span></div>`)}` : null}
+      ${ps ? html`<h3>How traffic reaches it (${ps.length})</h3>${ps.map((ch) => html`<div class="xp-route">${ch.map((x) => label(x)).join(' → ')}</div>`)}` : null}
+      ${n.children.length > 0 ? html`<h3>${childHead} (${n.children.length})</h3>${n.children.slice(0, 100).map((k) => li(k, extra(k)))}` : null}
+      ${n.parents.length && n.parents[0].kind !== 'cluster' ? html`<h3>${n.kind === 'pod' ? 'Workload' : 'Exposed by'} (${n.parents.length})</h3>${n.parents.map((k) => li(k))}` : null}`;
   }
 
   // ---------- flow ----------
-  const fEl = $('flow'), fsvg = fEl.querySelector('svg'), fg = fsvg.querySelector('g');
   const NW = 236, NH = 56, GAP = 12, COLX = [0, 300, 600, 1040, 1340, 1640];
-  let fview = { k: 1, x: 30, y: 10 }, fnodes = [], fsize = { w: 0, h: 0 };
+  let fsvg = null, fg = null, fEl = null; // set after the first draw
+  let fview = { k: 1, x: 30, y: 10 }, fpos = new Map(), fsize = { w: 0, h: 0 };
+  // Pan and zoom only move this group, so they never re-render the flow.
   const applyF = () => fg.setAttribute('transform', `translate(${fview.x},${fview.y}) scale(${fview.k})`);
-  // Flow lays out every selected cluster as a lane, stacked top to bottom; lanes collapse to a header.
+  const open = (n) => n.kind === 'workload' ? (S.depth >= 5 ? !S.collapsed.has(nk(n)) : S.expanded.has(nk(n)) || S.sel === n) : !S.collapsed.has(nk(n));
+  // buildFlow redraws the flow from S, fitting it to the view on request.
   function buildFlow(fit) {
-    fg.innerHTML = ''; fnodes = [];
-    const note = $('fnote');
-    if (!S.clusters.length) { note.hidden = false; note.textContent = 'No clusters selected.'; renderLegends(); return; }
-    note.hidden = true;
-    S.flowBuilt = true;
-    const NS = 'http://www.w3.org/2000/svg';
-    const el = (tag, attrs, parent) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); parent?.appendChild(e); return e; };
-    const laneG = el('g', {}, fg), eg = el('g', {}, fg), ng = el('g', {}, fg), rg = el('g', {}, fg);
+    S.flowOn = true;
+    draw();
+    if (fit) fitFlow();
+  }
+  // Flow lays out every selected cluster as a lane, stacked top to bottom; lanes collapse to a header.
+  function layoutFlow() {
     const Y = new Map();
-    const xOf = (n) => COLX[n.kind === 'source' ? 0 : LAYER[n.kind]];
-    const open = (n) => n.kind === 'workload' ? (S.depth >= 5 ? !S.collapsed.has(nk(n)) : S.expanded.has(nk(n)) || S.sel === n) : !S.collapsed.has(nk(n));
     const LANE_H = 44;
-    let top = 0, deepest = 1, maxRight = 0;
+    let top = 0, deepest = 1;
     const lanes = [];
-
     for (const c of S.clusters) {
       const laneTop = top, ci = S.clusters.indexOf(c);
       const usable = c.status === 'ok' && c.stats.entries;
@@ -711,31 +708,22 @@ export function mountExposure(root, { clusters: scoped, params, onState, openRes
       for (const n of vis) deepest = Math.max(deepest, LAYER[n.kind]);
       lanes.at(-1).src = src; lanes.at(-1).vis = vis;
     }
-    for (const l of lanes) { // edges and nodes, once every lane has its rows
-      if (!l.isOpen) continue;
-      for (const s of l.src) for (const k of s.kids) edge(s, k);
-      for (const n of l.vis) if (open(n)) for (const k of n.children) if (l.vis.has(k)) edge(n, k);
-      l.src.forEach(draw);
-      l.vis.forEach(draw);
-    }
-    maxRight = COLX[deepest] + NW;
-    const heads = ['Traffic source', 'Entry point', 'Ingress', 'Service', 'Workload', 'Pod'];
-    for (const l of lanes) { // lane header: name, counts, collapse chevron
-      const c = l.c, s = c.stats;
-      const hg = el('g', { class: 'flane' + (l.usable ? '' : ' off'), transform: `translate(-12,${l.top})` }, laneG);
-      el('rect', { width: maxRight + 24, height: LANE_H - 8, rx: 9 }, hg);
-      el('text', { x: 14, y: 23, class: 'chev' }, hg).textContent = l.usable ? (l.isOpen ? '▾' : '▸') : '·';
-      el('text', { x: 30, y: 23, class: 'name' }, hg).textContent = c.name;
-      el('text', { x: 30 + c.name.length * 7.4 + 14, y: 23, class: 'meta' }, hg).textContent = c.status !== 'ok' ? (c.status === 'error' ? 'unreachable' : 'syncing…')
-        : !s.entries ? 'exposes nothing' : `${s.entries} entry · ${s.ing} ingress · ${s.hosts} hosts · ${s.pods} pods${s.issues ? ` · ⚠ ${s.issues}` : ''}`;
-      if (l.isOpen) for (let i = 1; i <= deepest; i++) el('text', { x: COLX[i] + 12, y: 23, class: 'xp-colhead', 'text-anchor': 'start' }, hg).textContent = i === 1 ? '' : heads[i];
-      if (l.usable) hg.addEventListener('click', (ev) => { ev.stopPropagation(); S.lanes.has(c.name) ? S.lanes.delete(c.name) : S.lanes.add(c.name); buildFlow(false); });
-    }
+    return { Y, lanes, deepest, top, LANE_H };
+  }
+  // flowGroups renders the layout as four layers (lane headers, edges, cards, route labels), in the
+  // order they were always drawn, so cards sit above edges and route labels above both.
+  function flowGroups() {
+    const { Y, lanes, deepest, top, LANE_H } = layoutFlow();
+    const xOf = (n) => COLX[n.kind === 'source' ? 0 : LAYER[n.kind]];
+    const rel = S.related;
+    const laneEls = [], edgeEls = [], nodeEls = [], routeEls = [];
+    fpos = new Map();
 
     function edge(a, b) {
       const x1 = xOf(a) + NW, y1 = Y.get(a) + NH / 2, x2 = xOf(b), y2 = Y.get(b) + NH / 2, mx = (x1 + x2) / 2;
-      const p = el('path', { d: `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`, class: 'fedge' + (b.dangling ? ' dangling' : '') }, eg);
-      p._a = a; p._b = b;
+      const lit = !rel || ((a.kind === 'source' || rel.has(a)) && rel.has(b));
+      const hl = (!lit ? ' dim' : '') + (rel && lit ? ' hot' : '');
+      edgeEls.push(html`<path key=${nk(a) + '>' + nk(b)} d=${`M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`} class=${'fedge' + (b.dangling ? ' dangling' : '') + hl} />`);
       if (a.kind === 'ingress' && b.kind === 'service') { // label the connector with the route(s) it carries
         const rs = b.routes.filter((r) => r.ing === a.key).map((r) => r.r);
         if (!rs.length) return;
@@ -744,26 +732,15 @@ export function mountExposure(root, { clusters: scoped, params, onState, openRes
         let t = short(rs[0]);
         if (t.length > 30) t = '…' + t.slice(-29);
         if (rs.length > 1) t += `  +${rs.length - 1}`;
-        const lg = el('g', { class: 'froute', transform: `translate(${x2 - 6},${y2 - 7})` }, rg);
-        lg._a = a; lg._b = b;
-        el('text', { x: 0, y: 0, 'text-anchor': 'end' }, lg).textContent = t;
-        el('title', {}, lg).textContent = rs.join('\n');
+        routeEls.push(html`<g key=${nk(a) + '>' + nk(b)} class=${'froute' + hl} transform=${`translate(${x2 - 6},${y2 - 7})`}><text x="0" y="0" text-anchor="end">${t}</text><title>${rs.join('\n')}</title></g>`);
       }
     }
-    function draw(n) {
+    function card(n) {
       const x = xOf(n), y = Y.get(n);
-      const g = el('g', { class: 'fnode', transform: `translate(${x},${y})` }, ng);
-      g._n = n;
-      el('rect', { class: 'card', width: NW, height: NH, rx: 10 }, g);
+      fpos.set(n, [x, y]);
       const col = n.kind === 'source' ? 'var(--k-source)' : cssColor(n);
-      el('rect', { x: 0, y: 0, width: 4, height: NH, rx: 2, fill: col }, g);
-      el('circle', { cx: 22, cy: NH / 2, r: 11, fill: col, 'fill-opacity': .16 }, g);
-      el('text', { x: 22, y: NH / 2 + 4, 'text-anchor': 'middle', style: `fill:${col};font-size:10.5px;font-weight:700` }, g).textContent =
-        ({ source: '◎', gateway: 'GW', controller: n.pseudo ? (n.type === 'Gateway' ? 'GW' : 'IC') : '⇄', lb: 'LB', nodeport: 'NP', ingress: '⌘', service: 'S', workload: '▣', pod: '●' })[n.kind];
       const title = label(n);
       const lines = wrap(title, n.kind === 'workload' ? 22 : 26, 2);
-      lines.forEach((l, i) => { el('text', { x: 40, y: (lines.length > 1 ? 17 : 22) + i * 15 }, g).textContent = l; });
-      if (lines.join('') !== title) el('title', {}, g).textContent = title;
       const sub = n.kind === 'source' ? n.sub
         : n.pseudo ? (n.type === 'Gateway' ? 'Gateway not found' : `${n.ctrl || 'controller not exposed'}`)
           : n.kind === 'controller' || n.kind === 'gateway' ? `${n.kind === 'gateway' ? n.ctrl.replace(/\/gatewayclass-controller$|^gateway\./g, '') : n.ctrl} · ${n.ip[0] || 'no address'}`
@@ -772,52 +749,72 @@ export function mountExposure(root, { clusters: scoped, params, onState, openRes
                 : n.kind === 'service' ? `${n.ns} · ${n.ports.map((p) => p.split('/')[0]).join(',')}`
                   : n.kind === 'pod' ? `${n.status}${n.restarts ? ` · ${n.restarts}↻` : ''} · ${n.node || ''}`
                     : `${n.wkind} · ${n.ns}`;
-      el('text', { x: 40, y: lines.length > 1 ? 47 : 40, class: 's' }, g).textContent = sub.length > 31 ? sub.slice(0, 30) + '…' : sub;
-      if (n.dangling && S.depth >= 4 && !n.children.length) { // red stub: this service points at nothing
-        const sg = el('g', { class: 'fdangle', transform: `translate(${NW},${NH / 2})` }, g);
-        el('path', { d: 'M0,0 H44' }, sg);
-        el('path', { d: 'M40,-4 L48,4 M48,-4 L40,4', class: 'x' }, sg);
-        el('title', {}, sg).textContent = n.issue;
-      }
-      if (n.issue) el('text', { x: NW - 14, y: 16, 'text-anchor': 'middle', style: 'fill:var(--bad);font-size:12px' }, g).textContent = '⚠';
-      if (n.asev) { // alert badge: severity colour, count
-        const ab = el('g', { transform: `translate(${n.issue ? NW - 32 : NW - 16},12)` }, g);
-        el('circle', { r: 7, fill: SEV[n.asev] }, ab);
-        el('text', { y: 3.5, 'text-anchor': 'middle', style: 'fill:#0b0e14;font-size:9.5px;font-weight:700' }, ab).textContent = String(n.alerts.length);
-        el('title', {}, ab).textContent = n.alerts.map((a) => `${a.severity}: ${a.title}`).join('\n');
-      }
+      const icon = ({ source: '◎', gateway: 'GW', controller: n.pseudo ? (n.type === 'Gateway' ? 'GW' : 'IC') : '⇄', lb: 'LB', nodeport: 'NP', ingress: '⌘', service: 'S', workload: '▣', pod: '●' })[n.kind];
+      let toggle = null;
       if (n.kind === 'workload') { // pod counter doubles as the expand toggle
         const expanded = open(n);
-        const pc = el('g', { class: 'fpods', transform: `translate(${NW - 26},${NH / 2})`, style: `color:${col}` }, g);
-        el('circle', { r: 15, fill: col, 'fill-opacity': expanded ? .3 : .15 }, pc);
-        el('text', { y: 4, 'text-anchor': 'middle', style: `fill:${col};font-size:11px;font-weight:700` }, pc).textContent = n.total === n.ready ? `×${n.total}` : `${n.ready}/${n.total}`;
-        el('title', {}, pc).textContent = expanded ? 'Hide pods' : 'Show pods';
-        pc.addEventListener('click', (ev) => {
+        const click = (ev) => {
           ev.stopPropagation();
           const key = nk(n);
           if (S.depth >= 5) S.collapsed.has(key) ? S.collapsed.delete(key) : S.collapsed.add(key);
           else if (S.expanded.has(key) || S.sel === n) { S.expanded.delete(key); if (S.sel === n) { select(null); return; } }
           else S.expanded.add(key);
           buildFlow(false);
-        });
+        };
+        toggle = html`<g class="fpods" transform=${`translate(${NW - 26},${NH / 2})`} style=${`color:${col}`} onClick=${click}>
+          <circle r="15" fill=${col} fill-opacity=${expanded ? .3 : .15} />
+          <text y="4" text-anchor="middle" style=${`fill:${col};font-size:11px;font-weight:700`}>${n.total === n.ready ? `×${n.total}` : `${n.ready}/${n.total}`}</text>
+          <title>${expanded ? 'Hide pods' : 'Show pods'}</title></g>`;
       } else if (n.kind !== 'source' && n.kind !== 'pod') {
         const hidden = n.children.filter((k) => LAYER[k.kind] <= S.depth).length;
         if (hidden) {
-          const tg = el('g', { class: 'ftog', transform: `translate(${NW},${NH / 2})` }, g);
-          el('circle', { r: 9 }, tg);
-          el('text', { y: 3.5, 'text-anchor': 'middle' }, tg).textContent = S.collapsed.has(nk(n)) ? '+' + hidden : '−';
-          tg.addEventListener('click', (ev) => { ev.stopPropagation(); const key = nk(n); S.collapsed.has(key) ? S.collapsed.delete(key) : S.collapsed.add(key); buildFlow(false); });
+          const click = (ev) => { ev.stopPropagation(); const key = nk(n); S.collapsed.has(key) ? S.collapsed.delete(key) : S.collapsed.add(key); buildFlow(false); };
+          toggle = html`<g class="ftog" transform=${`translate(${NW},${NH / 2})`} onClick=${click}><circle r="9" /><text y="3.5" text-anchor="middle">${S.collapsed.has(nk(n)) ? '+' + hidden : '−'}</text></g>`;
         }
       }
-      g.addEventListener('click', (ev) => { ev.stopPropagation(); if (fdrag?.moved || n.kind === 'source') return; select(n); });
-      g.addEventListener('mouseenter', (ev) => showTip(n, ev.clientX, ev.clientY));
-      g.addEventListener('mouseleave', hideTip);
-      fnodes.push(g);
+      const dim = !!rel && (n.kind === 'source' ? !n.kids.some((k) => rel.has(k)) : !rel.has(n));
+      nodeEls.push(html`<g key=${nk(n)} class=${'fnode' + (S.sel === n ? ' sel' : '') + (dim ? ' dim' : '')} transform=${`translate(${x},${y})`}
+          onClick=${(ev) => { ev.stopPropagation(); if (fdrag?.moved || n.kind === 'source') return; select(n); }}
+          onMouseEnter=${(ev) => showTip(n, ev.clientX, ev.clientY)} onMouseLeave=${hideTip}>
+        <rect class="card" width=${NW} height=${NH} rx="10" />
+        <rect x="0" y="0" width="4" height=${NH} rx="2" fill=${col} />
+        <circle cx="22" cy=${NH / 2} r="11" fill=${col} fill-opacity=${.16} />
+        <text x="22" y=${NH / 2 + 4} text-anchor="middle" style=${`fill:${col};font-size:10.5px;font-weight:700`}>${icon}</text>
+        ${lines.map((l, i) => html`<text x="40" y=${(lines.length > 1 ? 17 : 22) + i * 15}>${l}</text>`)}
+        ${lines.join('') !== title ? html`<title>${title}</title>` : null}
+        <text x="40" y=${lines.length > 1 ? 47 : 40} class="s">${sub.length > 31 ? sub.slice(0, 30) + '…' : sub}</text>
+        ${n.dangling && S.depth >= 4 && !n.children.length ? html`<g class="fdangle" transform=${`translate(${NW},${NH / 2})`}><path d="M0,0 H44" /><path d="M40,-4 L48,4 M48,-4 L40,4" class="x" /><title>${n.issue}</title></g>` : null}
+        ${n.issue ? html`<text x=${NW - 14} y="16" text-anchor="middle" style="fill:var(--bad);font-size:12px">⚠</text>` : null}
+        ${n.asev ? html`<g transform=${`translate(${n.issue ? NW - 32 : NW - 16},12)`}><circle r="7" fill=${SEV[n.asev]} /><text y="3.5" text-anchor="middle" style="fill:#0b0e14;font-size:9.5px;font-weight:700">${String(n.alerts.length)}</text><title>${n.alerts.map((a) => `${a.severity}: ${a.title}`).join('\n')}</title></g>` : null}
+        ${toggle}
+      </g>`);
+    }
+
+    for (const l of lanes) { // edges and nodes, once every lane has its rows
+      if (!l.isOpen) continue;
+      for (const s of l.src) for (const k of s.kids) edge(s, k);
+      for (const n of l.vis) if (open(n)) for (const k of n.children) if (l.vis.has(k)) edge(n, k);
+      l.src.forEach(card);
+      l.vis.forEach(card);
+    }
+    const maxRight = COLX[deepest] + NW;
+    const heads = ['Traffic source', 'Entry point', 'Ingress', 'Service', 'Workload', 'Pod'];
+    for (const l of lanes) { // lane header: name, counts, collapse chevron
+      const c = l.c, s = c.stats;
+      const toggleLane = (ev) => { ev.stopPropagation(); S.lanes.has(c.name) ? S.lanes.delete(c.name) : S.lanes.add(c.name); buildFlow(false); };
+      const cols = [];
+      if (l.isOpen) for (let i = 1; i <= deepest; i++) cols.push(html`<text x=${COLX[i] + 12} y="23" class="xp-colhead" text-anchor="start">${i === 1 ? '' : heads[i]}</text>`);
+      laneEls.push(html`<g key=${c.name} class=${'flane' + (l.usable ? '' : ' off')} transform=${`translate(-12,${l.top})`} onClick=${l.usable ? toggleLane : null}>
+        <rect width=${maxRight + 24} height=${LANE_H - 8} rx="9" />
+        <text x="14" y="23" class="chev">${l.usable ? (l.isOpen ? '▾' : '▸') : '·'}</text>
+        <text x="30" y="23" class="name">${c.name}</text>
+        <text x=${30 + c.name.length * 7.4 + 14} y="23" class="meta">${c.status !== 'ok' ? (c.status === 'error' ? 'unreachable' : 'syncing…')
+          : !s.entries ? 'exposes nothing' : `${s.entries} entry · ${s.ing} ingress · ${s.hosts} hosts · ${s.pods} pods${s.issues ? ` · ⚠ ${s.issues}` : ''}`}</text>
+        ${cols}
+      </g>`);
     }
     fsize = { w: maxRight + 30, h: top + 20 };
-    if (fit) fitFlow();
-    flowHighlight();
-    renderLegends();
+    return html`<g>${laneEls}</g><g>${edgeEls}</g><g>${nodeEls}</g><g>${routeEls}</g>`;
   }
   function fitFlow() {
     const r = fsvg.getBoundingClientRect();
@@ -828,73 +825,40 @@ export function mountExposure(root, { clusters: scoped, params, onState, openRes
     fview = { k, x: Math.max(24, (r.width - fsize.w * k) / 2), y: 10 };
     applyF();
   }
-  function flowHighlight() {
-    const rel = S.related;
-    for (const g of fnodes) {
-      const n = g._n;
-      g.classList.toggle('sel', S.sel === n);
-      g.classList.toggle('dim', !!rel && (n.kind === 'source' ? !n.kids.some((k) => rel.has(k)) : !rel.has(n)));
-    }
-    fg.querySelectorAll('.fedge, .froute').forEach((p) => {
-      const lit = !rel || ((p._a.kind === 'source' || rel.has(p._a)) && rel.has(p._b));
-      p.classList.toggle('dim', !lit); p.classList.toggle('hot', !!rel && lit);
-    });
-  }
   function flowReveal(n) {
-    const g = fnodes.find((x) => x._n === n);
-    if (!g) return;
+    const p = fpos.get(n);
+    if (!p) return;
     const r = fsvg.getBoundingClientRect();
-    const [, x, y] = g.getAttribute('transform').match(/translate\(([-\d.]+),([-\d.]+)\)/).map(Number);
+    const [x, y] = p;
     fview.x = r.width / 2 - (x + NW / 2) * fview.k; fview.y = r.height / 2 - (y + NH / 2) * fview.k;
     applyF();
   }
   let fdrag = null;
   const fzoom = (mx, my, f) => { const k = clamp(fview.k * f, .2, 2.5); const wx = (mx - fview.x) / fview.k, wy = (my - fview.y) / fview.k; fview = { k, x: mx - wx * k, y: my - wy * k }; applyF(); };
-  on(fEl, 'wheel', (e) => wheel(e, fzoom, (dx, dy) => { fview.x += dx; fview.y += dy; applyF(); }), { passive: false });
-  on(fsvg, 'pointerdown', (e) => { fdrag = { x: e.clientX, y: e.clientY, vx: fview.x, vy: fview.y, moved: false }; });
-  on(window, 'pointermove', (e) => {
-    if (!fdrag) return;
-    const dx = e.clientX - fdrag.x, dy = e.clientY - fdrag.y;
-    if (Math.abs(dx) + Math.abs(dy) > 4) { fdrag.moved = true; fEl.classList.add('drag'); }
-    if (fdrag.moved) { fview.x = fdrag.vx + dx; fview.y = fdrag.vy + dy; applyF(); }
-  });
-  on(window, 'pointerup', () => { fEl.classList.remove('drag'); setTimeout(() => { fdrag = null; }, 0); });
-  on(fsvg, 'click', (e) => { if (e.target === fsvg && !fdrag?.moved) select(null); });
+  const fPointerDown = (e) => { fdrag = { x: e.clientX, y: e.clientY, vx: fview.x, vy: fview.y, moved: false }; };
+  const fClick = (e) => { if (e.target === fsvg && !fdrag?.moved) select(null); };
   const fcenter = (f) => { const r = fsvg.getBoundingClientRect(); fzoom(r.width / 2, r.height / 2, f); };
-  fEl.querySelector('[data-fz=in]').onclick = () => fcenter(1.3);
-  fEl.querySelector('[data-fz=out]').onclick = () => fcenter(1 / 1.3);
-  fEl.querySelector('[data-fz=fit]').onclick = fitFlow;
 
   // ---------- controls ----------
-  function renderLegends() {
-    const items = [['controller', 'Ingress controller'], ['gateway', 'Gateway'], ['lb', 'LoadBalancer'], ['nodeport', 'NodePort'], ['ingress', 'Ingress'], ['service', 'Service'], ['workload', 'Workload / pod']];
-    $('glegend').innerHTML = items.map(([k, l]) => `<span><i style="background:${GCOL[k]};box-shadow:0 0 6px ${GCOL[k]}"></i>${l}</span>`).join('') +
-      `<span><i style="background:${HCOL.warn}"></i>degraded</span><span><i style="background:${HCOL.bad}"></i>down / issue</span><span><b style="color:${HCOL.bad}">- - ✕</b> dangling service</span><span><b style="color:${SEV.critical}">◯</b><b style="color:${SEV.warning}">◯</b><b style="color:${SEV.notice}">◌</b> alerts</span><span style="opacity:.7">dashed = shared backend · click a workload for its pods</span>`;
-    $('flegend').innerHTML = items.map(([k, l]) => `<span><i style="background:var(--k-${k})"></i>${l}</span>`).join('') +
-      `<span><i style="background:${HCOL.warn}"></i>degraded</span><span><i style="background:${HCOL.bad}"></i>down</span><span><b style="color:var(--bad)">- - ✕</b> dangling service</span><span>×N = pods, click to expand · − / + collapse</span>`;
-  }
+  const LEGEND = [['controller', 'Ingress controller'], ['gateway', 'Gateway'], ['lb', 'LoadBalancer'], ['nodeport', 'NodePort'], ['ingress', 'Ingress'], ['service', 'Service'], ['workload', 'Workload / pod']];
+  const galaxyLegend = html`${LEGEND.map(([k, l]) => html`<span><i style=${`background:${GCOL[k]};box-shadow:0 0 6px ${GCOL[k]}`}></i>${l}</span>`)}<span><i style=${`background:${HCOL.warn}`}></i>degraded</span><span><i style=${`background:${HCOL.bad}`}></i>down / issue</span><span><b style=${`color:${HCOL.bad}`}>- - ✕</b> dangling service</span><span><b style=${`color:${SEV.critical}`}>◯</b><b style=${`color:${SEV.warning}`}>◯</b><b style=${`color:${SEV.notice}`}>◌</b> alerts</span><span style="opacity:.7">dashed = shared backend · click a workload for its pods</span>`;
+  const flowLegend = html`${LEGEND.map(([k, l]) => html`<span><i style=${`background:var(--k-${k})`}></i>${l}</span>`)}<span><i style=${`background:${HCOL.warn}`}></i>degraded</span><span><i style=${`background:${HCOL.bad}`}></i>down</span><span><b style="color:var(--bad)">- - ✕</b> dangling service</span><span>×N = pods, click to expand · − / + collapse</span>`;
   function setDepth(d, rebuild = true) {
     S.depth = d;
-    root.querySelectorAll('[data-role=depth] button').forEach((b) => b.classList.toggle('on', +b.dataset.d === d));
     saveState();
-    if (rebuild) { if (S.view === 'flow') buildFlow(true); renderPanel(); }
+    if (rebuild) S.view === 'flow' ? buildFlow(true) : draw();
     gDirty();
   }
   function setView(v) {
     S.view = v;
-    root.querySelectorAll('[data-role=views] button').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
-    gEl.classList.toggle('on', v === 'galaxy'); fEl.classList.toggle('on', v === 'flow');
     hideTip();
     saveState();
     if (v === 'flow') {
       if (S.sel) S.lanes.add(S.clusters[S.sel.ci].name);
-      if (S.loaded) buildFlow(true);
-    } else resize();
-    renderPanel();
+      if (S.loaded) buildFlow(true); else draw();
+    } else { draw(); resize(); }
   }
-  root.querySelectorAll('[data-role=depth] button').forEach((b) => b.onclick = () => setDepth(+b.dataset.d));
-  root.querySelectorAll('[data-role=views] button').forEach((b) => b.onclick = () => setView(b.dataset.v));
-  $('search').addEventListener('keydown', (e) => {
+  const search = (e) => {
     if (e.key !== 'Enter') return;
     const q = e.target.value.trim().toLowerCase();
     if (!q) return;
@@ -903,7 +867,64 @@ export function mountExposure(root, { clusters: scoped, params, onState, openRes
       || pool.find((n) => n.name.toLowerCase().includes(q));
     if (m) select(m, { fly: true, reveal: true });
     else { e.target.style.borderColor = 'var(--bad)'; setTimeout(() => { e.target.style.borderColor = ''; }, 900); }
+  };
+
+  function Page() {
+    const n = S.sel;
+    const flowShown = S.view === 'flow' && S.flowOn;
+    const flowEmpty = flowShown && !S.clusters.length;
+    if (flowShown && !flowEmpty) S.flowBuilt = true;
+    return html`
+      <div class="xp-bar">
+        <div class="xp-seg" data-role="views">${[['galaxy', 'Galaxy'], ['flow', 'Flow']].map(([v, l]) => html`<button data-v=${v} class=${S.view === v ? 'on' : undefined} onClick=${() => setView(v)}>${l}</button>`)}</div>
+        <span class="xp-label">Depth</span>
+        <div class="xp-seg" data-role="depth">${DEPTHS.map(([l, d]) => html`<button data-d=${d} title=${`Show down to ${l.toLowerCase()} (key ${d})`} class=${S.depth === d ? 'on' : undefined} onClick=${() => setDepth(d)}>${l}</button>`)}</div>
+        <input class="input search" data-role="search" placeholder="Find host, service, pod, IP…  ⏎" autocomplete="off" spellcheck=${false} onKeyDown=${search} />
+        <span class="spacer" style="flex:1"></span><span class="muted" data-role="summary">${S.summary}</span>
+      </div>
+      <div class="xp-stage">
+        <div class="xp-views">
+          <div class=${'xp-view xp-galaxy' + (S.view === 'galaxy' ? ' on' : '')} data-role="galaxy">
+            <canvas onPointerDown=${gPointerDown} onPointerMove=${gPointerMove} onPointerUp=${gPointerUp} onDblClick=${gDblClick} onPointerLeave=${hideTip}></canvas>
+            <${Crumb} />
+            <div class="xp-zoom"><button data-z="in" title="Zoom in" onClick=${() => zoomAt(W / 2, H / 2, 1.6)}>+</button><button data-z="out" title="Zoom out" onClick=${() => zoomAt(W / 2, H / 2, 1 / 1.6)}>−</button><button data-z="fit" title="Fit all (F)" onClick=${() => animateTo(fitAllView())}>⤢</button></div>
+            <div class="xp-legend" data-role="glegend">${galaxyLegend}</div>
+            <div class="xp-note" data-role="gnote" hidden=${S.gnoteHidden}>${S.gnote}</div>
+          </div>
+          <div class=${'xp-view xp-flow' + (S.view === 'flow' ? ' on' : '')} data-role="flow">
+            <svg onPointerDown=${fPointerDown} onClick=${fClick}><g>${flowShown && !flowEmpty ? flowGroups() : null}</g></svg>
+            <div class="xp-zoom"><button data-fz="in" onClick=${() => fcenter(1.3)}>+</button><button data-fz="out" onClick=${() => fcenter(1 / 1.3)}>−</button><button data-fz="fit" onClick=${fitFlow}>⤢</button></div>
+            <div class="xp-legend" data-role="flegend">${flowLegend}</div>
+            <div class="xp-note" data-role="fnote" hidden=${!flowEmpty}>${flowEmpty ? 'No clusters selected.' : ''}</div>
+          </div>
+        </div>
+        <aside class=${'xp-panel' + (n ? ' on' : '')} data-role="panel">${n ? panelBody(n) : null}</aside>
+      </div>`;
+  }
+
+  // draw re-renders the page from S. When the side panel opens or closes the stage changes width,
+  // so the canvas is resized on the next frame.
+  let panelOpen = false;
+  function draw() {
+    if (destroyed) return;
+    mount(root, html`<${Page} />`);
+    if (!!S.sel !== panelOpen) { panelOpen = !!S.sel; requestAnimationFrame(() => { if (!destroyed) resize(); }); }
+  }
+
+  draw();
+  gEl = root.querySelector('[data-role=galaxy]'); cv = gEl.querySelector('canvas'); ctx = cv.getContext('2d');
+  fEl = root.querySelector('[data-role=flow]'); fsvg = fEl.querySelector('svg'); fg = fsvg.querySelector('g');
+  // Wheel listeners are added directly because they must be non-passive to stop the page scrolling;
+  // both elements stay for the life of the page.
+  on(gEl, 'wheel', (e) => { anim = null; wheel(e, zoomAt, (dx, dy) => { vw.x += dx; vw.y += dy; gDirty(); }); }, { passive: false });
+  on(fEl, 'wheel', (e) => wheel(e, fzoom, (dx, dy) => { fview.x += dx; fview.y += dy; applyF(); }), { passive: false });
+  on(window, 'pointermove', (e) => {
+    if (!fdrag) return;
+    const dx = e.clientX - fdrag.x, dy = e.clientY - fdrag.y;
+    if (Math.abs(dx) + Math.abs(dy) > 4) { fdrag.moved = true; fEl.classList.add('drag'); }
+    if (fdrag.moved) { fview.x = fdrag.vx + dx; fview.y = fdrag.vy + dy; applyF(); }
   });
+  on(window, 'pointerup', () => { fEl.classList.remove('drag'); setTimeout(() => { fdrag = null; }, 0); });
   on(window, 'keydown', (e) => {
     if (e.target.closest?.('input,select,textarea') || document.getElementById('drawer')?.hidden === false) return;
     if (e.key === 'Escape') select(null);
@@ -915,9 +936,8 @@ export function mountExposure(root, { clusters: scoped, params, onState, openRes
   ro.observe(gEl);
   cleanups.push(() => ro.disconnect());
 
-  renderLegends();
-  setDepth(S.depth, false);
-  setView(S.view);
+  saveState();
+  if (S.view === 'galaxy') resize();
   requestAnimationFrame(loop);
   load();
   timer = setInterval(() => { if (!document.hidden) load(); }, REFRESH_MS);
@@ -927,6 +947,7 @@ export function mountExposure(root, { clusters: scoped, params, onState, openRes
       destroyed = true;
       clearInterval(timer);
       cleanups.forEach((f) => f());
+      unmount(root);
     },
   };
 }
