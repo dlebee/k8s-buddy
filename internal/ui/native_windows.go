@@ -281,6 +281,7 @@ type winDriver struct {
 	makingOverview        bool      // its web view is being made (WebView2 handles messages meanwhile)
 	clickAt               time.Time // when the last buddy click or double-click came in
 	overviewShownAt       time.Time // when showOverview last showed the overview (for the log)
+	panelShownAt          time.Time // when togglePanel last showed the panel (for the log)
 	iconBig, iconSmall    uintptr
 	tray                  notifyIconData
 	taskbarCreated        uint32
@@ -521,15 +522,15 @@ func (d *winDriver) makeView(slot *view, hwnd uintptr, u string, transparent boo
 	c.MessageCallback = func(m string, _ *edge.ICoreWebView2, _ *edge.ICoreWebView2WebMessageReceivedEventArgs) {
 		if m == "painted" {
 			// The page's first frame after it became visible.
-			if slot.hwnd == d.overview.hwnd && !d.overviewShownAt.IsZero() && time.Since(d.overviewShownAt) < 10*time.Second {
-				d.o.Log.Info("overview painted", "sinceShown", time.Since(d.overviewShownAt).Round(time.Millisecond),
+			if at := d.shownAt(slot.hwnd); !at.IsZero() && time.Since(at) < 10*time.Second {
+				d.o.Log.Info("page painted", "page", ps.name, "sinceShown", time.Since(at).Round(time.Millisecond),
 					"sinceClick", time.Since(d.clickAt).Round(time.Millisecond))
 			}
 			return
 		}
 		if state, ok := strings.CutPrefix(m, "ping:"); ok {
-			if state == "visible" && ps.asleep && slot.hwnd == d.overview.hwnd && !d.overviewShownAt.IsZero() {
-				d.o.Log.Info("overview page visible", "sinceShown", time.Since(d.overviewShownAt).Round(time.Millisecond))
+			if at := d.shownAt(slot.hwnd); state == "visible" && ps.asleep && !at.IsZero() {
+				d.o.Log.Info("page visible", "page", ps.name, "sinceShown", time.Since(at).Round(time.Millisecond))
 			}
 			if ps.pingAt.IsZero() || time.Since(ps.pingAt) > pingLost {
 				d.o.Log.Info("page answers", "page", ps.name, "state", state)
@@ -645,13 +646,7 @@ func (d *winDriver) makeView(slot *view, hwnd uintptr, u string, transparent boo
 const pingScript = `if (window.top === window) {
   const ping = () => { try { window.chrome.webview.postMessage('ping:' + document.visibilityState); } catch (e) {} };
   setInterval(ping, 5000);
-  document.addEventListener('visibilitychange', () => {
-    ping();
-    // Two frames after it shows: the first frame drawn with the page in it.
-    if (document.visibilityState === 'visible') requestAnimationFrame(() => requestAnimationFrame(() => {
-      try { window.chrome.webview.postMessage('painted'); } catch (e) {}
-    }));
-  });
+  document.addEventListener('visibilitychange', ping);
 }`
 
 // pingLost is how long a shown page may go without a ping before it is loaded again.
@@ -706,6 +701,25 @@ func (d *winDriver) watchPages() {
 			d.loadPage(slot, c)
 		}
 	}
+}
+
+// askPainted has v's page say 'painted' two frames from now: the first frame drawn after its
+// window showed (for the log).
+func askPainted(v view) {
+	if v.web != nil {
+		v.web.Eval(`requestAnimationFrame(() => requestAnimationFrame(() => { try { window.chrome.webview.postMessage('painted'); } catch (e) {} }))`)
+	}
+}
+
+// shownAt is when the panel or the overview (by its window) was last shown, for the log.
+func (d *winDriver) shownAt(hwnd uintptr) time.Time {
+	switch hwnd {
+	case d.panel.hwnd:
+		return d.panelShownAt
+	case d.overview.hwnd:
+		return d.overviewShownAt
+	}
+	return time.Time{}
 }
 
 // webErrorOperationCanceled is COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED (14 in
@@ -997,6 +1011,9 @@ func (d *winDriver) createPanel() {
 	s := dpiScale(hwnd)
 	setPos(hwnd, 0, 0, int32(panelW*s), int32(panelH*s), swpNoMove)
 	d.makeView(&d.panel, hwnd, d.o.PanelURL, true, "", nil)
+	// Tell its web view it is shown from the start, though its window is hidden: a web view that
+	// thinks it is hidden draws nothing, and its first frame after a click could take seconds.
+	d.showView(d.panel)
 }
 
 // positionPanel puts the panel beside the buddy, or above the tray icon when the buddy is hidden
@@ -1051,6 +1068,13 @@ func (d *winDriver) togglePanel(fromTray bool) {
 	d.showView(d.panel)
 	if d.panel.web != nil {
 		d.panel.web.Focus()
+	}
+	d.panelShownAt = time.Now()
+	askPainted(d.panel)
+	if since := time.Since(d.clickAt); since < 5*time.Second {
+		d.o.Log.Info("panel shown", "sinceClick", since.Round(time.Millisecond))
+	} else {
+		d.o.Log.Info("panel shown")
 	}
 }
 
@@ -1113,6 +1137,7 @@ func (d *winDriver) showOverview(tab string) {
 		d.overview.web.Focus()
 	}
 	d.overviewShownAt = time.Now()
+	askPainted(d.overview)
 	if since := time.Since(d.clickAt); since < 5*time.Second {
 		d.o.Log.Info("overview shown", "sinceClick", since.Round(time.Millisecond))
 	} else {
