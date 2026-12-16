@@ -24,7 +24,9 @@ type Options struct {
 	OnQuit func()
 	// OnCharacterVisible reports visibility changes made from native UI (tray / context menu).
 	OnCharacterVisible func(bool)
-	Log                *slog.Logger
+	// DataDir is the app's data directory (window positions are kept there on Windows).
+	DataDir string
+	Log     *slog.Logger
 }
 
 // Driver is the platform UI. Run must be called from the main goroutine and blocks.

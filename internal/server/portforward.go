@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/dlebee/k8s-buddy/internal/proc"
 )
 
 // Port forwards run `kubectl port-forward` as managed background processes. They are the only
@@ -129,8 +131,8 @@ func (f *forwarder) start(req forwardRequest) (Forward, error) {
 	_, _ = rand.Read(id[:])
 	fw := &Forward{ID: hex.EncodeToString(id[:]), Cluster: req.Cluster, Namespace: req.Namespace, Kind: req.Kind, Name: req.Name,
 		RemotePort: req.Port, LocalPort: local, URL: fmt.Sprintf("http://127.0.0.1:%d", local), State: "starting", StartedAt: time.Now()}
-	cmd := exec.Command("kubectl", "--context="+req.Cluster, "-n", req.Namespace, "port-forward", "--address", "127.0.0.1",
-		ref+"/"+req.Name, fmt.Sprintf("%d:%d", local, req.Port))
+	cmd := proc.Background(exec.Command("kubectl", "--context="+req.Cluster, "-n", req.Namespace, "port-forward", "--address", "127.0.0.1",
+		ref+"/"+req.Name, fmt.Sprintf("%d:%d", local, req.Port)))
 	cmd.Env = f.env()
 	pr, pw := io.Pipe()
 	cmd.Stdout, cmd.Stderr = pw, pw

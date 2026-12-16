@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/dlebee/k8s-buddy/internal/alert"
+	"github.com/dlebee/k8s-buddy/internal/proc"
 )
 
 // StatusSignIn means the cluster is fine but its credentials need a fresh `az login`.
@@ -79,7 +82,7 @@ func (m *Manager) azureSignedIn(force bool) (bool, string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var out bytes.Buffer
-	cmd := exec.CommandContext(ctx, azCommand, "account", "get-access-token", "--output", "none", "--only-show-errors")
+	cmd := proc.Background(exec.CommandContext(ctx, azCommand, "account", "get-access-token", "--output", "none", "--only-show-errors"))
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()
 	ok, reason := err == nil, ""
@@ -204,7 +207,9 @@ func (m *Manager) StartAzureLogin() AzureStatus {
 		ctx, cancel := context.WithTimeout(m.ctx, azureLoginTimeout)
 		defer cancel()
 		var out bytes.Buffer
-		cmd := exec.CommandContext(ctx, azCommand, "login", "--output", "none", "--only-show-errors")
+		// The sign-in happens in the browser az opens; its console would only show progress text.
+		cmd := proc.Background(exec.CommandContext(ctx, azCommand, "login", "--output", "none", "--only-show-errors"))
+		cmd.Env = azLoginEnv(runtime.GOOS, os.Environ())
 		cmd.Stdout, cmd.Stderr = &out, &out
 		err := cmd.Run()
 		errMsg := ""
@@ -228,6 +233,17 @@ func (m *Manager) StartAzureLogin() AzureStatus {
 		m.store.Touch()
 	}()
 	return m.AzureStatus()
+}
+
+// azLoginEnv is the environment for k8s-buddy's own az login. On Windows az signs in through the
+// system's account broker by default, which on a computer signed in with a local or personal
+// account offers personal Microsoft accounts and hides work ones; the browser sign-in takes work
+// accounts. Only this command changes: the person's az settings stay as they are.
+func azLoginEnv(goos string, env []string) []string {
+	if goos != "windows" {
+		return nil // nil: the command inherits k8s-buddy's own environment
+	}
+	return append(slices.Clone(env), "AZURE_CORE_ENABLE_BROKER_ON_WINDOWS=false")
 }
 
 // RetryAll makes every cluster retry its connection now instead of waiting out its backoff.

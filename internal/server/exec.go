@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/dlebee/k8s-buddy/internal/proc"
 )
 
 const (
@@ -307,7 +309,7 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), execTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, chk.argv[0], chk.argv[1:]...)
+	cmd := proc.Background(exec.CommandContext(ctx, chk.argv[0], chk.argv[1:]...))
 	// Commands must see the same kubeconfig the monitors use.
 	if kc := s.settings.Get().Kubeconfig; kc != "" {
 		cmd.Env = append(os.Environ(), "KUBECONFIG="+kc)

@@ -1338,7 +1338,7 @@ function Settings({ s, ov, startTab }) {
         </div>`)}
       ${row('mcp', 'Paired apps', 'Apps on this computer that asked to pair with k8s-buddy and you approved. Each has its own read-only MCP key, which a new key above doesn\'t affect; the fingerprint is a short hash of it, never the key. Unpair takes back that app\'s key only.', html`
         <${PairedApps} initial=${s.mcp?.pairs || []} />`)}
-      ${row('alerts', 'Nudge me for', 'The buddy bounces and the menu bar count goes up at this level and above.', html`
+      ${row('alerts', 'Nudge me for', `The buddy bounces and the ${/Windows/.test(navigator.userAgent) ? "count in the tray icon's tooltip" : 'menu bar count'} goes up at this level and above.`, html`
         <div class="seg" id="nudge" style="width:max-content">${['info', 'notice', 'warning', 'critical'].map((l) => html`<button data-v=${l} class=${l === form.nudgeLevel ? 'on' : ''} onClick=${() => set({ nudgeLevel: l })}>${l[0].toUpperCase() + l.slice(1)}+</button>`)}</div>`)}
       ${row('alerts', 'Buddy', 'The floating character on your screen.', html`
         <div>${toggle('showCharacter', 'showCharacter', 'Show the buddy')}<br />

@@ -1,0 +1,95 @@
+# Starts the Windows build on a real Windows desktop and checks its native window (WebView2):
+# the app must stay up, open its windows, and the screenshot is kept to look at.
+name: Windows UI smoke test
+
+on:
+  push:
+    branches: [main]
+    paths: ['internal/ui/**', 'go.mod', '.github/workflows/windows-ui.yml']
+  pull_request:
+    paths: ['internal/ui/**', 'go.mod', '.github/workflows/windows-ui.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod, cache: false}
+
+      - name: Build
+        shell: pwsh
+        run: |
+          $env:CGO_ENABLED = '0'
+          go build -o k8s-buddy.exe ./cmd/k8s-buddy
+          if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+
+      - name: Start it and look at its windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $data = Join-Path $env:RUNNER_TEMP 'kb-data'
+          # No clusters: an empty kubeconfig, so the runner's own (if any) is never read.
+          $kc = Join-Path $env:RUNNER_TEMP 'empty-kubeconfig'
+          Set-Content -Path $kc -Value "apiVersion: v1`nkind: Config`nclusters: []`ncontexts: []`nusers: []"
+          $p = Start-Process -FilePath .\k8s-buddy.exe -ArgumentList '--data-dir', $data, '--kubeconfig', $kc, '--open', '-v' `
+            -PassThru -RedirectStandardError "$env:RUNNER_TEMP\kb.err" -RedirectStandardOutput "$env:RUNNER_TEMP\kb.out"
+          Start-Sleep -Seconds 40
+          Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+          Add-Type -TypeDefinition @'
+          using System; using System.Text; using System.Runtime.InteropServices;
+          public static class Wins {
+            delegate bool EnumProc(IntPtr h, IntPtr l);
+            [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
+            [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr p, EnumProc f, IntPtr l);
+            [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+            [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+            [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+            [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+            [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+            public struct RECT { public int L, T, R, B; }
+            public static string Of(uint pid) {
+              var res = new StringBuilder();
+              EnumWindows((h, l) => {
+                uint p; GetWindowThreadProcessId(h, out p);
+                if (p != pid) return true;
+                var c = new StringBuilder(256); GetClassName(h, c, 256);
+                var t = new StringBuilder(256); GetWindowText(h, t, 256);
+                RECT r; GetWindowRect(h, out r);
+                int kids = 0; EnumChildWindows(h, (k, x) => { kids++; return true; }, IntPtr.Zero);
+                res.AppendLine(String.Format("{0} '{1}' visible={2} rect={3},{4} {5}x{6} children={7}", c, t, IsWindowVisible(h), r.L, r.T, r.R - r.L, r.B - r.T, kids));
+                return true;
+              }, IntPtr.Zero);
+              return res.ToString();
+            }
+          }
+          '@
+          if ($p.HasExited) {
+            Get-Content "$env:RUNNER_TEMP\kb.err"
+            throw "k8s-buddy exited with $($p.ExitCode)"
+          }
+          $wins = ([Wins]::Of([uint32]$p.Id)) -split "`r?`n" | Where-Object { $_ }
+          $wins | ForEach-Object { Write-Host $_ }
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          $g = [System.Drawing.Graphics]::FromImage($bmp)
+          $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          New-Item -ItemType Directory -Force out | Out-Null
+          $bmp.Save("out\desktop.png", [System.Drawing.Imaging.ImageFormat]::Png)
+          Stop-Process -Id $p.Id -Force
+          Start-Sleep -Seconds 2
+          Copy-Item "$env:RUNNER_TEMP\kb.err" out\k8s-buddy.log
+          Get-Content out\k8s-buddy.log | Select-Object -Last 40
+          foreach ($c in 'K8sBuddyOverview', 'K8sBuddyPopup') {
+            if (-not ($wins | Where-Object { $_ -like "$c *" -and $_ -notlike '*children=0' })) { throw "no $c window with a web view in it" }
+          }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: {name: windows-ui, path: out/, if-no-files-found: warn}
