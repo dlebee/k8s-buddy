@@ -524,7 +524,11 @@ func (d *winDriver) makeView(slot *view, hwnd uintptr, u string, transparent boo
 			return
 		}
 		if onMessage != nil {
-			onMessage(m)
+			// Never act inside a WebView2 event: WebView2 delivers nothing else (not this page's
+			// next message, not the "web view created" a new window waits for) until the event
+			// returns. A double-click that made the overview here never got its web view, and the
+			// buddy stopped answering. Run it from the message loop instead.
+			d.post(func() { onMessage(m) })
 		}
 	}
 	start := time.Now()
@@ -849,6 +853,9 @@ func (d *winDriver) applyCharRegion() {
 	pSetWindowRgn.Call(hwnd, rgn, 1) // the window owns the region from here on
 }
 
+// bubbleFade is a little longer than the speech bubble's fade-out in web/character.html.
+const bubbleFade = 350 * time.Millisecond
+
 func (d *winDriver) charMessage(m string) {
 	if m == "bubble:on" || m == "bubble:off" {
 		d.o.Log.Debug("buddy", "event", m)
@@ -874,9 +881,20 @@ func (d *winDriver) charMessage(m string) {
 		d.startDrag()
 	case "menu":
 		d.showMenu(d.char.hwnd)
-	case "bubble:on", "bubble:off":
-		d.bubbleOn = m == "bubble:on"
+	case "bubble:on":
+		d.bubbleOn = true
 		d.applyCharRegion()
+	case "bubble:off":
+		// The bubble fades out (.25 s in web/character.html): keep the whole window until it has,
+		// so the fading bubble isn't cut off at the character's edge.
+		d.bubbleOn = false
+		time.AfterFunc(bubbleFade, func() {
+			d.post(func() {
+				if !d.bubbleOn {
+					d.applyCharRegion()
+				}
+			})
+		})
 	}
 }
 
