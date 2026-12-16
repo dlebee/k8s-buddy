@@ -13,7 +13,7 @@ export function ScopeChip({ total }) {
   return n > 0 ? html`<div class="scope-chip">Showing ${n} of ${total} clusters <button type="button" data-scope-clear>Show all</button></div>` : null;
 }
 
-// Island gives build(el) an element Preact never touches. build runs again only when deps change;
+// Island gives build(el) an element Preact never touches: only for a canvas (the Exposure map). build runs again only when deps change;
 // the cleanup it returns, if any, runs before that and when the island goes away.
 export function Island({ build, deps = [], tag = 'span', class: cls = '' }) {
   const ref = useRef(null);

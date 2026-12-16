@@ -41,8 +41,9 @@ The UI is rendered with [Preact](https://preactjs.com) and [htm](https://github.
 templates. Import `html`, `mount` and `mountScreen` from `ui.js`, and the shared page head, scope chip
 and pickers from `components.js`. The libraries are vendored in `web/vendor/` (see its README), so there
 is still no build step. Text in an `html` template is escaped for you, so don't call `esc()` in one.
-A few pieces still build their own DOM, inside an `Island` from `components.js`: the cluster pickers,
-the history charts, the log output (it can hold thousands of lines) and the YAML search highlight.
+Nothing builds HTML from strings. The one `Island` from `components.js` holds the Exposure map, whose
+galaxy is a canvas painted every frame; everything around it is Preact too. Popovers and dialogs
+render into `<body>` with `Layer` from `ui.js`.
 
 ### Test against a throwaway cluster
 
