@@ -40,7 +40,7 @@ cp internal/server/web/app.js /tmp/app.mjs && node --check /tmp/app.mjs
 The UI is rendered with [Preact](https://preactjs.com) and [htm](https://github.com/developit/htm)
 templates. Import `html`, `mount` and `mountScreen` from `ui.js`, and the shared page head, scope chip
 and pickers from `components.js`. The libraries are vendored in `web/vendor/` (see its README), so there
-is still no build step. Text in an `html` template is escaped for you, so don't call `esc()` in one.
+is still no build step. Text in an `html` template is escaped for you.
 Nothing builds HTML from strings. The one `Island` from `components.js` holds the Exposure map, whose
 galaxy is a canvas painted every frame; everything around it is Preact too. Popovers and dialogs
 render into `<body>` with `Layer` from `ui.js`.

@@ -54,10 +54,6 @@ export function stream(handlers) {
 
 export const RANK = { info: 0, notice: 1, warning: 2, critical: 3 };
 
-export function esc(s) {
-  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-}
-
 export function ago(ts) {
   if (!ts) return '';
   const s = Math.max(0, (Date.now() - new Date(ts).getTime()) / 1000);
