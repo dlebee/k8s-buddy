@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -43,5 +44,17 @@ func TestLogURLDropsTokens(t *testing.T) {
 	}
 	if got := logURL("http://[::1"); got != "(unreadable URL)" {
 		t.Errorf("unreadable URL logged as %q", got)
+	}
+}
+
+// On Windows a headless run never logs the overview URL: it carries the token.
+func TestHeadlessStartKeepsTheTokenOffWindows(t *testing.T) {
+	u := "http://127.0.0.1:7411/overview?t=0123abcd"
+	msg, attrs := headlessStart("windows", u)
+	if len(attrs) != 0 || strings.Contains(msg, "0123abcd") || !strings.Contains(msg, "--open") {
+		t.Errorf("windows: %q %v", msg, attrs)
+	}
+	if _, attrs := headlessStart("linux", u); len(attrs) != 2 || attrs[1] != u {
+		t.Errorf("linux: the URL to open must be logged, got %v", attrs)
 	}
 }

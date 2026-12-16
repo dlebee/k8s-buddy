@@ -24,7 +24,7 @@ native macOS UI, Xcode command line tools.
 
 ```bash
 make run        # native macOS app from the terminal
-make headless   # any OS: prints a URL that opens the UI in your browser
+make headless   # prints a URL that opens the UI in your browser (on Windows: k8s-buddy --headless --open)
 make app        # builds dist/k8s-buddy.app
 make test       # go test ./...
 make vet        # go vet ./...

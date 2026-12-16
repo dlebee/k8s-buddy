@@ -36,7 +36,7 @@ var version = "dev"
 
 func main() {
 	showVersion := flag.Bool("version", false, "print the version and exit")
-	headless := flag.Bool("headless", false, "no native UI; print the overview URL instead")
+	headless := flag.Bool("headless", false, "no native UI; print the overview URL instead (on Windows: add --open to open it in the browser)")
 	kubeconfig := flag.String("kubeconfig", "", "kubeconfig path (overrides settings, $KUBECONFIG and ~/.kube/config)")
 	dataDir := flag.String("data-dir", "", "settings/history directory (default: OS config dir)/k8s-buddy")
 	verbose := flag.Bool("v", false, "debug logging")

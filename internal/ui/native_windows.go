@@ -305,8 +305,9 @@ var active *winDriver
 func newNative(o Options) Driver {
 	ver, err := webviewloader.GetAvailableCoreWebView2BrowserVersionString("")
 	if err != nil {
-		o.Log.Warn("the WebView2 runtime isn't installed: opening k8s-buddy in the browser instead", "err", err)
-		return newHeadless(o)
+		o.Log.Error("the Microsoft WebView2 runtime isn't installed: k8s-buddy can't show its windows and quits",
+			"err", err, "download", webView2Download)
+		return &needsWebView2{newHeadless(o)}
 	}
 	o.Log.Info("WebView2 runtime", "version", ver)
 	dir := o.DataDir
@@ -322,6 +323,31 @@ func newNative(o Options) Driver {
 	active = &winDriver{o: o, dataDir: dir, charScale: scale}
 	return active
 }
+
+// webView2Download is Microsoft's page for the WebView2 runtime (the Evergreen installer).
+const webView2Download = "https://developer.microsoft.com/microsoft-edge/webview2/"
+
+const webView2Needed = "k8s-buddy needs the Microsoft WebView2 runtime, which isn't installed on this computer.\n\n" +
+	"Download it from:\n" + webView2Download + "\n\nOpen that page now?"
+
+// needsWebView2 stands in for the app when the WebView2 runtime is missing: it says so, offers
+// the download page and quits. The app is never opened in a browser instead: its page URLs carry
+// the API token, which a browser would keep in its history.
+type needsWebView2 struct{ *headless }
+
+func (n *needsWebView2) Run() {
+	const mbYesNo, mbIconWarning, mbSetForeground, idYes = 0x4, 0x30, 0x10000, 6
+	r, _, _ := user32.NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(wstr(webView2Needed))),
+		uintptr(unsafe.Pointer(wstr("k8s-buddy"))), mbYesNo|mbIconWarning|mbSetForeground)
+	if r == idYes {
+		if err := OpenInBrowser(webView2Download); err != nil {
+			n.o.Log.Warn("couldn't open the WebView2 download page", "err", err)
+		}
+	}
+	n.Quit()
+}
+
+func (n *needsWebView2) ShowOverview(string) {}
 
 func wstr(s string) *uint16 {
 	p, _ := windows.UTF16PtrFromString(s)

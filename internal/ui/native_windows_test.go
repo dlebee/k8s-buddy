@@ -63,3 +63,9 @@ func TestPingScriptSendsStringsOnly(t *testing.T) {
 		t.Fatalf("pages must only post strings (the binding quits on anything else):\n%s", pingScript)
 	}
 }
+
+func TestWebView2NeededSaysWhereToGetIt(t *testing.T) {
+	if !strings.Contains(webView2Needed, "https://developer.microsoft.com/microsoft-edge/webview2/") {
+		t.Fatalf("the message must give the download page:\n%s", webView2Needed)
+	}
+}

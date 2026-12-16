@@ -69,8 +69,20 @@ type headless struct {
 func newHeadless(o Options) *headless { return &headless{o: o, done: make(chan struct{})} }
 
 func (h *headless) Run() {
-	h.o.Log.Info("running headless; open the overview in your browser", "url", h.o.OverviewURL)
+	msg, attrs := headlessStart(runtime.GOOS, h.o.OverviewURL)
+	h.o.Log.Info(msg, attrs...)
 	<-h.done
+}
+
+// headlessStart is what a headless run logs when it starts: the overview's URL, to open in a
+// browser. Not on Windows: the URL carries the API token, the Windows app's log is a file, and
+// the browser would keep the URL in its history. There --open opens the overview with a
+// one-time link instead (on the first start, or run again while it is running).
+func headlessStart(goos, overviewURL string) (string, []any) {
+	if goos == "windows" {
+		return "running headless; run k8s-buddy --open (with the same --data-dir) to open the overview in your browser", nil
+	}
+	return "running headless; open the overview in your browser", []any{"url", overviewURL}
 }
 
 func (h *headless) SetTray(string, string)   {}
