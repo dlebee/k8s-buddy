@@ -153,6 +153,7 @@ func run(log *slog.Logger, headless, openOverview bool, kubeconfig, dataDir stri
 		OverviewURL:        srv.URL("overview"),
 		BrowserOverviewURL: func() string { return srv.BrowserURL("overview") },
 		ShowCharacter:      initial.ShowCharacter,
+		CharacterScale:     config.BuddyScales[initial.BuddySize],
 		Inspectable:        version == "dev",
 		OnQuit:             quit,
 		OnCharacterVisible: func(v bool) {

@@ -105,6 +105,9 @@ function setUpdate(u) {
 
 function onSummary(s) {
   cfg = { nudgeLevel: s.nudgeLevel, showBubble: s.showBubble };
+  // The summary carries the buddy's size too, so a page that loaded after the app set it (at
+  // startup) still matches its window.
+  if (s.buddyScale > 0) window.buddySetScale(s.buddyScale);
   last = s;
   setBadge(s);
   mood(s);

@@ -380,8 +380,9 @@ static void createMenus(void) {
     NSApp.mainMenu = main;
 }
 
-void buddy_run(const char *characterURL, const char *panelURL, const char *overviewURL, int showCharacter, int inspectable) {
+void buddy_run(const char *characterURL, const char *panelURL, const char *overviewURL, int showCharacter, int inspectable, double characterScale) {
     gInspectable = inspectable != 0;
+    gCharScale = characterScale; // the saved size: the window is created at it, before it shows
     @autoreleasepool {
         gCharURL = [[NSString alloc] initWithUTF8String:characterURL];
         gPanelURL = [[NSString alloc] initWithUTF8String:panelURL];
