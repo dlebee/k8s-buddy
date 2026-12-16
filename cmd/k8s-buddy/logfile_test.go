@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -78,5 +79,17 @@ func TestLogFileKeepsNoToken(t *testing.T) {
 		if !strings.Contains(got, kept) {
 			t.Errorf("the log lost %q:\n%s", kept, got)
 		}
+	}
+}
+
+func TestQuitsOn(t *testing.T) {
+	if !quitsOn(os.Interrupt, false) || !quitsOn(syscall.SIGTERM, false) {
+		t.Error("from a terminal, Ctrl+C and SIGTERM quit")
+	}
+	if quitsOn(os.Interrupt, true) {
+		t.Error("a Ctrl+C on the hidden console comes from a helper program: it must not quit the app")
+	}
+	if !quitsOn(syscall.SIGTERM, true) {
+		t.Error("Windows ending the session must still quit")
 	}
 }

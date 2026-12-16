@@ -62,12 +62,25 @@ func main() {
 		log.Warn("hidden console for helper programs", "err", err)
 	} else {
 		log.Debug("hidden console for helper programs", "how", how)
+		hiddenConsole = how != "existing console" && how != "not needed"
 	}
 
 	if err := run(log, *headless, *openOverview, *kubeconfig, *dataDir); err != nil {
 		log.Error("fatal", "err", err)
 		os.Exit(1)
 	}
+}
+
+// hiddenConsole is true when this process made itself a console without a window (the Windows
+// app) for its helper programs to share.
+var hiddenConsole bool
+
+// quitsOn reports whether signal s ends the app. On a hidden console nobody can press Ctrl+C:
+// an interrupt there comes from a helper program (az, kubelogin, kubectl) that sent Ctrl+C to
+// everything on its console, which now includes k8s-buddy, and must not quit it. Windows closing
+// the session still does (SIGTERM).
+func quitsOn(s os.Signal, hiddenConsole bool) bool {
+	return !(hiddenConsole && s == os.Interrupt)
 }
 
 func run(log *slog.Logger, headless, openOverview bool, kubeconfig, dataDir string) error {
@@ -229,9 +242,15 @@ func run(log *slog.Logger, headless, openOverview bool, kubeconfig, dataDir stri
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	go func() {
-		s := <-sig
-		log.Info("quitting", "signal", s.String())
-		driver.Quit()
+		for s := range sig {
+			if !quitsOn(s, hiddenConsole) {
+				log.Info("ignored a Ctrl+C sent by a helper program on the hidden console")
+				continue
+			}
+			log.Info("quitting", "signal", s.String())
+			driver.Quit()
+			return
+		}
 	}()
 
 	if openOverview {

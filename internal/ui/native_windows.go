@@ -1355,7 +1355,15 @@ func wndProc(hwnd, m, wp, lp uintptr) uintptr {
 			return 0
 		}
 		if hwnd == d.char.hwnd {
-			d.setCharacterVisible(false, true)
+			// Nothing: the buddy hides from its menu. Something that asks every window of the app
+			// to close (taskkill, an installer) must not turn the buddy off in Settings on its way.
+			return 0
+		}
+		if hwnd == d.msgWnd {
+			// The app itself is asked to close. Without this the hidden window that runs the
+			// window thread's work would be destroyed: no tray icon, no windows, and a process
+			// left behind that keeps a new k8s-buddy from starting.
+			d.quit("asked to close")
 			return 0
 		}
 	case wmQueryEndSess:
