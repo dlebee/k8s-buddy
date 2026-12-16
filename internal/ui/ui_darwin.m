@@ -26,6 +26,7 @@ static BOOL gInspectable;
 static NSTimeInterval gPanelAutoHiddenAt;
 static int gAppSwitcher;
 static BOOL gOverviewOpen; // open, minimized included
+static BOOL gTrayHidden;   // macOS is hiding the menu bar icon (behind the notch, or switched off)
 
 static void togglePanel(void);
 static void applyAppSwitcher(void);
@@ -289,9 +290,43 @@ static void togglePanel(void) {
 // from the overview leaves no way to Cmd-Tab back to it.
 
 static void applyAppSwitcher(void) {
-    BOOL regular = gAppSwitcher == 2 || (gAppSwitcher == 1 && gOverviewOpen);
+    // With the menu bar icon hidden there'd be no way to reach the app: show it in the Dock too.
+    BOOL regular = gAppSwitcher == 2 || (gAppSwitcher == 1 && gOverviewOpen) || gTrayHidden;
     NSApplicationActivationPolicy want = regular ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory;
     if (NSApp.activationPolicy != want) [NSApp setActivationPolicy:want];
+}
+
+// trayHidden says whether macOS is hiding the menu bar icon: switched off in System Settings →
+// Menu Bar, or pushed behind the notch (or off the screen) when the menu bar is full. macOS
+// doesn't tell the app either way.
+static BOOL trayHidden(void) {
+    NSWindow *w = gStatus.button.window;
+    if (!gStatus.isVisible || w == nil || !w.isVisible) return YES;
+    NSRect f = w.frame;
+    NSScreen *screen = nil;
+    for (NSScreen *s in NSScreen.screens) {
+        if (NSIntersectsRect(f, s.frame)) { screen = s; break; }
+    }
+    if (screen == nil) return YES;
+    // Behind the notch: between the two parts of the menu bar the notch leaves.
+    NSRect left = screen.auxiliaryTopLeftArea, right = screen.auxiliaryTopRightArea;
+    if (!NSIsEmptyRect(left) && !NSIsEmptyRect(right) && NSMidX(f) > NSMaxX(left) && NSMidX(f) < NSMinX(right)) return YES;
+    return !(w.occlusionState & NSWindowOcclusionStateVisible);
+}
+
+// watchTray checks every few seconds whether the menu bar icon can be seen, and shows the app in
+// the Dock while it can't (applyAppSwitcher; clicking the Dock icon opens the overview). While the
+// menu bar itself is hidden (a full-screen app, or "Automatically hide and show the menu bar") the
+// icon is hidden with it: that keeps the last answer, so the Dock icon doesn't come and go with it.
+static void watchTray(void) {
+    [NSTimer scheduledTimerWithTimeInterval:3 repeats:YES block:^(NSTimer *t) {
+        if (![NSMenu menuBarVisible]) return;
+        BOOL hidden = trayHidden();
+        if (hidden != gTrayHidden) {
+            gTrayHidden = hidden;
+            applyAppSwitcher();
+        }
+    }];
 }
 
 static void showOverview(NSString *tab) {
@@ -394,6 +429,7 @@ void buddy_run(const char *characterURL, const char *panelURL, const char *overv
         NSApp.delegate = gController;
 
         createMenus();
+        watchTray();
         createCharacter();
         createPanel();
         if (showCharacter) [gCharWin orderFrontRegardless];
