@@ -1,5 +1,6 @@
 # Starts the Windows build on a real Windows desktop and checks its native window (WebView2):
 # the app must stay up, open its windows, and the screenshot is kept to look at.
+# On a pull request it runs only with the `full-ci` label (see ci.yml).
 name: Windows UI smoke test
 
 on:
@@ -7,7 +8,7 @@ on:
     branches: [main]
     paths: ['internal/ui/**', 'go.mod', '.github/workflows/windows-ui.yml']
   pull_request:
-    paths: ['internal/ui/**', 'go.mod', '.github/workflows/windows-ui.yml']
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
 
 permissions:
@@ -15,6 +16,10 @@ permissions:
 
 jobs:
   smoke:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (contains(github.event.pull_request.labels.*.name, 'full-ci') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'full-ci'))
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -53,7 +58,22 @@ jobs:
             [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
             [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
             [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+            [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
             public struct RECT { public int L, T, R, B; }
+            // Asks every window of the app to close (WM_CLOSE), as taskkill without /F or an
+            // installer does to a windowed app. (taskkill itself reaches no window of this test's
+            // console build on the runner.)
+            public static int CloseAll(uint pid) {
+              int n = 0;
+              EnumWindows((h, l) => {
+                uint p; GetWindowThreadProcessId(h, out p);
+                if (p != pid) return true;
+                var c = new StringBuilder(256); GetClassName(h, c, 256);
+                if (c.ToString().StartsWith("K8sBuddy")) { PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero); n++; }
+                return true;
+              }, IntPtr.Zero);
+              return n;
+            }
             public static string Of(uint pid) {
               var res = new StringBuilder();
               EnumWindows((h, l) => {
@@ -82,13 +102,19 @@ jobs:
           $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
           New-Item -ItemType Directory -Force out | Out-Null
           $bmp.Save("out\desktop.png", [System.Drawing.Imaging.ImageFormat]::Png)
-          Stop-Process -Id $p.Id -Force
+          # Asked to close (not forced): it must quit, not linger without its windows.
+          Write-Host "asked $([Wins]::CloseAll([uint32]$p.Id)) windows to close"
+          $closed = $p.WaitForExit(20000)
+          if (-not $closed) { Stop-Process -Id $p.Id -Force }
           Start-Sleep -Seconds 2
           Copy-Item "$env:RUNNER_TEMP\kb.err" out\k8s-buddy.log
           Get-Content out\k8s-buddy.log | Select-Object -Last 40
           foreach ($c in 'K8sBuddyOverview', 'K8sBuddyPopup') {
             if (-not ($wins | Where-Object { $_ -like "$c *" -and $_ -notlike '*children=0' })) { throw "no $c window with a web view in it" }
           }
+          if (-not $closed) { throw 'k8s-buddy was asked to close and kept running' }
+          # Pages talk to the window through chrome.webview.postMessage (wrapped to send strings only).
+          if (-not (Select-String -Path out\k8s-buddy.log -Pattern 'page answers' -Quiet)) { throw 'no page message arrived: the pages cannot reach their window' }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

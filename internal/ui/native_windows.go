@@ -9,10 +9,12 @@
 package ui
 
 import (
+	"context"
 	_ "embed"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -281,6 +283,8 @@ type winDriver struct {
 	makingOverview        bool      // its web view is being made (WebView2 handles messages meanwhile)
 	clickAt               time.Time // when the last buddy click or double-click came in
 	overviewShownAt       time.Time // when showOverview last showed the overview (for the log)
+	watchedAt             time.Time // when watchPages last ran
+	watchingSince         time.Time // when watchPages ran again after a pause (sleep, stuck thread)
 	iconBig, iconSmall    uintptr
 	tray                  notifyIconData
 	taskbarCreated        uint32
@@ -301,8 +305,9 @@ var active *winDriver
 func newNative(o Options) Driver {
 	ver, err := webviewloader.GetAvailableCoreWebView2BrowserVersionString("")
 	if err != nil {
-		o.Log.Warn("the WebView2 runtime isn't installed: opening k8s-buddy in the browser instead", "err", err)
-		return newHeadless(o)
+		o.Log.Error("the Microsoft WebView2 runtime isn't installed: k8s-buddy can't show its windows and quits",
+			"err", err, "download", webView2Download)
+		return &needsWebView2{newHeadless(o)}
 	}
 	o.Log.Info("WebView2 runtime", "version", ver)
 	dir := o.DataDir
@@ -318,6 +323,31 @@ func newNative(o Options) Driver {
 	active = &winDriver{o: o, dataDir: dir, charScale: scale}
 	return active
 }
+
+// webView2Download is Microsoft's page for the WebView2 runtime (the Evergreen installer).
+const webView2Download = "https://developer.microsoft.com/microsoft-edge/webview2/"
+
+const webView2Needed = "k8s-buddy needs the Microsoft WebView2 runtime, which isn't installed on this computer.\n\n" +
+	"Download it from:\n" + webView2Download + "\n\nOpen that page now?"
+
+// needsWebView2 stands in for the app when the WebView2 runtime is missing: it says so, offers
+// the download page and quits. The app is never opened in a browser instead: its page URLs carry
+// the API token, which a browser would keep in its history.
+type needsWebView2 struct{ *headless }
+
+func (n *needsWebView2) Run() {
+	const mbYesNo, mbIconWarning, mbSetForeground, idYes = 0x4, 0x30, 0x10000, 6
+	r, _, _ := user32.NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(wstr(webView2Needed))),
+		uintptr(unsafe.Pointer(wstr("k8s-buddy"))), mbYesNo|mbIconWarning|mbSetForeground)
+	if r == idYes {
+		if err := OpenInBrowser(webView2Download); err != nil {
+			n.o.Log.Warn("couldn't open the WebView2 download page", "err", err)
+		}
+	}
+	n.Quit()
+}
+
+func (n *needsWebView2) ShowOverview(string) {}
 
 func wstr(s string) *uint16 {
 	p, _ := windows.UTF16PtrFromString(s)
@@ -532,7 +562,13 @@ func (d *winDriver) makeView(slot *view, hwnd uintptr, u string, transparent boo
 				d.o.Log.Info("overview page visible", "sinceShown", time.Since(d.overviewShownAt).Round(time.Millisecond))
 			}
 			if ps.pingAt.IsZero() || time.Since(ps.pingAt) > pingLost {
-				d.o.Log.Info("page answers", "page", ps.name, "state", state)
+				// A hidden page's timers are slowed to about once a minute: that it still answers
+				// is only worth the log when it is shown (the log file would grow by the minute).
+				lvl := slog.LevelInfo
+				if ps.asleep && state != "visible" {
+					lvl = slog.LevelDebug
+				}
+				d.o.Log.Log(context.Background(), lvl, "page answers", "page", ps.name, "state", state)
 			}
 			ps.pingAt, ps.asleep = time.Now(), state != "visible"
 			return
@@ -567,7 +603,7 @@ func (d *winDriver) makeView(slot *view, hwnd uintptr, u string, transparent boo
 			if g.allowed(u) {
 				return true
 			}
-			d.o.Log.Warn("a page tried to leave the app: stopped", "url", u)
+			d.o.Log.Warn("a page tried to leave the app: stopped", "url", logURL(u))
 			return false
 		})
 	}
@@ -634,7 +670,7 @@ func (d *winDriver) makeView(slot *view, hwnd uintptr, u string, transparent boo
 	if script != "" {
 		c.Init(script)
 	}
-	c.Resize()
+	resizeWeb(c, hwnd)
 	*slot = view{hwnd: hwnd, web: c, nav: g, page: ps}
 	d.loadPage(slot, c)
 }
@@ -643,6 +679,11 @@ func (d *winDriver) makeView(slot *view, hwnd uintptr, u string, transparent boo
 // buddy's clicks and drags take. A page that is shown and has stopped saying so is loaded again
 // (watchPages): a page can stop answering without WebView2 reporting a failed process.
 const pingScript = `if (window.top === window) {
+  // WebView2's binding ends the app when a page posts anything but a string: send strings only.
+  try {
+    const wv = window.chrome.webview, send = wv.postMessage.bind(wv);
+    wv.postMessage = (m) => send(String(m));
+  } catch (e) {}
   const ping = () => { try { window.chrome.webview.postMessage('ping:' + document.visibilityState); } catch (e) {} };
   setInterval(ping, 5000);
   document.addEventListener('visibilitychange', () => {
@@ -654,8 +695,8 @@ const pingScript = `if (window.top === window) {
   });
 }`
 
-// pingLost is how long a shown page may go without a ping before it is loaded again.
-const pingLost = 20 * time.Second
+// watchGap is how long between two page checks (normally 5 s apart) means the checks were held up.
+const watchGap = 15 * time.Second
 
 // threadStuck is how long the window thread may take to run posted work before the log gets a
 // dump of every goroutine (the window thread's stack says where it is stuck).
@@ -688,6 +729,13 @@ func (d *winDriver) watch() {
 
 // watchPages loads a shown window's page again when it has stopped pinging (main thread).
 func (d *winDriver) watchPages() {
+	now := time.Now()
+	if !d.watchedAt.IsZero() && now.Sub(d.watchedAt) > watchGap {
+		// The computer slept, or this thread was stuck: no ping could come in meanwhile.
+		d.o.Log.Info("the page watch was paused: giving pages time to answer", "for", now.Sub(d.watchedAt).Round(time.Second))
+		d.watchingSince = now
+	}
+	d.watchedAt = now
 	for _, slot := range []*view{&d.char, &d.panel, &d.overview} {
 		ps, c := slot.page, slot.web
 		// Only a page that is shown and said so: Chromium slows a hidden page's timers (a covered
@@ -696,11 +744,7 @@ func (d *winDriver) watchPages() {
 		if ps == nil || c == nil || !visible(slot.hwnd) || iconic != 0 || !ps.loaded || ps.asleep {
 			continue
 		}
-		since := ps.pingAt
-		if since.Before(ps.navAt) {
-			since = ps.navAt
-		}
-		if time.Since(since) > pingLost {
+		if pageQuiet(now, ps.pingAt, ps.navAt, d.watchingSince) {
 			d.o.Log.Warn("a shown window's page stopped answering: loading it again", "page", ps.name,
 				"lastPing", time.Since(ps.pingAt).Round(time.Second))
 			d.loadPage(slot, c)
@@ -720,7 +764,9 @@ func (d *winDriver) loadPage(slot *view, c *edge.Chromium) {
 	ps := slot.page
 	at := time.Now()
 	ps.loaded, ps.navAt = false, at
-	c.Navigate(ps.url)
+	if err := navigateWeb(c, ps.url); err != nil {
+		d.o.Log.Warn("a window's page couldn't be loaded", "page", ps.name, "err", err)
+	}
 	time.AfterFunc(pageLoadWait, func() {
 		d.post(func() {
 			if slot.web == c && !ps.loaded && ps.navAt.Equal(at) {
@@ -742,9 +788,12 @@ func (d *winDriver) reloadLater(slot *view, c *edge.Chromium, why string) {
 	wait := reloadDelays[ps.tries]
 	ps.tries++
 	d.o.Log.Info("loading a window's page again", "page", ps.name, "why", why, "in", wait, "try", ps.tries)
+	at := ps.navAt
 	time.AfterFunc(wait, func() {
 		d.post(func() {
-			if slot.web == c {
+			// Not when the page has loaded since, or another load is under way: reloading a page
+			// that works throws away what is open in it.
+			if slot.web == c && !ps.loaded && ps.navAt.Equal(at) {
 				d.loadPage(slot, c)
 			}
 		})
@@ -761,6 +810,50 @@ func processFailedKind(k edge.COREWEBVIEW2_PROCESS_FAILED_KIND) string {
 	return fmt.Sprint(int(k))
 }
 
+// The binding's own Navigate, Eval, Focus and Resize end the whole app (os.Exit) when WebView2
+// reports an error, which it does for a web view whose browser process has just ended: between
+// ProcessFailed and the new web view, a click on the tray or a queued reload would quit
+// k8s-buddy. These make the same calls and leave the error to the caller or ignore it.
+
+func navigateWeb(c *edge.Chromium, u string) error {
+	ctl := c.GetController()
+	if ctl == nil {
+		return fmt.Errorf("no web view")
+	}
+	wv, err := ctl.GetCoreWebView2()
+	if err != nil {
+		return err
+	}
+	return wv.Navigate(u)
+}
+
+func evalWeb(c *edge.Chromium, js string) {
+	if ctl := c.GetController(); ctl != nil {
+		if wv, err := ctl.GetCoreWebView2(); err == nil {
+			_ = wv.ExecuteScript(js, nil)
+		}
+	}
+}
+
+func focusWeb(c *edge.Chromium) {
+	if ctl := c.GetController(); ctl != nil {
+		_ = ctl.MoveFocus(edge.COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)
+	}
+}
+
+// resizeWeb makes c fill hwnd's client area.
+func resizeWeb(c *edge.Chromium, hwnd uintptr) {
+	ctl := c.GetController()
+	if ctl == nil || hwnd == 0 {
+		return
+	}
+	var r rect
+	if ok, _, _ := pGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&r))); ok == 0 {
+		return
+	}
+	_ = ctl.PutBounds(edge.Rect{Left: r.Left, Top: r.Top, Right: r.Right, Bottom: r.Bottom})
+}
+
 // showView makes sure v's web view is visible and fills its window. It is called on every show
 // (a web view made in a window that wasn't shown yet thinks it is hidden and paints nothing).
 // The panel's and the overview's web views are never set hidden when their windows hide: turning
@@ -770,7 +863,7 @@ func (d *winDriver) showView(v view) {
 		return
 	}
 	_ = v.web.Show()
-	v.web.Resize()
+	resizeWeb(v.web, v.hwnd)
 }
 
 func (d *winDriver) webviewDataDir() string {
@@ -856,7 +949,7 @@ func (d *winDriver) placeCharacter() {
 	bottom = clamp(bottom, wa.Top+hh, wa.Bottom)
 	pSetWindowPos.Call(hwnd, hwndTopmost, uintptr(right-w), uintptr(bottom-h), uintptr(w), uintptr(h), swpNoActivate)
 	if d.char.web != nil {
-		d.char.web.Resize()
+		resizeWeb(d.char.web, hwnd)
 	}
 }
 
@@ -881,7 +974,14 @@ const overviewSlow = 3 * time.Second
 // bubbleFade is a little longer than the speech bubble's fade-out in web/character.html.
 const bubbleFade = 350 * time.Millisecond
 
+// charMessages are the messages the buddy's page sends (charScript). Anything else is ignored.
+var charMessages = map[string]bool{"click": true, "dblclick": true, "drag": true, "menu": true, "bubble:on": true, "bubble:off": true}
+
 func (d *winDriver) charMessage(m string) {
+	if !charMessages[m] {
+		d.o.Log.Debug("buddy: unknown message ignored", "length", len(m))
+		return
+	}
 	if m == "bubble:on" || m == "bubble:off" {
 		d.o.Log.Debug("buddy", "event", m)
 	} else {
@@ -1034,7 +1134,7 @@ func (d *winDriver) positionPanel(fromTray bool) {
 	x = clamp(x, wa.Left, wa.Right-w)
 	y = clamp(y, wa.Top, wa.Bottom-h)
 	pSetWindowPos.Call(hwnd, hwndTopmost, uintptr(x), uintptr(y), uintptr(w), uintptr(h), swpNoActivate)
-	d.panel.web.Resize()
+	resizeWeb(d.panel.web, hwnd)
 }
 
 func (d *winDriver) togglePanel(fromTray bool) {
@@ -1050,7 +1150,7 @@ func (d *winDriver) togglePanel(fromTray bool) {
 	pSetForegroundWindow.Call(d.panel.hwnd)
 	d.showView(d.panel)
 	if d.panel.web != nil {
-		d.panel.web.Focus()
+		focusWeb(d.panel.web)
 	}
 }
 
@@ -1093,7 +1193,7 @@ func (d *winDriver) showOverview(tab string) {
 	}
 	if ps := d.overview.page; ps != nil && tab != "" {
 		if ps.loaded && d.overview.web != nil {
-			d.overview.web.Eval(fmt.Sprintf("window.buddyShowTab && buddyShowTab('%s')", tab))
+			evalWeb(d.overview.web, fmt.Sprintf("window.buddyShowTab && buddyShowTab('%s')", tab))
 		} else {
 			ps.url = d.o.OverviewURL + "#" + tab // not loaded yet: load it at that tab
 			d.loadPage(&d.overview, d.overview.web)
@@ -1110,7 +1210,7 @@ func (d *winDriver) showOverview(tab string) {
 	// hidden or minimized, paints nothing until it is told otherwise.
 	d.showView(d.overview)
 	if d.overview.web != nil {
-		d.overview.web.Focus()
+		focusWeb(d.overview.web)
 	}
 	d.overviewShownAt = time.Now()
 	if since := time.Since(d.clickAt); since < 5*time.Second {
@@ -1135,8 +1235,10 @@ func (d *winDriver) showOverview(tab string) {
 // --- tray icon and menu ------------------------------------------------------------------------
 
 func (d *winDriver) addTray() {
+	tip := d.tray.Tip // kept when Explorer restarts and the icon is added again
 	d.tray = notifyIconData{Wnd: d.msgWnd, ID: 1, Flags: nifMessage | nifIcon | nifTip | nifShowTip, CallbackMessage: wmAppTray, Icon: d.iconSmall}
 	d.tray.Size = uint32(unsafe.Sizeof(d.tray))
+	d.tray.Tip = tip
 	if d.tray.Tip[0] == 0 {
 		copy(d.tray.Tip[:127], windows.StringToUTF16("k8s-buddy"))
 	}
@@ -1226,7 +1328,7 @@ func wndProc(hwnd, m, wp, lp uintptr) uintptr {
 	case wmSize:
 		for _, v := range []view{d.overview, d.panel, d.char} {
 			if v.hwnd == hwnd && v.web != nil && wp != sizeMinimized {
-				v.web.Resize()
+				resizeWeb(v.web, v.hwnd)
 			}
 		}
 	case wmDpiChanged:
@@ -1279,7 +1381,15 @@ func wndProc(hwnd, m, wp, lp uintptr) uintptr {
 			return 0
 		}
 		if hwnd == d.char.hwnd {
-			d.setCharacterVisible(false, true)
+			// Nothing: the buddy hides from its menu. Something that asks every window of the app
+			// to close (taskkill, an installer) must not turn the buddy off in Settings on its way.
+			return 0
+		}
+		if hwnd == d.msgWnd {
+			// The app itself is asked to close. Without this the hidden window that runs the
+			// window thread's work would be destroyed: no tray icon, no windows, and a process
+			// left behind that keeps a new k8s-buddy from starting.
+			d.quit("asked to close")
 			return 0
 		}
 	case wmQueryEndSess:
@@ -1366,7 +1476,7 @@ func (d *winDriver) SetCharacterSize(scale float64) {
 		d.placeCharacter()
 		d.applyCharRegion()
 		if d.char.web != nil {
-			d.char.web.Eval(fmt.Sprintf("window.buddySetScale && window.buddySetScale(%g)", scale))
+			evalWeb(d.char.web, fmt.Sprintf("window.buddySetScale && window.buddySetScale(%g)", scale))
 		}
 		if visible(d.panel.hwnd) {
 			d.positionPanel(false)

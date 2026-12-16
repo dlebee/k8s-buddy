@@ -61,7 +61,7 @@ Or run from a terminal:
 
 ```bash
 make run            # native UI
-make headless       # no native UI; prints a URL to open the UI in a browser (any OS)
+make headless       # no native UI; prints a URL to open the UI in a browser (on Windows: k8s-buddy --headless --open)
 ```
 
 Flags: `--kubeconfig PATH`, `--data-dir DIR`, `--headless`, `-v`.
@@ -75,9 +75,11 @@ Kubeconfig exec plugins (`az`/`kubelogin`, `aws`, `gke-gcloud-auth-plugin`, `doc
 The installer (MSI) or the zip from the releases runs the same app: the floating buddy, the alert
 panel, the overview window and a tray icon with the same menu (click it for the alerts, right-click
 for the menu). The windows are WebView2, which Windows 11 and up-to-date Windows 10 already have;
-without the WebView2 runtime k8s-buddy opens its overview in your browser instead. Closing the
+without the WebView2 runtime k8s-buddy says so, offers Microsoft's download page and quits (it
+doesn't open in a browser instead). Closing the
 overview keeps k8s-buddy running in the tray; quit from the tray icon's menu. Settings and history
-live in `%AppData%\k8s-buddy\`.
+live in `%AppData%\k8s-buddy\`, with the app's log, `k8s-buddy.log`: it starts over past 5 MB, keeps
+the previous one as `k8s-buddy.log.1`, and never records the app's access token.
 
 ## Releases
 
