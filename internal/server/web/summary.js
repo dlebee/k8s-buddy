@@ -4,9 +4,8 @@
 // has open.
 import { api, ago, askDialog } from '/static/common.js';
 import { html, useState, useEffect, useRef } from '/static/ui.js';
-import { Island } from '/static/components.js';
 import { describeCron, nextRuns } from '/static/cron.js';
-import { mountHistory } from '/static/charts.js';
+import { HistoryChart } from '/static/charts.js';
 import { ver, VersionCard } from '/static/versions.js';
 import { pickForward, pickShell, forwardsFor, openForward } from '/static/forwards.js';
 
@@ -204,14 +203,11 @@ function metadata(md) {
     ? html`<p class="muted rv-tight">Owned by ${owners.map((o, i) => html`${i ? ', ' : ''}<b>${o.kind}</b> ${o.name}`)}</p>` : null}`;
 }
 
-// historyChart is the "Usage over time" chart: charts.js draws it into an element Preact leaves alone.
+// historyChart is the "Usage over time" chart of a pod, workload or node.
 function historyChart(d, k) {
   const WK = { deployments: 'Deployment', statefulsets: 'StatefulSet', daemonsets: 'DaemonSet', jobs: 'Job' };
-  return html`<${Island} tag="div" class="uc" build=${(el) => {
-    el.dataset.hist = k;
-    el.innerHTML = '<p class="muted">Loading…</p>';
-    mountHistory(el, { cluster: d.cluster, kind: k, namespace: k === 'node' ? '' : d.namespace, name: k === 'workload' ? `${WK[d.kind]}/${d.name}` : d.name, allocatable: k === 'node' });
-  }} />`;
+  return html`<div class="uc" data-hist=${k}><${HistoryChart} cluster=${d.cluster} kind=${k} namespace=${k === 'node' ? '' : d.namespace}
+    name=${k === 'workload' ? `${WK[d.kind]}/${d.name}` : d.name} allocatable=${k === 'node'} loading="Loading…" /></div>`;
 }
 
 // ---------- Pod ----------

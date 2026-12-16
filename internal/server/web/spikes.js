@@ -3,9 +3,9 @@
 // Only for looking: it never changes a recommendation.
 import { api, ago } from '/static/common.js';
 import { inScope } from '/static/scope.js';
-import { mountHistory } from '/static/charts.js';
+import { HistoryChart } from '/static/charts.js';
 import { html, mountScreen, Fragment, useState, useRef, useEffect } from '/static/ui.js';
-import { Head, ScopeChip, Pickers, Island } from '/static/components.js';
+import { Head, ScopeChip, Pickers } from '/static/components.js';
 
 const fmtCPU = (m) => (m < 0 ? '–' : m >= 1000 ? `${+(m / 1000).toFixed(2)} cores` : `${Math.round(m)}m`);
 const fmtMem = (b) => { if (b < 0) return '–'; const u = ['B', 'Ki', 'Mi', 'Gi', 'Ti']; let i = 0; while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; } return `${b >= 100 || i === 0 ? Math.round(b) : b.toFixed(1)}${u[i]}`; };
@@ -131,13 +131,9 @@ function Row({ x, i, open, daysWin, limits, onToggle, openWorkload }) {
   const node = x.kind === 'Node';
   const line = node ? limits[x.resource === 'cpu' ? 'nodeCpu' : 'nodeMem'] : limits[x.resource === 'cpu' ? 'podCpu' : 'podMem'];
   // A workload's spike is one pod against its own limit: chart that pod, so the line matches.
-  const chart = (el) => {
-    el.dataset.hours = String(daysWin * 24);
-    const now = Date.now() / 1000;
-    mountHistory(el, { cluster: x.cluster, kind: x.peakPod ? 'pod' : x.historyKind, namespace: x.namespace || '', name: x.peakPod || x.historyName,
-      allocatable: node, overPct: node ? { cpu: limits.nodeCpu, mem: limits.nodeMem } : { cpu: limits.podCpu, mem: limits.podMem },
-      focus: { from: x.peakAt - 3 * 3600, to: Math.min(now, x.peakAt + 3 * 3600) } });
-  };
+  const chart = html`<${HistoryChart} cluster=${x.cluster} kind=${x.peakPod ? 'pod' : x.historyKind} namespace=${x.namespace || ''} name=${x.peakPod || x.historyName}
+    hours=${daysWin * 24} allocatable=${node} overPct=${node ? { cpu: limits.nodeCpu, mem: limits.nodeMem } : { cpu: limits.podCpu, mem: limits.podMem }}
+    focus=${{ from: x.peakAt - 3 * 3600, to: Math.min(Date.now() / 1000, x.peakAt + 3 * 3600) }} />`;
   return html`<${Fragment}>
     <tr data-row=${i} class=${open ? 'on' : ''} onClick=${onToggle}>
       <td><b>${x.name}</b><div class="muted small">${x.kind}${x.namespace ? ` · ${x.namespace}` : ''} · ${x.cluster}</div></td>
@@ -149,7 +145,7 @@ function Row({ x, i, open, daysWin, limits, onToggle, openWorkload }) {
     </tr>
     ${open ? html`<tr class="q-open"><td colspan="6"><div class="q-detail">
       <p>${x.peakPod ? html`Chart of <b>${x.peakPod}</b>, the pod that went highest. ` : ''}Peak <b>${fmt(x, x.peak)}</b> on ${when(x.peakAt)}, against a usual ${fmt(x, x.usual)}. ${x.spikes} time${x.spikes === 1 ? '' : 's'} above ${line}% of its ${node ? 'allocatable' : 'limit'} in the last ${windowText(daysWin)}, ${mins(x.minutes)} in all.</p>
-      <${Island} tag="div" class="q-chart" build=${chart} />
+      <div class="q-chart">${chart}</div>
       ${!node && x.kind !== 'Pod' ? html`<button class="btn sm" data-open="" onClick=${() => openWorkload({ kind: x.kind, cluster: x.cluster, namespace: x.namespace, workload: x.name })}>Open ${x.kind} ${x.name}</button>` : null}
     </div></td></tr>` : null}
   <//>`;

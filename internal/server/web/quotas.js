@@ -2,9 +2,9 @@
 // Requests follow the median (typical) use, limits the highest reading, each with headroom.
 import { api } from '/static/common.js';
 import { inScope } from '/static/scope.js';
-import { mountHistory } from '/static/charts.js';
+import { HistoryChart } from '/static/charts.js';
 import { html, mountScreen, Fragment, useState, useRef, useEffect } from '/static/ui.js';
-import { Head, ScopeChip, Pickers, Island } from '/static/components.js';
+import { Head, ScopeChip, Pickers } from '/static/components.js';
 
 const GOOD_DAYS = 7;
 const fmtCPU = (m) => (m < 0 ? '–' : m >= 1000 ? `${+(m / 1000).toFixed(2)}` : `${Math.round(m)}m`);
@@ -89,7 +89,7 @@ function Detail({ r, hours, onMute, openWorkload }) {
           <tr><td>Memory</td><td>${fmtMem(r.mem.median)}</td><td>${fmtMem(r.mem.p95)}</td><td>${fmtMem(r.mem.max)}</td></tr>
         </tbody></table></div>
       <div><h4>Usage over time <span class="muted">whole workload</span></h4>
-        <${Island} tag="div" class="q-chart" build=${(el) => { el.dataset.hours = String(hours); mountHistory(el, { cluster: r.cluster, kind: r.historyKind, namespace: r.namespace, name: r.historyName }); }} /></div>
+        <div class="q-chart"><${HistoryChart} cluster=${r.cluster} kind=${r.historyKind} namespace=${r.namespace} name=${r.historyName} hours=${hours} /></div></div>
     </div>
     <h4>Apply it <span class="muted">(a suggestion to run yourself; nothing runs from here)</span></h4>
     <div class="plan-cmds"><div class="cmd"><pre class="code">${r.command}</pre><${CopyButton} text=${copyText} /></div></div>
