@@ -58,7 +58,22 @@ jobs:
             [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
             [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
             [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+            [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
             public struct RECT { public int L, T, R, B; }
+            // Asks every window of the app to close (WM_CLOSE), as taskkill without /F or an
+            // installer does to a windowed app. (taskkill itself reaches no window of this test's
+            // console build on the runner.)
+            public static int CloseAll(uint pid) {
+              int n = 0;
+              EnumWindows((h, l) => {
+                uint p; GetWindowThreadProcessId(h, out p);
+                if (p != pid) return true;
+                var c = new StringBuilder(256); GetClassName(h, c, 256);
+                if (c.ToString().StartsWith("K8sBuddy")) { PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero); n++; }
+                return true;
+              }, IntPtr.Zero);
+              return n;
+            }
             public static string Of(uint pid) {
               var res = new StringBuilder();
               EnumWindows((h, l) => {
@@ -87,8 +102,8 @@ jobs:
           $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
           New-Item -ItemType Directory -Force out | Out-Null
           $bmp.Save("out\desktop.png", [System.Drawing.Imaging.ImageFormat]::Png)
-          # Asked to close (not forced), as taskkill or an installer does: it must quit, not linger.
-          taskkill /PID $p.Id | Out-Host
+          # Asked to close (not forced): it must quit, not linger without its windows.
+          Write-Host "asked $([Wins]::CloseAll([uint32]$p.Id)) windows to close"
           $closed = $p.WaitForExit(20000)
           if (-not $closed) { Stop-Process -Id $p.Id -Force }
           Start-Sleep -Seconds 2
