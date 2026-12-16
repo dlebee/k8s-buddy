@@ -369,6 +369,7 @@ func (d *winDriver) Run() {
 	d.addTray()
 	d.createCharacter()
 	d.createPanel()
+	d.createOverview()
 	if d.o.ShowCharacter {
 		d.setCharacterVisible(true, false)
 	}
@@ -853,8 +854,9 @@ func (d *winDriver) applyCharRegion() {
 	pSetWindowRgn.Call(hwnd, rgn, 1) // the window owns the region from here on
 }
 
-// overviewSlow is how long making the overview's web view may take before the log says so.
-const overviewSlow = 10 * time.Second
+// overviewSlow is how long the overview may be shown with its page not loaded before it is
+// loaded again.
+const overviewSlow = 3 * time.Second
 
 // bubbleFade is a little longer than the speech bubble's fade-out in web/character.html.
 const bubbleFade = 350 * time.Millisecond
@@ -1037,39 +1039,42 @@ func (d *winDriver) hidePanel() {
 
 // --- the overview window -----------------------------------------------------------------------
 
+// createOverview makes the overview window, hidden, with its web view and page, at start-up like
+// the buddy's and the panel's. Opening it later only shows it: making a web view waits on
+// WebView2 in a message loop, and doing that on a click raced with the clicks that followed.
+func (d *winDriver) createOverview() {
+	// An ordinary window with a taskbar button while it is open, not on top of other apps:
+	// a sign-in window an exec plugin opens (az, kubelogin) must be able to come in front.
+	hwnd := createWindow(wsExAppWindow, "K8sBuddyOverview", "k8s-buddy", wsOverlappedWindow|wsClipChildren,
+		0, 0, overW, overH, d.inst)
+	d.overview.hwnd = hwnd
+	s := dpiScale(hwnd)
+	w, h := int32(overW*s), int32(overH*s)
+	if d.state.OverviewW >= int32(overMinW*s) && d.state.OverviewH >= int32(overMinH*s) {
+		w, h = d.state.OverviewW, d.state.OverviewH
+	}
+	wa := workAreaOf(hwnd)
+	w, h = min(w, wa.w()), min(h, wa.h())
+	setPos(hwnd, wa.Left+(wa.w()-w)/2, wa.Top+(wa.h()-h)/2, w, h, 0)
+	d.makingOverview = true
+	d.makeView(&d.overview, hwnd, d.o.OverviewURL, false, "", nil)
+	d.makingOverview = false
+}
+
 func (d *winDriver) showOverview(tab string) {
 	d.hidePanel()
 	tab = sanitizeTab(tab)
 	if d.overview.hwnd == 0 {
-		// An ordinary window with a taskbar button while it is open, not on top of other apps:
-		// a sign-in window an exec plugin opens (az, kubelogin) must be able to come in front.
-		hwnd := createWindow(wsExAppWindow, "K8sBuddyOverview", "k8s-buddy", wsOverlappedWindow|wsClipChildren,
-			0, 0, overW, overH, d.inst)
-		d.overview.hwnd = hwnd
-		s := dpiScale(hwnd)
-		w, h := int32(overW*s), int32(overH*s)
-		if d.state.OverviewW >= int32(overMinW*s) && d.state.OverviewH >= int32(overMinH*s) {
-			w, h = d.state.OverviewW, d.state.OverviewH
+		d.o.Log.Warn("the overview window wasn't made at start-up: making it now")
+		d.createOverview()
+	}
+	if ps := d.overview.page; ps != nil && tab != "" {
+		if ps.loaded && d.overview.web != nil {
+			d.overview.web.Eval(fmt.Sprintf("window.buddyShowTab && buddyShowTab('%s')", tab))
+		} else {
+			ps.url = d.o.OverviewURL + "#" + tab // not loaded yet: load it at that tab
+			d.loadPage(&d.overview, d.overview.web)
 		}
-		wa := workAreaOf(hwnd)
-		w, h = min(w, wa.w()), min(h, wa.h())
-		setPos(hwnd, wa.Left+(wa.w()-w)/2, wa.Top+(wa.h()-h)/2, w, h, 0)
-		u := d.o.OverviewURL
-		if tab != "" {
-			u += "#" + tab
-		}
-		d.o.Log.Info("making the overview window")
-		d.makingOverview = true
-		// WebView2 answers through the message loop, so a web view that never comes would leave
-		// this waiting (and buddy clicks ignored) with nothing in the log: say so.
-		slow := time.AfterFunc(overviewSlow, func() {
-			d.o.Log.Warn("the overview's web view still isn't ready: buddy clicks are ignored until it is", "after", overviewSlow)
-		})
-		d.makeView(&d.overview, hwnd, u, false, "", nil)
-		slow.Stop()
-		d.makingOverview = false
-	} else if tab != "" && d.overview.web != nil {
-		d.overview.web.Eval(fmt.Sprintf("window.buddyShowTab && buddyShowTab('%s')", tab))
 	}
 	d.overviewOpen = true
 	if r, _, _ := pIsIconic.Call(d.overview.hwnd); r != 0 {
@@ -1078,11 +1083,23 @@ func (d *winDriver) showOverview(tab string) {
 		pShowWindow.Call(d.overview.hwnd, swShow)
 	}
 	pSetForegroundWindow.Call(d.overview.hwnd)
-	// Every time, also when it is already open: a web view made in a window that wasn't shown
-	// yet, or whose window was hidden or minimized, paints nothing until it is told otherwise.
+	// Every time, also when it is already open: a web view whose window wasn't shown yet, or was
+	// hidden or minimized, paints nothing until it is told otherwise.
 	d.showView(d.overview)
 	if d.overview.web != nil {
 		d.overview.web.Focus()
+	}
+	// A safety net: a page that still hasn't loaded shortly after it's shown is loaded again.
+	if ps, c := d.overview.page, d.overview.web; ps != nil && c != nil && !ps.loaded {
+		at := ps.navAt
+		time.AfterFunc(overviewSlow, func() {
+			d.post(func() {
+				if d.overview.web == c && !ps.loaded && ps.navAt.Equal(at) {
+					d.o.Log.Warn("the overview was shown but its page hasn't loaded: loading it again", "after", overviewSlow)
+					d.loadPage(&d.overview, c)
+				}
+			})
+		})
 	}
 }
 
