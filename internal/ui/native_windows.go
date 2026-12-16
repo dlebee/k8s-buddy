@@ -853,6 +853,9 @@ func (d *winDriver) applyCharRegion() {
 	pSetWindowRgn.Call(hwnd, rgn, 1) // the window owns the region from here on
 }
 
+// overviewSlow is how long making the overview's web view may take before the log says so.
+const overviewSlow = 10 * time.Second
+
 // bubbleFade is a little longer than the speech bubble's fade-out in web/character.html.
 const bubbleFade = 350 * time.Millisecond
 
@@ -1057,7 +1060,13 @@ func (d *winDriver) showOverview(tab string) {
 		}
 		d.o.Log.Info("making the overview window")
 		d.makingOverview = true
+		// WebView2 answers through the message loop, so a web view that never comes would leave
+		// this waiting (and buddy clicks ignored) with nothing in the log: say so.
+		slow := time.AfterFunc(overviewSlow, func() {
+			d.o.Log.Warn("the overview's web view still isn't ready: buddy clicks are ignored until it is", "after", overviewSlow)
+		})
 		d.makeView(&d.overview, hwnd, u, false, "", nil)
+		slow.Stop()
 		d.makingOverview = false
 	} else if tab != "" && d.overview.web != nil {
 		d.overview.web.Eval(fmt.Sprintf("window.buddyShowTab && buddyShowTab('%s')", tab))
