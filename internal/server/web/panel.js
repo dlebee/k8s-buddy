@@ -24,8 +24,8 @@ async function render() {
   showVersion(document.getElementById('ver'), sum.version);
   // sum.clusters counts clusters with alerts; a pairing request alone has none.
   document.getElementById('sub').textContent = !sum.pending ? '· all quiet' : sum.clusters ? `· ${sum.pending} open on ${sum.clusters} cluster${sum.clusters > 1 ? 's' : ''}` : `· ${sum.pending} open`;
-  // An app waiting to pair is listed first, with the alerts (see PairAlertRow).
-  const pair = scope !== 'all' && sum.pairRequest;
+  // An app waiting to pair is listed first on every tab, so the click on the buddy always lands on it.
+  const pair = sum.pairRequest;
   mount(list, alerts.length || pair
     ? html`${pair && html`<${PairAlertRow} key=${'pair-' + pair.id} kr=${pair} variant="panel" />`}${alerts.map((a) => html`<${Item} key=${a.id} a=${a} />`)}`
     : html`<div class="empty"><span class="big">${scope === 'pending' ? '😌' : '🗂️'}</span>${scope === 'pending' ? 'Nothing needs your attention.' : 'No alerts yet.'}</div>`);

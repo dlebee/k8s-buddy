@@ -1021,10 +1021,10 @@ function AlertsScreen({ name, all, f, ov }) {
       <${Pickers} clusters=${ov.clusters.filter((c) => c.status !== 'excluded').map((c) => c.name)} namespaces=${namespaces} />
       <div class="seg" id="aSev">${SEVERITIES.map(([v, l]) => html`<button data-v=${v} class=${f.sev === v ? 'on' : ''} onClick=${() => upd({ sev: v })}>${l}</button>`)}</div>
       <${SearchInput} class="input search" id="aQ" placeholder="Search alerts…" value=${f.q} onInput=${search} />
-      <span class="spacer" style="flex:1"></span><span class="muted">${plural(items.length, 'alert')}${!history && pairing.request ? ' · 1 pairing request' : ''}</span>
+      <span class="spacer" style="flex:1"></span><span class="muted">${plural(items.length, 'alert')}${pairing.request ? ' · 1 pairing request' : ''}</span>
     </div>
-    <div class="card alerts">${!history && pairing.request && html`<${PairAlertRow} key=${'pair-' + pairing.request.id} kr=${pairing.request} />`}${items.length ? items.map((a) => html`<${AlertRow} key=${a.id} a=${a} />`)
-      : !(pairing.request && !history) && html`<div class="empty"><span class="big">${history ? '🗂️' : '😌'}</span>${history ? 'No history yet.' : 'Nothing needs your attention.'}</div>`}</div>`;
+    <div class="card alerts">${pairing.request && html`<${PairAlertRow} key=${'pair-' + pairing.request.id} kr=${pairing.request} />`}${items.length ? items.map((a) => html`<${AlertRow} key=${a.id} a=${a} />`)
+      : !pairing.request && html`<div class="empty"><span class="big">${history ? '🗂️' : '😌'}</span>${history ? 'No history yet.' : 'Nothing needs your attention.'}</div>`}</div>`;
 }
 
 // ---------- doctor ----------
@@ -1560,6 +1560,7 @@ function showPairRequest(kr) {
   pairing.request = kr || null;
   if (current === 'overview') overview();
   else if (current === 'alerts') alertsView('active');
+  else if (current === 'history') alertsView('all');
 }
 
 setInterval(() => {
