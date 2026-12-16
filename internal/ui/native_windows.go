@@ -143,9 +143,7 @@ const (
 	wmActivate       = 0x0006
 	wmClose          = 0x0010
 	wmGetMinMaxInfo  = 0x0024
-	sizeRestored     = 0
 	sizeMinimized    = 1
-	sizeMaximized    = 2
 	wmQueryEndSess   = 0x0011
 	wmEndSession     = 0x0016
 	wmLButtonUp      = 0x0202
@@ -512,7 +510,7 @@ func (d *winDriver) makeView(slot *view, hwnd uintptr, u string, transparent boo
 	c := edge.NewChromium()
 	c.DataPath = d.webviewDataDir()
 	c.Debug = d.o.Inspectable
-	c.SetErrorCallback(func(err error) { d.o.Log.Error("WebView2 failed: the app stops", "page", ps.name, "err", err) })
+	c.SetErrorCallback(func(err error) { d.o.Log.Error("WebView2 failed", "page", ps.name, "err", err) })
 	if onMessage != nil {
 		c.MessageCallback = func(m string, _ *edge.ICoreWebView2, _ *edge.ICoreWebView2WebMessageReceivedEventArgs) { onMessage(m) }
 	}
@@ -609,8 +607,9 @@ func (d *winDriver) makeView(slot *view, hwnd uintptr, u string, transparent boo
 	d.loadPage(slot, c)
 }
 
-// webErrorOperationCanceled is COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED.
-const webErrorOperationCanceled = 16
+// webErrorOperationCanceled is COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED (14 in
+// WebView2.h; 16 is UNEXPECTED_ERROR).
+const webErrorOperationCanceled = 14
 
 // pageLoadWait is how long a page may take to load before it is loaded again.
 const pageLoadWait = 20 * time.Second
@@ -661,22 +660,16 @@ func processFailedKind(k edge.COREWEBVIEW2_PROCESS_FAILED_KIND) string {
 	return fmt.Sprint(int(k))
 }
 
-// showView makes v's web view visible and fills its window. It is called on every show, so a
-// view whose window was hidden, minimized or just made always draws again (a web view that thinks
-// it is hidden paints nothing).
+// showView makes sure v's web view is visible and fills its window. It is called on every show
+// (a web view made in a window that wasn't shown yet thinks it is hidden and paints nothing).
+// The panel's and the overview's web views are never set hidden when their windows hide: turning
+// a web view's visibility off and on again while clicks come in quickly can leave it blank.
 func (d *winDriver) showView(v view) {
 	if v.web == nil {
 		return
 	}
 	_ = v.web.Show()
 	v.web.Resize()
-}
-
-// hideView tells v's web view its window is hidden, so the next showView is a real change.
-func hideView(v view) {
-	if v.web != nil {
-		_ = v.web.Hide()
-	}
 }
 
 func (d *winDriver) webviewDataDir() string {
@@ -780,9 +773,14 @@ func (d *winDriver) applyCharRegion() {
 }
 
 func (d *winDriver) charMessage(m string) {
-	d.o.Log.Debug("buddy", "event", m)
+	if m == "bubble:on" || m == "bubble:off" {
+		d.o.Log.Debug("buddy", "event", m)
+	} else {
+		d.o.Log.Info("buddy", "event", m, "panelShown", visible(d.panel.hwnd), "overviewShown", visible(d.overview.hwnd))
+	}
 	if d.makingOverview && (m == "click" || m == "dblclick") {
-		return // the overview is on its way: a click meanwhile would only put the panel over it
+		d.o.Log.Info("buddy click ignored: the overview's web view is still being made")
+		return // a click meanwhile would only put the panel over it
 	}
 	switch m {
 	case "dblclick":
@@ -857,7 +855,9 @@ func (d *winDriver) setCharacterVisible(v, notify bool) {
 		d.showView(d.char)
 	} else {
 		pShowWindow.Call(d.char.hwnd, swHide)
-		hideView(d.char) // nothing to animate while hidden
+		if d.char.web != nil {
+			_ = d.char.web.Hide() // nothing to animate while hidden
+		}
 		d.hidePanel()
 	}
 	if notify && d.o.OnCharacterVisible != nil {
@@ -934,7 +934,6 @@ func (d *winDriver) togglePanel(fromTray bool) {
 func (d *winDriver) hidePanel() {
 	if visible(d.panel.hwnd) {
 		pShowWindow.Call(d.panel.hwnd, swHide)
-		hideView(d.panel)
 	}
 }
 
@@ -961,6 +960,7 @@ func (d *winDriver) showOverview(tab string) {
 		if tab != "" {
 			u += "#" + tab
 		}
+		d.o.Log.Info("making the overview window")
 		d.makingOverview = true
 		d.makeView(&d.overview, hwnd, u, false, "", nil)
 		d.makingOverview = false
@@ -968,11 +968,6 @@ func (d *winDriver) showOverview(tab string) {
 		d.overview.web.Eval(fmt.Sprintf("window.buddyShowTab && buddyShowTab('%s')", tab))
 	}
 	d.overviewOpen = true
-	if r, _, _ := pIsIconic.Call(d.overview.hwnd); r != 0 || !visible(d.overview.hwnd) {
-		// Coming back from hidden or minimized: make it a real change of visibility for the web
-		// view too, whatever it thought before.
-		hideView(d.overview)
-	}
 	if r, _, _ := pIsIconic.Call(d.overview.hwnd); r != 0 {
 		pShowWindow.Call(d.overview.hwnd, swRestore)
 	} else {
@@ -1080,17 +1075,8 @@ func wndProc(hwnd, m, wp, lp uintptr) uintptr {
 		return 0
 	case wmSize:
 		for _, v := range []view{d.overview, d.panel, d.char} {
-			if v.hwnd == hwnd && v.web != nil {
-				switch wp {
-				case sizeMinimized:
-					hideView(v)
-				case sizeRestored, sizeMaximized:
-					if visible(hwnd) {
-						d.showView(v) // back from minimized: visible again; otherwise a resize
-					} else {
-						v.web.Resize()
-					}
-				}
+			if v.hwnd == hwnd && v.web != nil && wp != sizeMinimized {
+				v.web.Resize()
 			}
 		}
 	case wmDpiChanged:
@@ -1120,7 +1106,6 @@ func wndProc(hwnd, m, wp, lp uintptr) uintptr {
 	case wmActivate:
 		if hwnd == d.panel.hwnd && wp&0xFFFF == waInactive && visible(hwnd) {
 			pShowWindow.Call(hwnd, swHide)
-			hideView(d.panel)
 			d.panelAutoHiddenAt = time.Now()
 		}
 	case wmTimer:
@@ -1131,11 +1116,11 @@ func wndProc(hwnd, m, wp, lp uintptr) uintptr {
 	case wmClose:
 		if hwnd == d.overview.hwnd {
 			// Closing the overview hides it; the app keeps running in the tray, as on macOS.
+			d.o.Log.Info("overview closed: k8s-buddy keeps running in the tray")
 			r := windowRect(hwnd)
 			d.state.OverviewW, d.state.OverviewH = r.w(), r.h()
 			d.saveState()
 			pShowWindow.Call(hwnd, swHide)
-			hideView(d.overview)
 			d.overviewOpen = false
 			return 0
 		}

@@ -7,6 +7,7 @@ import (
 	"github.com/dlebee/k8s-buddy/internal/history"
 	"github.com/dlebee/k8s-buddy/internal/logstore"
 	"github.com/dlebee/k8s-buddy/internal/proc"
+	stdlog "log"
 	"log/slog"
 	"net/http"
 	"os"
@@ -50,7 +51,9 @@ func main() {
 	if *verbose {
 		level = slog.LevelDebug
 	}
-	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	out := logOutput(*dataDir)
+	log := slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{Level: level}))
+	stdlog.SetOutput(out) // libraries that use the standard logger (WebView2's) land there too
 	// client-go is chatty about watch errors; we surface those per cluster in the UI instead.
 	klog.SetLogger(logr.Discard())
 	// Windows: kubeconfig exec plugins (kubelogin, which may run az) are started by client-go,
@@ -226,7 +229,8 @@ func run(log *slog.Logger, headless, openOverview bool, kubeconfig, dataDir stri
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	go func() {
-		<-sig
+		s := <-sig
+		log.Info("quitting", "signal", s.String())
 		driver.Quit()
 	}()
 
