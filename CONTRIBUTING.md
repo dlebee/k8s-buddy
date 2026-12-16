@@ -37,10 +37,12 @@ step. Before sending a change to `app.js`, check it parses as a module:
 cp internal/server/web/app.js /tmp/app.mjs && node --check /tmp/app.mjs
 ```
 
-Screens are moving, one at a time, from HTML strings to [Preact](https://preactjs.com) with
-[htm](https://github.com/developit/htm) templates (the Overview is the first). Import `html` and
-`mountScreen` from `ui.js`; the libraries are vendored in `web/vendor/` (see its README), so there is
-still no build step. Text in an `html` template is escaped for you, so a Preact screen doesn't call `esc()`.
+The UI is rendered with [Preact](https://preactjs.com) and [htm](https://github.com/developit/htm)
+templates. Import `html`, `mount` and `mountScreen` from `ui.js`, and the shared page head, scope chip
+and pickers from `components.js`. The libraries are vendored in `web/vendor/` (see its README), so there
+is still no build step. Text in an `html` template is escaped for you, so don't call `esc()` in one.
+A few pieces still build their own DOM, inside an `Island` from `components.js`: the cluster pickers,
+the history charts, the log output (it can hold thousands of lines) and the YAML search highlight.
 
 ### Test against a throwaway cluster
 

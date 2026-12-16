@@ -178,9 +178,3 @@ function open(anchor, kind, options) {
   search.focus();
 }
 
-// scopeChip summarises an active scope with a one-click reset, for screens that are filtered by it.
-export function scopeChip(total) {
-  const n = scope.clusters.size;
-  if (!n) return '';
-  return `<div class="scope-chip">Showing ${n} of ${total} clusters <button type="button" data-scope-clear>Show all</button></div>`;
-}

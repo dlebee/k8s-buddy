@@ -133,7 +133,7 @@ async function simulate(sel) {
 
 let viewGen = 0;
 
-export async function costView(view, head, current) {
+export async function costView(view, current) {
   const gen = ++viewGen;
   mountScreen(view, html`<${Head} title="Cost" sub="Find worker nodes you could remove by moving their replicas onto other worker nodes." /><div class="card empty">Loading…</div>`);
   // mode: 'tags' | 'clusters'; '' = tags when any exist.

@@ -1,7 +1,7 @@
 // Kubernetes version context: how far a version is from the newest minor, the "newest − 1" line
 // managed platforms default to, and its own patch / end-of-life status. Shown in an instant hover
 // card (not the browser's slow native tooltip) and inline in the node drawer.
-import { api, esc } from '/static/common.js';
+import { api } from '/static/common.js';
 import { html, mount } from '/static/ui.js';
 
 let releases = [];
@@ -54,15 +54,7 @@ export function VersionCard({ ver }) {
   </div>`;
 }
 
-// verSpan renders a version that shows the card on hover.
-export function verSpan(v, extra = '') {
-  if (!v) return `<span class="ver ${extra}"></span>`;
-  const i = versionInfo(v);
-  if (!i) return `<span class="ver ${extra}">${esc(v)}</span>`;
-  return `<span class="ver k8sv ${i.tone} ${extra}" data-k8sv="${esc(v)}" tabindex="0">${esc(v)}${i.behind >= 2 ? ` <small>−${i.behind}</small>` : ''}</span>`;
-}
-
-// ver is verSpan as a Preact tree, for screens rendered with Preact.
+// ver renders a version that shows the card on hover.
 export function ver(v, extra = '') {
   if (!v) return html`<span class="ver ${extra}"></span>`;
   const i = versionInfo(v);

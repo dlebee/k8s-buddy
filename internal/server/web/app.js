@@ -3,12 +3,12 @@ import { logsTab } from '/static/logs.js';
 import { costView } from '/static/cost.js';
 import { quotasView } from '/static/quotas.js';
 import { spikesView } from '/static/spikes.js';
-import { loadReleases, versionInfo } from '/static/versions.js';
+import { loadReleases, ver } from '/static/versions.js';
 import { html, mountScreen, mount, unmount, useRef, useLayoutEffect, useMemo, useState, useEffect } from '/static/ui.js';
 import { Head, ScopeChip, Pickers, Island, registerPickers } from '/static/components.js';
 import { renderSummary } from '/static/summary.js';
 import { mountForwardsDock } from '/static/forwards.js';
-import { scope, setScope, scopeParam, inScope, picker, pruneClusters, scopeChip, tagPicker, refreshTags } from '/static/scope.js';
+import { scope, setScope, scopeParam, inScope, picker, pruneClusters, tagPicker, refreshTags } from '/static/scope.js';
 import { openTagEditor } from '/static/tags.js';
 import { mountExposure } from '/static/exposure.js';
 import { collectedView } from '/static/collected.js';
@@ -61,7 +61,7 @@ async function render() {
   closeDrawer();
   exposureHandle?.destroy(); exposureHandle = null;
   try {
-    await ({ overview, resources, exposure, alerts: () => alertsView('active'), history: () => alertsView('all'), doctor, settings: (p) => settings(p), cost: costPage, quotas: quotasPage, spikes: spikesPage, logs: (p) => collectedView(view, { head, current: () => current, params: p }) })[r.name](r.params);
+    await ({ overview, resources, exposure, alerts: () => alertsView('active'), history: () => alertsView('all'), doctor, settings: (p) => settings(p), cost: costPage, quotas: quotasPage, spikes: spikesPage, logs: (p) => collectedView(view, { current: () => current, params: p }) })[r.name](r.params);
   } catch (e) {
     mountScreen(view, html`<div class="card empty"><span class="big">⚠️</span>${e.message}</div>`);
   }
@@ -134,10 +134,6 @@ const statusLabel = { connected: 'Connected', syncing: 'Syncing', connecting: 'C
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
 async function loadClusters() { clustersCache = await api('/api/clusters'); return clustersCache; }
-
-function head(title, sub, right = '') {
-  return `<div class="page-head"><div><h1>${title}</h1>${sub ? `<p>${sub}</p>` : ''}</div><div class="spacer"></div>${right}</div>`;
-}
 
 // ---------- exposure ----------
 let exposureHandle = null, exposureGen = 0;
@@ -235,13 +231,6 @@ function AlertRow({ a, after = render }) {
     </div></div>`;
 }
 
-function VerSpan({ v, extra = '' }) {
-  if (!v) return html`<span class=${`ver ${extra}`}></span>`;
-  const i = versionInfo(v);
-  if (!i) return html`<span class=${`ver ${extra}`}>${v}</span>`;
-  return html`<span class=${`ver k8sv ${i.tone} ${extra}`} data-k8sv=${v} tabindex="0">${v}${i.behind >= 2 && html` <small>−${i.behind}</small>`}</span>`;
-}
-
 function ClusterCard({ c }) {
   const h = clusterHealth(c), s = c.stats;
   const active = s ? s.pods - s.podsDone : 0;
@@ -260,7 +249,7 @@ function ClusterCard({ c }) {
     go('resources', { kind: 'pods' });
   };
   return html`<div class=${`card cluster h-${h}`} data-name=${c.name} data-status=${c.status} onClick=${open}>
-    <div class="top"><span class=${`dot ${c.status === 'connected' ? h : c.status}`}></span><span class="name" title=${c.name}>${c.name}</span><${VerSpan} v=${c.version} /></div>
+    <div class="top"><span class=${`dot ${c.status === 'connected' ? h : c.status}`}></span><span class="name" title=${c.name}>${c.name}</span>${ver(c.version)}</div>
     <div class="ctags">${(c.tags || []).map((t) => html`<span class="ms-chip">#${t}</span>`)}<button class="ctag-add" data-tag-edit=${c.name} title="Tag this cluster">${c.tags?.length ? '✎' : '+ tag'}</button></div>
     ${s ? html`<div class="metrics">
         <div><b class=${s.nodesReady < s.nodes ? 'bad' : ''}>${s.nodesReady}/${s.nodes}</b>nodes</div>
@@ -435,7 +424,7 @@ function columnsFor(f, list) {
       id: 'c:' + label, label,
       td: (r) => {
         const v = r.cols[ci] ?? '';
-        if (nodes && label === 'Version') return html`<td><${VerSpan} v=${v} /></td>`;
+        if (nodes && label === 'Version') return html`<td>${ver(v)}</td>`;
         if (nodes && label === 'Disks') return diskCell(v);
         return html`<td title=${v}>${v}</td>`;
       },
@@ -1091,7 +1080,7 @@ async function spikesPage() {
   if (current !== 'spikes') return;
   const monitored = ov.clusters.filter((c) => c.status !== 'excluded').map((c) => c.name);
   pruneClusters(monitored);
-  await spikesView(view, { head, current: () => current, monitored, mountPickers, scopeChip, openWorkload: (r) => openRelated(KIND_IDS[r.kind] || 'pods', { cluster: r.cluster, namespace: r.namespace, name: r.workload }) });
+  await spikesView(view, { current: () => current, monitored, openWorkload: (r) => openRelated(KIND_IDS[r.kind] || 'pods', { cluster: r.cluster, namespace: r.namespace, name: r.workload }) });
 }
 
 async function quotasPage() {
@@ -1099,7 +1088,7 @@ async function quotasPage() {
   if (current !== 'quotas') return;
   const monitored = ov.clusters.filter((c) => c.status !== 'excluded').map((c) => c.name);
   pruneClusters(monitored);
-  await quotasView(view, { head, current: () => current, monitored, mountPickers, scopeChip, openWorkload: (r) => openRelated(KIND_IDS[r.kind] || 'pods', { cluster: r.cluster, namespace: r.namespace, name: r.workload }) });
+  await quotasView(view, { current: () => current, monitored, openWorkload: (r) => openRelated(KIND_IDS[r.kind] || 'pods', { cluster: r.cluster, namespace: r.namespace, name: r.workload }) });
 }
 
 async function costPage() {
@@ -1107,7 +1096,7 @@ async function costPage() {
     if (current === 'cost') mountScreen(view, html`<${Head} title="Cost" sub="A beta feature." /><div class="card empty"><span class="big">🧪</span>Cost is a beta feature.<br /><span class="muted">Turn it on in Settings → Beta features.</span><br /><a class="btn sm" style="margin-top:10px" href="#settings">Open Settings</a></div>`);
     return;
   }
-  await costView(view, head, () => current);
+  await costView(view, () => current);
 }
 
 // doctorNext: " Next automatic checkup in 5 h." (empty when the schedule is off).
@@ -1351,7 +1340,7 @@ function Settings({ s, ov, startTab }) {
         <div>
           <div class="toolbar"><button class="btn sm" id="selNone" onClick=${() => setAll(() => true)}>Uncheck all</button><button class="btn sm" id="selAll" onClick=${() => setAll(() => false)}>Check all</button><button class="btn sm danger" id="selBad" onClick=${() => setAll((n, ex) => ex || byName[n]?.status === 'error')}>Uncheck unreachable</button></div>
           <div class="ctx-list">${ov.clusters.map((c) => html`<label key=${c.name}><input type="checkbox" data-ctx=${c.name} checked=${!form.excluded.has(c.name)} onChange=${(e) => set((f) => { const ex = new Set(f.excluded); e.target.checked ? ex.delete(c.name) : ex.add(c.name); return { excluded: ex }; })} />
-            <span class=${`dot ${c.status === 'connected' ? clusterHealth(c) : c.status}`}></span><span class="n">${c.name}</span>${c.version && html`<${VerSpan} v=${c.version} extra="ctx-ver" />`}<span class="muted" style="font-size:12px">${statusLabel[c.status] || c.status}</span>
+            <span class=${`dot ${c.status === 'connected' ? clusterHealth(c) : c.status}`}></span><span class="n">${c.name}</span>${c.version && ver(c.version, 'ctx-ver')}<span class="muted" style="font-size:12px">${statusLabel[c.status] || c.status}</span>
             <input class="input tag-in" data-tags=${c.name} value=${form.tags[c.name]} onInput=${(e) => set((f) => ({ tags: { ...f.tags, [c.name]: e.target.value } }))} placeholder="tags: prod, eastus" title="Your own tags for this cluster, comma-separated. Stored only in k8s-buddy's settings, never in your kubeconfig." spellcheck="false" autocomplete="off" /></label>`)}</div>
           <button class="btn sm" data-tag-edit="" style="margin-top:8px">Edit cluster tags…</button>
           <p class="muted" style="font-size:12px;margin:6px 0 0">Tags are yours: kept only in k8s-buddy's settings on this computer (never written to your kubeconfig). Use them to filter clusters, and in Cost optimization to group clusters that could share capacity.</p>
