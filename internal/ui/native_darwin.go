@@ -82,40 +82,40 @@ func (n *native) SetAppSwitcher(mode string) {
 
 func (n *native) SetCharacterSize(scale float64) { C.buddy_set_character_size(C.double(scale)) }
 
-// keyAnswers holds the callbacks of MCP key questions shown in a native dialog, by request id.
+// pairAnswers holds the callbacks of pairing questions shown in a native dialog, by request id.
 var (
-	keyMu      sync.Mutex
-	keyAnswers = map[string]func(bool){}
+	pairMu      sync.Mutex
+	pairAnswers = map[string]func(bool){}
 )
 
-// AskMCPKey asks, in a native dialog, whether app may have the MCP key (see server.KeyAsker).
-func (n *native) AskMCPKey(id, app string, answer func(bool)) {
-	keyMu.Lock()
-	keyAnswers[id] = answer
-	keyMu.Unlock()
+// AskPair asks, in a native dialog, whether app may pair with k8s-buddy (see server.PairAsker).
+func (n *native) AskPair(id, app string, answer func(bool)) {
+	pairMu.Lock()
+	pairAnswers[id] = answer
+	pairMu.Unlock()
 	i, freeID := cstr(id)
 	defer freeID()
 	a, freeApp := cstr(app)
 	defer freeApp()
-	C.buddy_ask_mcp_key(i, a)
+	C.buddy_ask_pair(i, a)
 }
 
-// DismissMCPKey closes the dialog for a request that ended without an answer.
-func (n *native) DismissMCPKey(id string) {
-	keyMu.Lock()
-	delete(keyAnswers, id)
-	keyMu.Unlock()
+// DismissPair closes the dialog for a request that ended without an answer.
+func (n *native) DismissPair(id string) {
+	pairMu.Lock()
+	delete(pairAnswers, id)
+	pairMu.Unlock()
 	i, free := cstr(id)
 	defer free()
-	C.buddy_dismiss_mcp_key(i)
+	C.buddy_dismiss_pair(i)
 }
 
-//export goBuddyMCPKeyAnswer
-func goBuddyMCPKeyAnswer(id *C.char, allow C.int) {
-	keyMu.Lock()
-	answer := keyAnswers[C.GoString(id)]
-	delete(keyAnswers, C.GoString(id))
-	keyMu.Unlock()
+//export goBuddyPairAnswer
+func goBuddyPairAnswer(id *C.char, allow C.int) {
+	pairMu.Lock()
+	answer := pairAnswers[C.GoString(id)]
+	delete(pairAnswers, C.GoString(id))
+	pairMu.Unlock()
 	if answer != nil {
 		go answer(allow != 0)
 	}

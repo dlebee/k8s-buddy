@@ -110,15 +110,19 @@ type MCP struct {
 	Enabled bool   `json:"enabled"`
 	Port    int    `json:"port"`
 	Key     string `json:"key"`
-	// Grants are the apps that asked for the key and were allowed (see the key request on the MCP
-	// server). A new key revokes them all, and the list starts over.
-	Grants []MCPGrant `json:"grants,omitempty"`
+	// Pairs are the apps paired with k8s-buddy (see pairing on the MCP server): each has its own
+	// key, accepted like Key. Changing Key leaves them paired; Unpair in Settings removes one.
+	Pairs []MCPPair `json:"pairs,omitempty"`
 }
 
-// MCPGrant is one app given the MCP key: the name it sent, and when.
-type MCPGrant struct {
-	App string    `json:"app"`
-	At  time.Time `json:"at"`
+// MCPPair is one paired app. Only a hash of its key is kept: the key itself is handed to the app
+// once, when it pairs.
+type MCPPair struct {
+	ID       string    `json:"id"`
+	App      string    `json:"app"`
+	KeyHash  string    `json:"keyHash"` // hex SHA-256 of the app's key
+	PairedAt time.Time `json:"pairedAt"`
+	LastUsed time.Time `json:"lastUsed,omitempty"`
 }
 
 const (

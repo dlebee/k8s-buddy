@@ -10,8 +10,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/dlebee/k8s-buddy/internal/config"
 )
 
 // fakeAsker stands in for the Mac app's dialog: it answers each question as told, or not at all.
@@ -25,7 +23,7 @@ type fakeAsker struct {
 func (f *fakeAsker) ShowOverview(string) {}
 func (f *fakeAsker) TogglePanel()        {}
 func (f *fakeAsker) HidePanel()          {}
-func (f *fakeAsker) AskMCPKey(id, app string, answer func(bool)) {
+func (f *fakeAsker) AskPair(id, app string, answer func(bool)) {
 	f.mu.Lock()
 	f.asked = append(f.asked, app)
 	reply := f.reply
@@ -34,13 +32,13 @@ func (f *fakeAsker) AskMCPKey(id, app string, answer func(bool)) {
 		go reply(app, answer)
 	}
 }
-func (f *fakeAsker) DismissMCPKey(id string) {
+func (f *fakeAsker) DismissPair(id string) {
 	f.mu.Lock()
 	f.dismissed = append(f.dismissed, id)
 	f.mu.Unlock()
 }
 
-func keyURL(mcpURL string) string { return mcpURL + "/key-request" }
+func keyURL(mcpURL string) string { return mcpURL + "/pair" }
 
 // askKey posts a key request and returns the status and body.
 func askKey(t *testing.T, ctx context.Context, url, body string, hdr ...string) (int, string) {
@@ -63,7 +61,7 @@ func askKey(t *testing.T, ctx context.Context, url, body string, hdr ...string) 
 	return resp.StatusCode, string(b)
 }
 
-func TestKeyRequestGuard(t *testing.T) {
+func TestPairGuard(t *testing.T) {
 	s, u := startMCP(t)
 	asker := &fakeAsker{reply: func(_ string, answer func(bool)) { answer(true) }}
 	s.SetActions(asker)
@@ -87,7 +85,7 @@ func TestKeyRequestGuard(t *testing.T) {
 		{"not JSON at all", http.StatusBadRequest, `app=web`, nil},
 	}
 	for _, c := range cases {
-		if code, body := askKey(t, ctx, url, c.body, c.hdr...); code != c.code || strings.Contains(body, testMCPKey) {
+		if code, body := askKey(t, ctx, url, c.body, c.hdr...); code != c.code || strings.Contains(body, "kbp_") {
 			t.Errorf("%s: got %d %q, want %d", c.name, code, body, c.code)
 		}
 	}
@@ -100,7 +98,7 @@ func TestKeyRequestGuard(t *testing.T) {
 	}
 }
 
-func TestKeyRequestAllowAndDeny(t *testing.T) {
+func TestPairAllowAndDeny(t *testing.T) {
 	s, u := startMCP(t)
 	allow := true
 	asker := &fakeAsker{reply: func(_ string, answer func(bool)) { answer(allow) }}
@@ -108,34 +106,45 @@ func TestKeyRequestAllowAndDeny(t *testing.T) {
 	ctx := context.Background()
 
 	code, body := askKey(t, ctx, keyURL(u), `{"app":"Shop Helper"}`)
-	var got struct{ Key string }
-	if code != http.StatusOK || json.Unmarshal([]byte(body), &got) != nil || got.Key != testMCPKey {
+	var got struct{ Key, App string }
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &got) != nil || !strings.HasPrefix(got.Key, "kbp_") || got.Key == testMCPKey || got.App != "Shop Helper" {
 		t.Fatalf("allowed: %d %q", code, body)
 	}
-	if g := s.settings.Get().MCP.Grants; len(g) != 1 || g[0].App != "Shop Helper" || g[0].At.IsZero() {
-		t.Errorf("grant not recorded: %+v", g)
+	p := s.settings.Get().MCP.Pairs
+	if len(p) != 1 || p[0].App != "Shop Helper" || p[0].PairedAt.IsZero() || p[0].KeyHash == "" || strings.Contains(p[0].KeyHash, got.Key) {
+		t.Fatalf("pair not recorded: %+v", p)
+	}
+	// The app's own key works on the MCP endpoint, and its use is recorded.
+	if code, _ := mcpPost(t, u, "Bearer "+got.Key, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`); code != http.StatusOK {
+		t.Errorf("paired key on /mcp: %d", code)
+	}
+	if p := s.settings.Get().MCP.Pairs; p[0].LastUsed.IsZero() {
+		t.Error("last use not recorded")
+	}
+	if code, _ := mcpPost(t, u, "Bearer kbp_"+strings.Repeat("0", 64), `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`); code != http.StatusUnauthorized {
+		t.Errorf("made-up paired key: %d", code)
 	}
 
 	allow = false
-	for i := 1; i <= keyRequestDenied; i++ {
-		if code, body := askKey(t, ctx, keyURL(u), `{"app":"Shop Helper"}`); code != http.StatusForbidden || strings.Contains(body, testMCPKey) {
+	for i := 1; i <= pairDenied; i++ {
+		if code, body := askKey(t, ctx, keyURL(u), `{"app":"Shop Helper"}`); code != http.StatusForbidden || strings.Contains(body, "kbp_") {
 			t.Fatalf("denial %d: %d %q", i, code, body)
 		}
 	}
 	// After a few denials in a row, requests are refused without asking.
 	n := len(asker.asked)
 	if code, _ := askKey(t, ctx, keyURL(u), `{"app":"Shop Helper"}`); code != http.StatusTooManyRequests {
-		t.Errorf("after %d denials: %d", keyRequestDenied, code)
+		t.Errorf("after %d denials: %d", pairDenied, code)
 	}
 	if len(asker.asked) != n {
 		t.Error("a paused request still asked the user")
 	}
-	if g := s.settings.Get().MCP.Grants; len(g) != 1 {
-		t.Errorf("denials changed the grants: %+v", g)
+	if p := s.settings.Get().MCP.Pairs; len(p) != 1 {
+		t.Errorf("denials changed the paired apps: %+v", p)
 	}
 }
 
-func TestKeyRequestOneAtATime(t *testing.T) {
+func TestPairOneAtATime(t *testing.T) {
 	s, u := startMCP(t)
 	release := make(chan func(bool), 1)
 	s.SetActions(&fakeAsker{reply: func(_ string, answer func(bool)) { release <- answer }})
@@ -152,7 +161,7 @@ func TestKeyRequestOneAtATime(t *testing.T) {
 	}
 }
 
-func TestKeyRequestAppGivesUp(t *testing.T) {
+func TestPairAppGivesUp(t *testing.T) {
 	s, u := startMCP(t)
 	asker := &fakeAsker{} // never answers
 	s.SetActions(asker)
@@ -175,28 +184,28 @@ func TestKeyRequestAppGivesUp(t *testing.T) {
 	if len(asker.dismissed) != 1 {
 		t.Fatalf("question not taken away: %v", asker.dismissed)
 	}
-	s.keys.mu.Lock()
-	pending, denials := s.keys.pending, s.keys.denials
-	s.keys.mu.Unlock()
+	s.pairs.mu.Lock()
+	pending, denials := s.pairs.pending, s.pairs.denials
+	s.pairs.mu.Unlock()
 	if pending != nil || denials != 0 {
 		t.Errorf("pending %v, denials %d", pending, denials)
 	}
 }
 
-func TestKeyRequestOnThePage(t *testing.T) {
+func TestPairOnThePage(t *testing.T) {
 	s, u := startMCP(t) // no native app: the overview page asks
 	h := s.Handler()
 	done := make(chan string, 1)
 	go func() { _, body := askKey(t, context.Background(), keyURL(u), `{"app":"Shop Helper"}`); done <- body }()
-	var kr *KeyRequest
+	var kr *PairRequest
 	for deadline := time.Now().Add(2 * time.Second); kr == nil && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		kr = s.keyRequestForPage()
+		kr = s.pairRequestForPage()
 	}
 	if kr == nil || kr.App != "Shop Helper" {
 		t.Fatalf("the page has nothing to ask: %+v", kr)
 	}
 	answer := func(id, body, token string) int {
-		r := httptest.NewRequest(http.MethodPost, "/api/mcp/key-request/"+id, strings.NewReader(body))
+		r := httptest.NewRequest(http.MethodPost, "/api/mcp/pair-request/"+id, strings.NewReader(body))
 		r.Host = s.addr
 		r.Header.Set("X-Buddy-Token", token)
 		w := httptest.NewRecorder()
@@ -212,47 +221,73 @@ func TestKeyRequestOnThePage(t *testing.T) {
 	if c := answer(kr.ID, `{"allow":true}`, s.token); c != http.StatusNoContent {
 		t.Errorf("answer: %d", c)
 	}
-	if body := <-done; !strings.Contains(body, testMCPKey) {
+	if body := <-done; !strings.Contains(body, `"key":"kbp_`) {
 		t.Errorf("allowed on the page, got %q", body)
 	}
-	if s.keyRequestForPage() != nil {
+	if s.pairRequestForPage() != nil {
 		t.Error("still asking after the answer")
 	}
 }
 
-func TestKeyRequestOffAndNewKey(t *testing.T) {
+func TestPairUnpairAndManualKey(t *testing.T) {
 	s, u := startMCP(t)
 	s.SetActions(&fakeAsker{reply: func(_ string, answer func(bool)) { answer(true) }})
-	if code, _ := askKey(t, context.Background(), keyURL(u), `{"app":"a"}`); code != http.StatusOK {
-		t.Fatalf("allowed: %d", code)
+	var a, b struct{ Key string }
+	for _, x := range []*struct{ Key string }{&a, &b} {
+		code, body := askKey(t, context.Background(), keyURL(u), `{"app":"Shop Helper"}`)
+		if code != http.StatusOK || json.Unmarshal([]byte(body), x) != nil {
+			t.Fatalf("pair: %d %q", code, body)
+		}
 	}
-	// Saving Settings with the same key keeps the grants; a new key revokes them.
+	if a.Key == b.Key {
+		t.Fatal("two pairings got the same key")
+	}
 	h := s.Handler()
-	put := func(st config.Settings) {
-		b, _ := json.Marshal(st)
-		r := httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(string(b)))
+	call := func(method, path, body string) int {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		r.Host = s.addr
 		r.Header.Set("X-Buddy-Token", s.token)
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
-		if w.Code != http.StatusOK && w.Code != http.StatusNoContent {
-			t.Fatalf("PUT settings: %d %s", w.Code, w.Body)
-		}
+		return w.Code
 	}
+	tools := `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
+	// Saving Settings, even with a new manual key, keeps the paired apps and their keys working.
 	st := s.settings.Get()
-	st.MCP.Grants = nil // a page doesn't send them back
-	put(st)
-	if len(s.settings.Get().MCP.Grants) != 1 {
-		t.Error("saving Settings lost the grants")
-	}
+	st.MCP.Pairs = nil // a page doesn't send them back
 	st.MCP.Key = "another-key-0123456789"
-	put(st)
-	if g := s.settings.Get().MCP.Grants; len(g) != 0 {
-		t.Errorf("a new key kept the grants: %+v", g)
+	body, _ := json.Marshal(st)
+	if c := call(http.MethodPut, "/api/settings", string(body)); c != http.StatusOK && c != http.StatusNoContent {
+		t.Fatalf("PUT settings: %d", c)
 	}
-	// With the MCP server off, there's nothing to ask.
+	if n := len(s.settings.Get().MCP.Pairs); n != 2 {
+		t.Fatalf("saving Settings changed the paired apps: %d", n)
+	}
+	if code, _ := mcpPost(t, u, "Bearer "+a.Key, tools); code != http.StatusOK {
+		t.Errorf("paired key after a new manual key: %d", code)
+	}
+	if code, _ := mcpPost(t, u, "Bearer "+testMCPKey, tools); code != http.StatusUnauthorized {
+		t.Errorf("the old manual key still works: %d", code)
+	}
+	// Unpair removes that app only.
+	first := s.settings.Get().MCP.Pairs[0].ID
+	if c := call(http.MethodDelete, "/api/mcp/pairs/"+first, ""); c != http.StatusNoContent {
+		t.Fatalf("unpair: %d", c)
+	}
+	if c := call(http.MethodDelete, "/api/mcp/pairs/"+first, ""); c != http.StatusNotFound {
+		t.Errorf("unpair twice: %d", c)
+	}
+	if code, _ := mcpPost(t, u, "Bearer "+a.Key, tools); code != http.StatusUnauthorized {
+		t.Errorf("unpaired key still works: %d", code)
+	}
+	if code, _ := mcpPost(t, u, "Bearer "+b.Key, tools); code != http.StatusOK {
+		t.Errorf("the other app's key: %d", code)
+	}
+	// With the MCP server off, nothing answers.
+	st = s.settings.Get()
 	st.MCP.Enabled = false
-	put(st)
+	body, _ = json.Marshal(st)
+	call(http.MethodPut, "/api/settings", string(body))
 	if _, err := http.Post(keyURL(u), "application/json", strings.NewReader(`{"app":"a"}`)); err == nil {
 		t.Error("the MCP server still answers when off")
 	}

@@ -1333,10 +1333,7 @@ function Settings({ s, ov, startTab }) {
             <button class="btn sm" id="mcpShow" type="button" onClick=${() => setShowKey(!showKey)}>${showKey ? 'Hide' : 'Show'}</button><button class="btn sm" id="mcpNew" type="button" onClick=${() => { set({ mcpKey: newMCPKey() }); setShowKey(true); }}>New key</button><button class="btn sm" id="mcpCopy" type="button" onClick=${() => copyCmd(form.mcpKey)}>Copy key</button>
           </div>
           <${MCPStatus} tick=${mcpTick} keyNow=${() => live.current.form.mcpKey.trim()} />
-          ${(s.mcp?.grants || []).length > 0 && html`<div class="muted" style="font-size:12px" id="mcpGrants">
-            <b style="color:var(--text)">Apps given the key</b> (they asked, and you allowed it):${' '}
-            ${[...s.mcp.grants].reverse().map((g, i) => html`${i > 0 && ', '}${g.app} <span title=${new Date(g.at).toLocaleString()}>(${ago(g.at)} ago)</span>`)}.
-            New key takes it back from all of them.</div>`}
+          <${PairedApps} initial=${s.mcp?.pairs || []} />
           <p class="muted" style="font-size:12px;margin:0">Only this computer can reach it (127.0.0.1), and every request must send the key as <code>${'Authorization: Bearer <key>'}</code> (any word works in place of Bearer). Anyone with the key can read everything k8s-buddy shows you, so treat it like a password.</p>
         </div>`)}
       ${row('alerts', 'Nudge me for', 'The buddy bounces and the menu bar count goes up at this level and above.', html`
@@ -1375,6 +1372,30 @@ function Settings({ s, ov, startTab }) {
         <div id="muted">${form.muted.length ? form.muted.map((k) => html`<div key=${k} style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><code style="flex:1;word-break:break-all">${k}</code><button class="btn sm" data-unmute=${k} onClick=${() => set((f) => ({ muted: f.muted.filter((x) => x !== k) }))}>Unmute</button></div>`) : html`<span class="muted">None</span>`}</div>`)}
     </div>
     <div class="save-bar"><span class="muted" id="dirty">${dirty ? 'Unsaved changes' : ''}</span><button class="btn primary" id="save" disabled=${dead} onClick=${() => save()}>Save changes</button></div>`;
+}
+
+// PairedApps lists the apps paired with k8s-buddy (each with its own MCP key) and unpairs one,
+// which takes back only that app's key.
+function PairedApps({ initial }) {
+  const [pairs, setPairs] = useState(initial);
+  if (!pairs.length) return null;
+  const unpair = async (p) => {
+    try {
+      await api(`/api/mcp/pairs/${encodeURIComponent(p.id)}`, { method: 'DELETE' });
+      setPairs((all) => all.filter((x) => x.id !== p.id));
+      toast(`Unpaired ${p.app}`);
+    } catch (e) { toast(e.message.replace(/^\d+ /, '')); }
+  };
+  const when = (t) => new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return html`<div class="mcp-pairs" id="mcpPairs">
+    <b style="font-size:12px">Paired apps</b> <span class="muted" style="font-size:12px">each has its own key; a new key above doesn't affect them</span>
+    ${pairs.map((p) => html`<div key=${p.id} style="display:flex;gap:8px;align-items:center;margin-top:6px;font-size:12px">
+      <b style="flex:1">${p.app}</b>
+      <span class="muted">paired ${when(p.pairedAt)}</span>
+      <span class="muted">${p.lastUsed && !p.lastUsed.startsWith('0001') ? `last used ${ago(p.lastUsed)} ago` : 'not used yet'}</span>
+      <button class="btn sm" type="button" data-unpair=${p.id} onClick=${() => unpair(p)}>Unpair</button>
+    </div>`)}
+  </div>`;
 }
 
 // LogNamespaces: per watched cluster, the chosen namespaces as chips; open a cluster to tick
@@ -1525,28 +1546,29 @@ const onChange = debounce(() => {
   refreshAzure();
   if ((current === 'alerts' || current === 'history') && drawer.hidden) render();
 }, 600);
-stream({ summary: (sum) => { onChange(); askKeyRequest(sum.keyRequest); } });
+stream({ summary: (sum) => { onChange(); askPairRequest(sum.pairRequest); } });
 
-// askKeyRequest asks whether an app may have the MCP key, when one is waiting and there's no Mac
-// app to ask in (k8s-buddy in a browser). Deny is the default; a request that ends while the
-// question is open (it timed out, or the app gave up) takes the question away.
-let keyAsking = null;
-async function askKeyRequest(kr) {
-  if (!kr) { if (keyAsking) { keyAsking = null; closeAskDialog(); } return; }
-  if (keyAsking === kr.id) return;
-  keyAsking = kr.id;
+// askPairRequest asks whether an app may pair (get its own MCP key), when one is waiting and
+// there's no Mac app to ask in (k8s-buddy in a browser). Deny is the default; a request that ends
+// while the question is open (it timed out, or the app gave up) takes the question away.
+let pairAsking = null;
+async function askPairRequest(kr) {
+  if (!kr) { if (pairAsking) { pairAsking = null; closeAskDialog(); } return; }
+  if (pairAsking === kr.id) return;
+  pairAsking = kr.id;
   const k = await askDialog({
-    title: `“${kr.app}” is asking for the MCP key to read your clusters. Allow?`,
-    text: `A program on this computer asked, and it calls itself “${kr.app}”. Allow only if you just started it. With the key it can read everything k8s-buddy shows you, read-only. Making a new key in Settings → MCP takes it back.`,
+    title: `Pair “${kr.app}”? It will be able to read your clusters through MCP.`,
+    text: `A program on this computer asked to pair, and it calls itself “${kr.app}”. Allow only if you just started it. It gets its own key for k8s-buddy's read-only tools. You can unpair it any time in Settings → MCP.`,
     buttons: [{ key: 'allow', label: 'Allow' }, { key: 'deny', label: 'Deny', kind: 'primary' }],
   });
-  if (keyAsking !== kr.id) return; // taken away: the request is over
-  keyAsking = null;
+  if (pairAsking !== kr.id) return; // taken away: the request is over
+  pairAsking = null;
   try {
-    await api(`/api/mcp/key-request/${encodeURIComponent(kr.id)}`, { method: 'POST', body: JSON.stringify({ allow: k === 'allow' }) });
-    if (k === 'allow') toast(`Gave the MCP key to ${kr.app}`);
+    await api(`/api/mcp/pair-request/${encodeURIComponent(kr.id)}`, { method: 'POST', body: JSON.stringify({ allow: k === 'allow' }) });
+    if (k === 'allow') toast(`Paired ${kr.app}`);
   } catch (e) { toast(e.message.replace(/^\d+ /, '')); }
 }
+
 setInterval(() => {
   if (document.hidden) return;
   // The resource list keeps updating under an open drawer, so the row you opened and the drawer

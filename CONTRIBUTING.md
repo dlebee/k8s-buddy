@@ -31,10 +31,11 @@ make vet        # go vet ./...
 ```
 
 The web UI is plain ES modules in `internal/server/web/`, embedded into the binary, so there's no build
-step. Before sending a change to `app.js`, check it parses as a module:
+step. Before sending a change, check every module parses. Read them as modules from stdin: a plain
+`node --check file.js` doesn't parse the file as a module and lets syntax errors through.
 
 ```bash
-cp internal/server/web/app.js /tmp/app.mjs && node --check /tmp/app.mjs
+for f in internal/server/web/*.js; do node --check --input-type=module < "$f" || echo "$f"; done
 ```
 
 The UI is rendered with [Preact](https://preactjs.com) and [htm](https://github.com/developit/htm)
