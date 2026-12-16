@@ -1223,18 +1223,28 @@ func (d *winDriver) hidePanel() {
 // createOverview makes the overview window, hidden, with its web view and page, at start-up like
 // the buddy's and the panel's. Opening it later only shows it: making a web view waits on
 // WebView2 in a message loop, and doing that on a click raced with the clicks that followed.
+// overviewMin is the overview window's smallest size in pixels: the page's smallest size, zoomed
+// by winBase, but never more than the screen it is on (a small laptop screen at 100%).
+func (d *winDriver) overviewMin(hwnd uintptr) (int32, int32) {
+	s := dpiScale(hwnd) * winBase
+	wa := workAreaOf(hwnd)
+	return min(int32(overMinW*s), wa.w()), min(int32(overMinH*s), wa.h())
+}
+
 func (d *winDriver) createOverview() {
 	// An ordinary window with a taskbar button while it is open, not on top of other apps:
 	// a sign-in window an exec plugin opens (az, kubelogin) must be able to come in front.
 	hwnd := createWindow(wsExAppWindow, "K8sBuddyOverview", "k8s-buddy", wsOverlappedWindow|wsClipChildren,
 		0, 0, overW, overH, d.inst)
 	d.overview.hwnd = hwnd
-	s := dpiScale(hwnd)
+	// The page inside is winBase times larger than on macOS: the window is too, so it shows as much.
+	s := dpiScale(hwnd) * winBase
+	wa := workAreaOf(hwnd)
 	w, h := int32(overW*s), int32(overH*s)
-	if d.state.OverviewW >= int32(overMinW*s) && d.state.OverviewH >= int32(overMinH*s) {
+	minW, minH := d.overviewMin(hwnd)
+	if d.state.OverviewW >= minW && d.state.OverviewH >= minH {
 		w, h = d.state.OverviewW, d.state.OverviewH
 	}
-	wa := workAreaOf(hwnd)
 	w, h = min(w, wa.w()), min(h, wa.h())
 	setPos(hwnd, wa.Left+(wa.w()-w)/2, wa.Top+(wa.h()-h)/2, w, h, 0)
 	d.makingOverview = true
@@ -1408,9 +1418,9 @@ func wndProc(hwnd, m, wp, lp uintptr) uintptr {
 		return 0
 	case wmGetMinMaxInfo:
 		if hwnd == d.overview.hwnd && hwnd != 0 {
-			s := dpiScale(hwnd)
 			mm := (*minMaxInfo)(unsafe.Add(nil, lp))
-			mm.MinTrackSize = point{int32(overMinW * s), int32(overMinH * s)}
+			minW, minH := d.overviewMin(hwnd)
+			mm.MinTrackSize = point{minW, minH}
 			return 0
 		}
 	case wmActivate:
@@ -1516,8 +1526,9 @@ func (d *winDriver) SetCharacterVisible(v bool) {
 func (d *winDriver) SetAppSwitcher(string) {}
 
 // winBase is how much larger Windows shows the pages at Display size 100%: they are sized for
-// macOS (13.5px text in SF Pro), which reads small at Windows' 96 dpi in Segoe UI.
-const winBase = 1.12
+// macOS, where a Retina screen draws every point with two pixels. At Windows' 96 dpi the same
+// page drew at half that size, so 100% here is twice the CSS size to look like 100% on a Mac.
+const winBase = 2.0
 
 // SetDisplaySize zooms the overview's and the panel's pages (percent; 0 is 100), times winBase.
 func (d *winDriver) SetDisplaySize(percent int) {
