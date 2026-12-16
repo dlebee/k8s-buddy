@@ -141,9 +141,26 @@ static BuddyController *gController;
 
 static BuddyNavigation *gNavigation; // web views hold their navigation delegate weakly
 
+// BuddyWebView passes a trackpad pinch to the page. A web view embedded in an app doesn't give the
+// page Safari's gesture events, so a pinch did nothing; here it calls window.buddyPinch(factor, x, y,
+// phase) with the change since the last event and the fingers' position in page coordinates. Pages
+// without that hook ignore the pinch, as before (the page itself never magnifies).
+@interface BuddyWebView : WKWebView
+@end
+@implementation BuddyWebView
+- (void)magnifyWithEvent:(NSEvent *)event {
+    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    if (!self.isFlipped) p.y = self.bounds.size.height - p.y;
+    NSString *phase = (event.phase & NSEventPhaseBegan) ? @"start" : (event.phase & (NSEventPhaseEnded | NSEventPhaseCancelled)) ? @"end" : @"change";
+    NSString *js = [NSString stringWithFormat:@"window.buddyPinch && window.buddyPinch(%f, %f, %f, '%@')",
+                    1.0 + event.magnification, p.x, p.y, phase];
+    [self evaluateJavaScript:js completionHandler:nil];
+}
+@end
+
 static WKWebView *makeWebView(NSRect frame, NSString *url, BOOL transparent) {
     WKWebViewConfiguration *cfg = [[[WKWebViewConfiguration alloc] init] autorelease];
-    WKWebView *wv = [[WKWebView alloc] initWithFrame:frame configuration:cfg];
+    WKWebView *wv = [[BuddyWebView alloc] initWithFrame:frame configuration:cfg];
     if (!gNavigation) gNavigation = [[BuddyNavigation alloc] init];
     wv.navigationDelegate = gNavigation;
     wv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;

@@ -933,6 +933,20 @@ export function mountExposure(root, { clusters: scoped, params, onState, openRes
   on(fEl, 'wheel', (e) => wheel(e, fzoom, (dx, dy) => { fview.x += dx; fview.y += dy; applyF(); }), { passive: false });
   pinch(gEl, zoomAt, () => { anim = null; });
   pinch(fEl, fzoom);
+  // The Mac app hands a trackpad pinch to window.buddyPinch (see BuddyWebView in internal/ui): zoom
+  // whichever view is under the fingers, around them.
+  const nativePinch = (f, x, y, phase) => {
+    pinching = phase !== 'end';
+    const under = document.elementFromPoint(x, y);
+    for (const [el, zoomFn] of [[gEl, zoomAt], [fEl, fzoom]]) {
+      if (!el.contains(under) || !(f > 0)) continue;
+      if (el === gEl) anim = null;
+      const r = el.getBoundingClientRect();
+      zoomFn(x - r.left, y - r.top, f);
+    }
+  };
+  window.buddyPinch = nativePinch;
+  cleanups.push(() => { if (window.buddyPinch === nativePinch) delete window.buddyPinch; });
   on(window, 'pointermove', (e) => {
     if (!fdrag) return;
     const dx = e.clientX - fdrag.x, dy = e.clientY - fdrag.y;
