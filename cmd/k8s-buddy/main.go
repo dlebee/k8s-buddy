@@ -167,7 +167,8 @@ func run(log *slog.Logger, headless, openOverview bool, kubeconfig, dataDir stri
 		OnCharacterVisible: func(v bool) {
 			_ = settings.Update(func(s *config.Settings) { s.ShowCharacter = v })
 		},
-		Log: log,
+		DataDir: dataDir,
+		Log:     log,
 	}, headless)
 	srv.SetActions(driver)
 	driver.SetAppSwitcher(initial.AppSwitcher)

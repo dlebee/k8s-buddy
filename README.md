@@ -7,7 +7,7 @@ A little floating friend that watches **every Kubernetes context in your kubecon
 **Website:** [dlebee.github.io/k8s-buddy-site](https://dlebee.github.io/k8s-buddy-site/) — screenshots, what it watches, and downloads.
 
 - **Floating buddy** — sits on top of your windows, bounces and shows a count when something new breaks. Click it for the alert history; drag it anywhere; right-click for the menu. Settings → Buddy makes it Large (default), Medium (75%) or Small (50%).
-- **Menu bar icon** — `⎈ 3` style count, overview, settings, show/hide the buddy.
+- **Menu bar icon** (a tray icon on Windows) — `⎈ 3` style count, overview, settings, show/hide the buddy. On Windows the count is in the icon's tooltip.
 - **Multi-cluster overview** — health of all your clusters at a glance. The **Clusters** list has a row per cluster with its node count, node pools (`system ×2, user ×3`), version, pods, and CPU and memory used against allocatable across all nodes; open one for the totals, capacity and every node grouped by pool.
 - **Resources** — browse workloads, networking, storage (PVCs, PVs, storage classes), config (ConfigMaps, Secrets — values never loaded), Helm releases, nodes, events and **any custom resource** across all clusters. Every object, alert and doctor finding opens with `kubectl describe` output, YAML and a built-in **console** to run the suggested commands. The describe and YAML text is **searchable**: matches are highlighted, Enter and Shift+Enter step through them, and Cmd/Ctrl+F jumps to the search box. Pods and workloads show **requests vs limits vs live usage** (from the metrics API) and stream **logs** — one container, or every pod of a Deployment/StatefulSet/DaemonSet merged with a colour per pod — including a container's **previous run** after a crash. An **Events** tab lists every event about a pod or workload, Normal ones too. Quick actions: **delete a pod** and **scale** a Deployment or StatefulSet, each asking first. CronJobs explain their schedule in plain English with the next five runs in your time and UTC. Helm releases show their **chart, chart version and images**, read from the labels and pod specs of the objects they deployed (Helm's release records are never decoded).
 - **Exposure map** — what each cluster exposes and where the traffic lands: entry points (ingress controllers, **Gateway API gateways**, LoadBalancers, NodePorts) → Ingresses / HTTPRoutes / GRPCRoutes → services → workloads → pods, as a zoomable galaxy or a left-to-right flow. Services that lead nowhere are drawn in red.
@@ -70,6 +70,15 @@ Settings and history live in `~/Library/Application Support/k8s-buddy/`. Context
 
 Kubeconfig exec plugins (`az`/`kubelogin`, `aws`, `gke-gcloud-auth-plugin`, `doctl`, …) work when launched from Finder too: the app borrows your login shell's `PATH`.
 
+### Windows
+
+The installer (MSI) or the zip from the releases runs the same app: the floating buddy, the alert
+panel, the overview window and a tray icon with the same menu (click it for the alerts, right-click
+for the menu). The windows are WebView2, which Windows 11 and up-to-date Windows 10 already have;
+without the WebView2 runtime k8s-buddy opens its overview in your browser instead. Closing the
+overview keeps k8s-buddy running in the tray; quit from the tray icon's menu. Settings and history
+live in `%AppData%\k8s-buddy\`.
+
 ## Releases
 
 Push a version tag and the [release workflow](.github/workflows/release.yml) does the rest:
@@ -108,18 +117,18 @@ kubeconfig ─▶ manager ─▶ one monitor per context (client-go informers + 
                               │
             127.0.0.1 HTTP API + SSE (random port, per-launch token)
                               │
-      native shell (Cocoa + WKWebView): buddy · alert panel · overview window · menu bar
+  native shell (Cocoa + WKWebView, or Win32 + WebView2): buddy · alert panel · overview · menu bar/tray
 ```
 
 - `internal/monitor` — informers, detectors, resources, doctor
 - `internal/alert` — store and the `Filter` interface
 - `internal/server` — local API and the embedded web UI
-- `internal/ui` — the macOS shell (`ui_darwin.m`) and a headless fallback
+- `internal/ui` — the macOS shell (`ui_darwin.m`), the Windows shell (`native_windows.go`) and a headless fallback
 
 ## Roadmap
 
 - **Bring your own model**: the `alert.Filter` interface is where an LLM can review deterministic alerts and drop noisy false alarms before they nudge you.
-- Windows (WebView2 + tray) and Linux shells. Everything except `internal/ui/ui_darwin.m` is portable; CI builds and tests on macOS, Windows and Linux, and `--headless` already works everywhere.
+- A Linux shell. Everything outside `internal/ui` is portable; CI builds and tests on macOS, Windows and Linux, and `--headless` already works everywhere.
 - Launch at login, notifications, more doctor checks, custom rules.
 
 ## Contributing

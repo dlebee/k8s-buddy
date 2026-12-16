@@ -4,6 +4,7 @@ go 1.27.5
 
 require (
 	github.com/go-logr/logr v1.4.4
+	github.com/wailsapp/go-webview2 v1.0.23
 	golang.org/x/sys v0.50.0
 	k8s.io/api v0.37.3
 	k8s.io/apimachinery v0.37.3
@@ -41,6 +42,7 @@ require (
 	github.com/google/gnostic-models v0.7.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
+	github.com/jchv/go-winloader v0.0.0-20210711035445-715c2860da7e // indirect
 	github.com/json-iterator/go v1.1.12 // indirect
 	github.com/liggitt/tabwriter v0.0.0-20181228230101-89fcab3d43de // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
