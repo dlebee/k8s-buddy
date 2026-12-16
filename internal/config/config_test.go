@@ -144,3 +144,13 @@ func TestLogCollectionNormalized(t *testing.T) {
 		t.Fatal("a is collected")
 	}
 }
+
+func TestBuddySizeNormalized(t *testing.T) {
+	for in, want := range map[string]string{"": "large", "large": "large", "medium": "medium", "small": "small", "tiny": "large", "Small": "large"} {
+		s := Settings{BuddySize: in}
+		s.normalize()
+		if s.BuddySize != want {
+			t.Errorf("BuddySize %q: got %q, want %q", in, s.BuddySize, want)
+		}
+	}
+}

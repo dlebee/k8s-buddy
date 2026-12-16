@@ -1,6 +1,15 @@
 import { api, stream, RANK } from '/static/common.js';
 
 const buddy = document.getElementById('buddy');
+
+// The Mac app sets the buddy's size (Settings → Buddy): window.buddyScale when the page loads, then
+// buddySetScale when it changes. Badges shrink by half as much, so a count stays readable at Small.
+window.buddySetScale = (s) => {
+  const root = document.documentElement.style;
+  root.setProperty('--s', String(s));
+  root.setProperty('--bz', String((1 + s) / 2 / s));
+};
+if (window.buddyScale) window.buddySetScale(window.buddyScale);
 const badge = document.getElementById('badge');
 const bubble = document.getElementById('bubble');
 const startedAt = Date.now();

@@ -35,6 +35,8 @@ type Driver interface {
 	SetCharacterVisible(bool)
 	// SetAppSwitcher sets where the app shows: "menubar", "open" or "always" (see config).
 	SetAppSwitcher(mode string)
+	// SetCharacterSize sets the floating buddy's size, as a share of its full size (1, 0.75, 0.5).
+	SetCharacterSize(scale float64)
 	Quit()
 }
 
@@ -72,6 +74,7 @@ func (h *headless) TogglePanel()             {}
 func (h *headless) HidePanel()               {}
 func (h *headless) SetCharacterVisible(bool) {}
 func (h *headless) SetAppSwitcher(string)    {}
+func (h *headless) SetCharacterSize(float64) {}
 
 func (h *headless) ShowOverview(tab string) {
 	u := h.o.OverviewURL

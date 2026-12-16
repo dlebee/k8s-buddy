@@ -162,6 +162,7 @@ func run(log *slog.Logger, headless, openOverview bool, kubeconfig, dataDir stri
 	}, headless)
 	srv.SetActions(driver)
 	driver.SetAppSwitcher(initial.AppSwitcher)
+	driver.SetCharacterSize(config.BuddyScales[initial.BuddySize])
 
 	var lastShow, lastUpdateCheck atomic.Bool
 	lastShow.Store(initial.ShowCharacter)
@@ -175,6 +176,7 @@ func run(log *slog.Logger, headless, openOverview bool, kubeconfig, dataDir stri
 			driver.SetCharacterVisible(s.ShowCharacter)
 		}
 		driver.SetAppSwitcher(s.AppSwitcher)
+		driver.SetCharacterSize(config.BuddyScales[s.BuddySize])
 	})
 
 	go mgr.Run(ctx)

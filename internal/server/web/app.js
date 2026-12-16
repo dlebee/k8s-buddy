@@ -1185,7 +1185,7 @@ function Settings({ s, ov, startTab }) {
     updateCheck: s.updateCheck !== 'off',
     mcpOn: !!s.mcp?.enabled, mcpPort: String(s.mcp?.port || 7411), mcpKey: s.mcp?.key || '',
     nudgeLevel: s.nudgeLevel,
-    showCharacter: !!s.showCharacter, showBubble: !!s.showBubble,
+    showCharacter: !!s.showCharacter, showBubble: !!s.showBubble, buddySize: s.buddySize || 'large',
     appSwitcher: s.appSwitcher || 'menubar',
     snoozeHours: String(s.snoozeHours), historySize: String(s.historySize),
     usageHistory: !!s.usageHistory, usageRetentionDays: s.usageRetentionDays,
@@ -1218,7 +1218,7 @@ function Settings({ s, ov, startTab }) {
       ...s, nudgeLevel: f.nudgeLevel, mutedKeys: f.muted,
       excludedContexts: ov.clusters.map((c) => c.name).filter((n) => f.excluded.has(n)),
       kubeconfig: f.kubeconfig.trim(),
-      showBubble: f.showBubble, showCharacter: f.showCharacter,
+      showBubble: f.showBubble, showCharacter: f.showCharacter, buddySize: f.buddySize,
       appSwitcher: f.appSwitcher,
       snoozeHours: +f.snoozeHours, historySize: +f.historySize,
       usageHistory: f.usageHistory,
@@ -1339,7 +1339,8 @@ function Settings({ s, ov, startTab }) {
         <div class="seg" id="nudge" style="width:max-content">${['info', 'notice', 'warning', 'critical'].map((l) => html`<button data-v=${l} class=${l === form.nudgeLevel ? 'on' : ''} onClick=${() => set({ nudgeLevel: l })}>${l[0].toUpperCase() + l.slice(1)}+</button>`)}</div>`)}
       ${row('alerts', 'Buddy', 'The floating character on your screen.', html`
         <div>${toggle('showCharacter', 'showCharacter', 'Show the buddy')}<br />
-          <label class="toggle" style="color:var(--text);margin-top:6px"><input type="checkbox" id="showBubble" checked=${form.showBubble} onChange=${field('showBubble')} /> Show a speech bubble when nudging</label></div>`)}
+          <label class="toggle" style="color:var(--text);margin-top:6px"><input type="checkbox" id="showBubble" checked=${form.showBubble} onChange=${field('showBubble')} /> Show a speech bubble when nudging</label><br />
+          <label class="toggle" style="color:var(--text);margin-top:6px">Size <select class="input" id="buddySize" style="width:auto" onChange=${field('buddySize')}>${opts([['large', 'Large (default)'], ['medium', 'Medium'], ['small', 'Small']], form.buddySize)}</select></label></div>`)}
       ${/Mac/.test(navigator.userAgent) && row('alerts', 'Dock and Cmd-Tab', 'Where k8s-buddy shows besides the menu bar. In the Dock, you can Cmd-Tab back to the overview after switching away.', html`
         <select class="input" id="appSwitcher" style="width:auto" onChange=${field('appSwitcher')}>${opts([['menubar', 'Menu bar only (default)'], ['open', 'Dock and Cmd-Tab while the overview is open'], ['always', 'Always in the Dock and Cmd-Tab']], form.appSwitcher)}</select>`)}
       ${row('alerts', 'Snooze & history', 'How long "Snooze" hides an alert, and how many alerts to remember.', html`

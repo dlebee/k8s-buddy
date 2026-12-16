@@ -79,6 +79,8 @@ func (n *native) SetAppSwitcher(mode string) {
 	C.buddy_set_app_switcher(C.int(m))
 }
 
+func (n *native) SetCharacterSize(scale float64) { C.buddy_set_character_size(C.double(scale)) }
+
 //export goBuddyWillTerminate
 func goBuddyWillTerminate() {
 	if active != nil && active.o.OnQuit != nil {
