@@ -8,11 +8,12 @@
     font: 12px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; user-select: none; -webkit-user-select: none; }
   /* The native window is 280x200 at full size; the character lives in the bottom-right 120x140 hit
      area. --s is the buddy's size (Settings → Buddy): the native window narrows to match, and the
-     character scales from its bottom-right corner. Its badges shrink less (--bz), so their counts
+     character scales from its bottom-right corner (a transform on this wrapper, never on the
+     animated parts, so they keep turning and bobbing around their own centres). Its badges shrink less (--bz), so their counts
      stay readable; the speech bubble keeps its size. */
   :root { --s: 1; --bz: 1; }
-  #buddy { position: absolute; right: 0; bottom: 0; width: 120px; height: 140px; zoom: var(--s); }
-  #badge, #doc, #upd { zoom: var(--bz); }
+  #buddy { position: absolute; right: 0; bottom: 0; width: 120px; height: 140px; transform: scale(var(--s)); transform-origin: right bottom; }
+  #badge, #doc, #upd { scale: var(--bz); }
   #float { position: absolute; inset: 0; animation: float 3.2s ease-in-out infinite; }
   #buddy.bounce #float { animation: bounce .9s cubic-bezier(.3,1.6,.5,1) 2; }
   #buddy.critical #float { animation: float 3.2s ease-in-out infinite, shake .5s ease-in-out 3; }
@@ -30,7 +31,8 @@
   .happy-eye { display: none; }
   #buddy.happy .eye { display: none; }
   #buddy.happy .happy-eye { display: inline; }
-  #wheel { transform-origin: 50px 76px; animation: spin 14s linear infinite; }
+  /* Turns around its own centre: a pivot in px drifts once the character is scaled (Buddy size). */
+  #wheel { transform-box: fill-box; transform-origin: center; animation: spin 14s linear infinite; }
   #buddy.critical #wheel { animation-duration: 3s; }
 
   #badge { position: absolute; right: 10px; top: 14px; min-width: 22px; height: 22px; padding: 0 6px; box-sizing: border-box;
