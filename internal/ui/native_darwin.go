@@ -47,7 +47,11 @@ func (n *native) Run() {
 	defer f2()
 	ov, f3 := cstr(n.o.OverviewURL)
 	defer f3()
-	C.buddy_run(ch, pa, ov, cbool(n.o.ShowCharacter), cbool(n.o.Inspectable))
+	scale := n.o.CharacterScale
+	if scale <= 0 {
+		scale = 1
+	}
+	C.buddy_run(ch, pa, ov, cbool(n.o.ShowCharacter), cbool(n.o.Inspectable), C.double(scale))
 }
 
 func (n *native) SetTray(title, tooltip string) {

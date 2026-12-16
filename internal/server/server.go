@@ -758,6 +758,7 @@ type summary struct {
 	alert.Summary
 	NudgeLevel string        `json:"nudgeLevel"`
 	ShowBubble bool          `json:"showBubble"`
+	BuddyScale float64       `json:"buddyScale"` // the floating buddy's size (Settings → Buddy)
 	Latest     []alert.Alert `json:"latest"`
 	Doctor     doctorSummary `json:"doctor"`
 	Update     updateSummary `json:"update"`
@@ -791,6 +792,7 @@ func (s *Server) summary() summary {
 		Summary:     s.store.Summary(),
 		NudgeLevel:  st.NudgeLevel,
 		ShowBubble:  st.ShowBubble,
+		BuddyScale:  config.BuddyScales[st.BuddySize],
 		Latest:      s.store.List(alert.Query{Limit: 3}),
 		Doctor:      s.doctorSummary(),
 		Update:      s.updateSummary(),

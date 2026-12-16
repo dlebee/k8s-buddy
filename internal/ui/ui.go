@@ -16,6 +16,8 @@ type Options struct {
 	// token, so the token never lands in browser history).
 	BrowserOverviewURL func() string
 	ShowCharacter      bool
+	// CharacterScale is the buddy's saved size (1, 0.75, 0.5), so its window starts at that size.
+	CharacterScale float64
 	// Inspectable lets Safari's Web Inspector attach to the web views (development builds only).
 	Inspectable bool
 	// OnQuit runs synchronously right before the process exits.
