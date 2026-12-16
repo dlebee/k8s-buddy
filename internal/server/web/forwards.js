@@ -1,6 +1,6 @@
 // Port forwards and shells: the floating "Port forwards" dock plus the pickers used by drawer summaries.
 import { api, ago, copy } from '/static/common.js';
-import { html, mount, unmount, useLayoutEffect, useRef } from '/static/ui.js';
+import { html, mount, unmount, unzoom, useLayoutEffect, useRef } from '/static/ui.js';
 
 let dock;
 let list = [];
@@ -112,9 +112,9 @@ export function menu(anchor, { title, items, custom }) {
 function Menu({ el, anchor, title, items, custom }) {
   const input = useRef(null);
   useLayoutEffect(() => {
-    const r = anchor.getBoundingClientRect();
-    el.style.top = `${Math.min(r.bottom + 6, innerHeight - el.offsetHeight - 8)}px`;
-    el.style.left = `${Math.max(8, Math.min(r.left, innerWidth - el.offsetWidth - 8))}px`;
+    const r = anchor.getBoundingClientRect(), me = el.getBoundingClientRect();
+    el.style.top = `${unzoom(Math.min(r.bottom + 6, innerHeight - me.height - 8))}px`;
+    el.style.left = `${unzoom(Math.max(8, Math.min(r.left, innerWidth - me.width - 8)))}px`;
     if (custom && !items.length) input.current.focus();
   }, []);
   const submit = (e) => { e.preventDefault(); const v = +input.current.value; if (v > 0 && v < 65536) { closeMenu(); custom.onSubmit(v); } };

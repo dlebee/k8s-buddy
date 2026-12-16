@@ -12,6 +12,11 @@ import { useRef, useLayoutEffect } from '/static/vendor/preact-hooks.js';
 export { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from '/static/vendor/preact-hooks.js';
 export const html = htm.bind(h);
 
+// unzoom turns on-screen pixels (getBoundingClientRect, clientX, innerWidth) into CSS pixels for a
+// style. They differ only when the page scales itself with CSS zoom (Display size in a browser; the
+// Mac app zooms its web view instead, where this returns v unchanged).
+export const unzoom = (v) => v / (parseFloat(document.documentElement.style.zoom) || 1);
+
 const mounted = new WeakSet();
 
 // mount renders a Preact tree into el, updating what an earlier mount put there.

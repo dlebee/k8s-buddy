@@ -1,5 +1,6 @@
 import { api, post, stream, ago, copy, debounce, showVersion } from '/static/common.js';
 import { html, mount, useState } from '/static/ui.js';
+import { loadDisplaySize, displayKeys } from '/static/display.js';
 
 let scope = 'pending';
 const open = new Set();
@@ -96,6 +97,8 @@ function drawUpdate(u) {
     <button id="updNotes" onClick=${() => post('/api/update/open?what=notes')}>What's new</button><button id="updGet" onClick=${() => post('/api/update/open?what=download')}>Download</button>`);
 }
 
+loadDisplaySize();
+displayKeys();
 stream({ summary: refresh });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) render(); });
 render();

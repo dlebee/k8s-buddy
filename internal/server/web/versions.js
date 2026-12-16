@@ -2,7 +2,7 @@
 // managed platforms default to, and its own patch / end-of-life status. Shown in an instant hover
 // card (not the browser's slow native tooltip) and inline in the node drawer.
 import { api } from '/static/common.js';
-import { html, mount } from '/static/ui.js';
+import { html, mount, unzoom } from '/static/ui.js';
 
 let releases = [];
 let loading = null;
@@ -71,7 +71,7 @@ function show(el) {
   const r = el.getBoundingClientRect(), c = card.getBoundingClientRect();
   let x = Math.min(r.left, innerWidth - c.width - 8), y = r.bottom + 6;
   if (y + c.height > innerHeight - 8) y = r.top - c.height - 6;
-  card.style.left = `${Math.max(8, x)}px`; card.style.top = `${Math.max(8, y)}px`;
+  card.style.left = `${unzoom(Math.max(8, x))}px`; card.style.top = `${unzoom(Math.max(8, y))}px`;
 }
 const hide = () => { if (card) card.style.display = 'none'; };
 const target = (e) => e.target.closest?.('[data-k8sv]');

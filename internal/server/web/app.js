@@ -4,7 +4,8 @@ import { costView } from '/static/cost.js';
 import { quotasView } from '/static/quotas.js';
 import { spikesView } from '/static/spikes.js';
 import { loadReleases, ver } from '/static/versions.js';
-import { html, mountScreen, mount, unmount, useRef, useLayoutEffect, useMemo, useState, useEffect } from '/static/ui.js';
+import { loadDisplaySize, displayKeys, applyDisplaySize, SIZES } from '/static/display.js';
+import { html, mountScreen, mount, unmount, unzoom, useRef, useLayoutEffect, useMemo, useState, useEffect } from '/static/ui.js';
 import { Head, ScopeChip, Pickers, Island, registerPickers } from '/static/components.js';
 import { renderSummary } from '/static/summary.js';
 import { mountForwardsDock } from '/static/forwards.js';
@@ -100,7 +101,7 @@ document.addEventListener('click', (e) => { const b = e.target.closest('[data-ta
     e.preventDefault();
     handle.setPointerCapture(e.pointerId);
     document.body.classList.add('resizing');
-    const move = (ev) => set(ev.clientX);
+    const move = (ev) => set(unzoom(ev.clientX));
     const up = () => {
       handle.removeEventListener('pointermove', move);
       document.body.classList.remove('resizing');
@@ -626,7 +627,7 @@ function closeDrawer() { runDrawerCleanup(); unmount(document.getElementById('dB
     e.preventDefault();
     grip.setPointerCapture(e.pointerId);
     drawer.classList.add('resizing');
-    const move = (ev) => set(Math.min(Math.max(window.innerWidth - ev.clientX, 360), window.innerWidth * 0.96));
+    const move = (ev) => set(unzoom(Math.min(Math.max(window.innerWidth - ev.clientX, 360), window.innerWidth * 0.96)));
     const up = () => {
       grip.removeEventListener('pointermove', move);
       drawer.classList.remove('resizing');
@@ -1187,6 +1188,7 @@ function Settings({ s, ov, startTab }) {
     nudgeLevel: s.nudgeLevel,
     showCharacter: !!s.showCharacter, showBubble: !!s.showBubble,
     appSwitcher: s.appSwitcher || 'menubar',
+    displaySize: s.displaySize || 100,
     snoozeHours: String(s.snoozeHours), historySize: String(s.historySize),
     usageHistory: !!s.usageHistory, usageRetentionDays: s.usageRetentionDays,
     logOn: !!s.logCollection?.enabled, logDays: s.logCollection?.retentionDays || 7,
@@ -1220,6 +1222,7 @@ function Settings({ s, ov, startTab }) {
       kubeconfig: f.kubeconfig.trim(),
       showBubble: f.showBubble, showCharacter: f.showCharacter,
       appSwitcher: f.appSwitcher,
+      displaySize: +f.displaySize,
       snoozeHours: +f.snoozeHours, historySize: +f.historySize,
       usageHistory: f.usageHistory,
       beta: [...f.beta],
@@ -1235,6 +1238,7 @@ function Settings({ s, ov, startTab }) {
     toast('Settings saved');
     setDirty(false);
     s.logCollection = logCollection;
+    applyDisplaySize(next.displaySize);
     setMcpTick((n) => n + 1);
     loadBeta();
     setTimeout(loadClusters, 1500);
@@ -1251,6 +1255,11 @@ function Settings({ s, ov, startTab }) {
     return null;
   };
   useEffect(() => { leaveGuard = async () => (await askLeave()) !== null; }, []);
+  useEffect(() => {
+    const onSize = (e) => setForm((f) => ({ ...f, displaySize: e.detail }));
+    document.addEventListener('buddy:display', onSize);
+    return () => document.removeEventListener('buddy:display', onSize);
+  }, []);
   useLayoutEffect(() => { storeTab(tab); history.replaceState(null, '', '#settings?tab=' + tab); shownHash = location.hash; }, [tab]);
   const pickTab = async (t) => {
     if (t === tab || live.current.dead) return;
@@ -1337,6 +1346,8 @@ function Settings({ s, ov, startTab }) {
         </div>`)}
       ${row('alerts', 'Nudge me for', 'The buddy bounces and the menu bar count goes up at this level and above.', html`
         <div class="seg" id="nudge" style="width:max-content">${['info', 'notice', 'warning', 'critical'].map((l) => html`<button data-v=${l} class=${l === form.nudgeLevel ? 'on' : ''} onClick=${() => set({ nudgeLevel: l })}>${l[0].toUpperCase() + l.slice(1)}+</button>`)}</div>`)}
+      ${row('alerts', 'Display size', 'How big everything is drawn, in this window and the panel. ⌘− and ⌘= change it from anywhere, ⌘0 goes back to 100%.'.replace(/⌘/g, /Mac/.test(navigator.platform) ? '⌘' : 'Ctrl+'), html`
+        <select class="input" id="displaySize" style="width:auto" onChange=${field('displaySize')}>${opts(SIZES.map((p) => [p, p === 100 ? '100% (default)' : `${p}%`]), form.displaySize)}</select>`)}
       ${row('alerts', 'Buddy', 'The floating character on your screen.', html`
         <div>${toggle('showCharacter', 'showCharacter', 'Show the buddy')}<br />
           <label class="toggle" style="color:var(--text);margin-top:6px"><input type="checkbox" id="showBubble" checked=${form.showBubble} onChange=${field('showBubble')} /> Show a speech bubble when nudging</label></div>`)}
@@ -1530,6 +1541,8 @@ setInterval(() => {
   if (current === 'overview') overview();
 }, 8000);
 
+loadDisplaySize();
+displayKeys(toast);
 refreshBadges();
 refreshAzure();
 mountForwardsDock();

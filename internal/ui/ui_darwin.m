@@ -14,7 +14,9 @@ static const CGFloat kPanelW = 400, kPanelH = 580;
 static NSString *gCharURL, *gPanelURL, *gOverviewURL;
 static NSPanel *gCharWin, *gPanelWin;
 static NSWindow *gOverviewWin;
-static WKWebView *gOverviewView;
+static WKWebView *gOverviewView, *gPanelView;
+// gZoom is the display size (1 = 100%) for the overview and the panel; the character keeps its size.
+static double gZoom = 1;
 static NSStatusItem *gStatus;
 static NSMenu *gMenu;
 static BOOL gDragging;
@@ -158,14 +160,23 @@ static BuddyNavigation *gNavigation; // web views hold their navigation delegate
 }
 @end
 
-static WKWebView *makeWebView(NSRect frame, NSString *url, BOOL transparent) {
+static WKWebView *makeWebView(NSRect frame, NSString *url, BOOL transparent, BOOL zoomable) {
     WKWebViewConfiguration *cfg = [[[WKWebViewConfiguration alloc] init] autorelease];
+    if (zoomable) {
+        // The page leaves its display size to the web view's own zoom (crisp text, real reflow)
+        // instead of scaling itself with CSS.
+        WKUserScript *s = [[[WKUserScript alloc] initWithSource:@"window.buddyNativeZoom = true;"
+                                                  injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                               forMainFrameOnly:YES] autorelease];
+        [cfg.userContentController addUserScript:s];
+    }
     WKWebView *wv = [[BuddyWebView alloc] initWithFrame:frame configuration:cfg];
     if (!gNavigation) gNavigation = [[BuddyNavigation alloc] init];
     wv.navigationDelegate = gNavigation;
     wv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     if (transparent) [wv setValue:@NO forKey:@"drawsBackground"];
     if (@available(macOS 13.3, *)) wv.inspectable = gInspectable;
+    if (zoomable) { if (@available(macOS 11.0, *)) wv.pageZoom = gZoom; }
     [wv loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:url]]];
     return wv;
 }
@@ -200,7 +211,7 @@ static void createCharacter(void) {
     gCharWin = makeFloatingPanel(frame);
     gCharWin.ignoresMouseEvents = YES;
     NSView *content = gCharWin.contentView;
-    [content addSubview:makeWebView(content.bounds, gCharURL, YES)];
+    [content addSubview:makeWebView(content.bounds, gCharURL, YES, NO)];
     HitView *hit = [[HitView alloc] initWithFrame:NSMakeRect(kCharW - kHitW, 0, kHitW, kHitH)];
     hit.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
     [content addSubview:hit];
@@ -211,11 +222,12 @@ static void createCharacter(void) {
 }
 
 static void createPanel(void) {
-    gPanelWin = makeFloatingPanel(NSMakeRect(0, 0, kPanelW, kPanelH));
+    gPanelWin = makeFloatingPanel(NSMakeRect(0, 0, kPanelW * gZoom, kPanelH * gZoom));
     gPanelWin.level = NSPopUpMenuWindowLevel;
     gPanelWin.delegate = gController;
     NSView *content = gPanelWin.contentView;
-    [content addSubview:makeWebView(content.bounds, gPanelURL, YES)];
+    gPanelView = makeWebView(content.bounds, gPanelURL, YES, YES);
+    [content addSubview:gPanelView];
 }
 
 static void positionPanel(void) {
@@ -230,18 +242,18 @@ static void positionPanel(void) {
         screen = gCharWin.screen ?: NSScreen.mainScreen;
     }
     NSRect vf = screen.visibleFrame;
-    CGFloat x, y;
+    CGFloat x, y, pw = kPanelW * gZoom, ph = kPanelH * gZoom; // the panel grows and shrinks with the display size
     if (fromTray) {
-        x = NSMidX(anchor) - kPanelW / 2;
-        y = NSMinY(anchor) - kPanelH;
+        x = NSMidX(anchor) - pw / 2;
+        y = NSMinY(anchor) - ph;
     } else {
-        x = NSMinX(anchor) - kPanelW + 14;
+        x = NSMinX(anchor) - pw + 14;
         if (x < NSMinX(vf)) x = NSMaxX(anchor) - 14;
         y = NSMinY(anchor);
     }
-    x = MAX(NSMinX(vf), MIN(x, NSMaxX(vf) - kPanelW));
-    y = MAX(NSMinY(vf), MIN(y, NSMaxY(vf) - kPanelH));
-    [gPanelWin setFrame:NSMakeRect(x, y, kPanelW, kPanelH) display:NO];
+    x = MAX(NSMinX(vf), MIN(x, NSMaxX(vf) - pw));
+    y = MAX(NSMinY(vf), MIN(y, NSMaxY(vf) - ph));
+    [gPanelWin setFrame:NSMakeRect(x, y, pw, ph) display:NO];
 }
 
 static void togglePanel(void) {
@@ -281,7 +293,7 @@ static void showOverview(NSString *tab) {
         [gOverviewWin center];
         [gOverviewWin setFrameAutosaveName:@"K8sBuddyOverview"];
         NSString *url = tab.length ? [NSString stringWithFormat:@"%@#%@", gOverviewURL, tab] : gOverviewURL;
-        gOverviewView = makeWebView(gOverviewWin.contentView.bounds, url, NO);
+        gOverviewView = makeWebView(gOverviewWin.contentView.bounds, url, NO, YES);
         [gOverviewWin.contentView addSubview:gOverviewView];
     } else if (tab.length) {
         [gOverviewView evaluateJavaScript:[NSString stringWithFormat:@"window.buddyShowTab && buddyShowTab('%@')", tab]
@@ -405,6 +417,17 @@ void buddy_set_app_switcher(int mode) {
     dispatch_async(dispatch_get_main_queue(), ^{
         gAppSwitcher = mode;
         applyAppSwitcher();
+    });
+}
+
+void buddy_set_zoom(double zoom) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        gZoom = zoom;
+        if (@available(macOS 11.0, *)) {
+            gOverviewView.pageZoom = zoom;
+            gPanelView.pageZoom = zoom;
+        }
+        if (gPanelWin.isVisible) positionPanel();
     });
 }
 

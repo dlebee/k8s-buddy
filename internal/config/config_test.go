@@ -144,3 +144,13 @@ func TestLogCollectionNormalized(t *testing.T) {
 		t.Fatal("a is collected")
 	}
 }
+
+func TestDisplaySizeNormalized(t *testing.T) {
+	for in, want := range map[int]int{0: 100, 67: 67, 85: 85, 125: 125, 90: 100, 300: 100, -5: 100} {
+		s := Settings{DisplaySize: in}
+		s.normalize()
+		if s.DisplaySize != want {
+			t.Errorf("DisplaySize %d: got %d, want %d", in, s.DisplaySize, want)
+		}
+	}
+}

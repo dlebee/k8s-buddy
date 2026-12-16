@@ -35,6 +35,8 @@ type Driver interface {
 	SetCharacterVisible(bool)
 	// SetAppSwitcher sets where the app shows: "menubar", "open" or "always" (see config).
 	SetAppSwitcher(mode string)
+	// SetDisplaySize scales the overview and the panel, in percent (see config.DisplaySizes).
+	SetDisplaySize(percent int)
 	Quit()
 }
 
@@ -72,6 +74,7 @@ func (h *headless) TogglePanel()             {}
 func (h *headless) HidePanel()               {}
 func (h *headless) SetCharacterVisible(bool) {}
 func (h *headless) SetAppSwitcher(string)    {}
+func (h *headless) SetDisplaySize(int)       {}
 
 func (h *headless) ShowOverview(tab string) {
 	u := h.o.OverviewURL

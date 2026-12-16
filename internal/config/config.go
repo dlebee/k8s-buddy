@@ -50,6 +50,8 @@ type Settings struct {
 	// AppSwitcher is where the app shows on macOS: "menubar" (default: the menu bar only),
 	// "open" (also in the Dock and Cmd-Tab while the overview window is open) or "always".
 	AppSwitcher string `json:"appSwitcher"`
+	// DisplaySize scales the whole UI, in percent: one of DisplaySizes (100 by default).
+	DisplaySize int `json:"displaySize"`
 	// MCP is the optional local MCP server that lets AI tools read what k8s-buddy knows.
 	MCP MCP `json:"mcp"`
 	// LogCollection keeps the logs of chosen namespaces on this computer. Off unless turned on.
@@ -152,8 +154,12 @@ func Defaults() Settings {
 		UsageRetention14:   true,
 		DoctorEvery:        "6h",
 		UpdateCheck:        "on",
+		DisplaySize:        100,
 	}
 }
+
+// DisplaySizes are the sizes the UI can be shown at, in percent. The web UI offers the same steps.
+var DisplaySizes = []int{67, 75, 85, 100, 110, 125}
 
 func (s Settings) IsExcluded(context string) bool {
 	return slices.Contains(s.ExcludedContexts, context)
@@ -219,6 +225,9 @@ func (s *Settings) normalize() {
 		}
 	}
 	l.Namespaces = nss
+	if !slices.Contains(DisplaySizes, s.DisplaySize) {
+		s.DisplaySize = d.DisplaySize
+	}
 	if s.AppSwitcher != "open" && s.AppSwitcher != "always" {
 		s.AppSwitcher = "menubar"
 	}

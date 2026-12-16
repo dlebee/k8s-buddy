@@ -2,7 +2,7 @@
 // Two views over one model: a zoomable "galaxy" of many clusters (canvas) and a left-to-right
 // "flow" of a single cluster (SVG). Layers: entry point → ingress → service → workload → pod.
 import { api } from '/static/common.js';
-import { html, mount, unmount, useState, useLayoutEffect } from '/static/ui.js';
+import { html, mount, unmount, unzoom, useState, useLayoutEffect } from '/static/ui.js';
 
 const LAYER = { cluster: 0, controller: 1, gateway: 1, lb: 1, nodeport: 1, ingress: 2, service: 3, workload: 4, pod: 5 };
 const KLABEL = { cluster: 'Cluster', controller: 'Ingress controller', gateway: 'Gateway', lb: 'LoadBalancer service', nodeport: 'NodePort service', ingress: 'Ingress', service: 'Service', workload: 'Workload', pod: 'Pod', source: 'Traffic source' };
@@ -578,8 +578,8 @@ export function mountExposure(root, { clusters: scoped, params, onState, openRes
     mount(tip, html`<b>${n.name}</b><span class="m">${kindLabel(n)}</span><br />${summary(n)}${n.issue ? html`<br /><span style="color:#f87171">⚠ ${n.issue}</span>` : null}${n.alerts?.length ? html`<br />${alertLines(n.alerts)}` : null}`);
     tip.style.display = 'block';
     const r = tip.getBoundingClientRect();
-    tip.style.left = Math.min(x + 14, innerWidth - r.width - 8) + 'px';
-    tip.style.top = Math.min(y + 14, innerHeight - r.height - 8) + 'px';
+    tip.style.left = unzoom(Math.min(x + 14, innerWidth - r.width - 8)) + 'px';
+    tip.style.top = unzoom(Math.min(y + 14, innerHeight - r.height - 8)) + 'px';
   }
   const hideTip = () => { tip.style.display = 'none'; };
 

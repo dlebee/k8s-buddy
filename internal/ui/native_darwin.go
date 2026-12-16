@@ -79,6 +79,8 @@ func (n *native) SetAppSwitcher(mode string) {
 	C.buddy_set_app_switcher(C.int(m))
 }
 
+func (n *native) SetDisplaySize(percent int) { C.buddy_set_zoom(C.double(float64(percent) / 100)) }
+
 //export goBuddyWillTerminate
 func goBuddyWillTerminate() {
 	if active != nil && active.o.OnQuit != nil {
