@@ -330,6 +330,7 @@ func (m *mcpServer) apply(cfg config.MCP) {
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", m.guard(cfg.Port, http.HandlerFunc(m.serve)))
+	mux.Handle("/mcp/pair", pairGuard(cfg.Port, http.HandlerFunc(m.pair)))
 	m.srv = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second}
 	m.port, m.err = cfg.Port, ""
 	go func(srv *http.Server) { _ = srv.Serve(ln) }(m.srv)
@@ -338,6 +339,14 @@ func (m *mcpServer) apply(cfg config.MCP) {
 // mcpAuthorized checks the Authorization header's last word against the key, whatever comes
 // before it ("Bearer", "ApiKey", nothing). Hashing both first keeps the comparison's timing
 // independent of the key's length.
+func lastWord(header string) string {
+	f := strings.Fields(header)
+	if len(f) == 0 {
+		return ""
+	}
+	return f[len(f)-1]
+}
+
 func mcpAuthorized(header, key string) bool {
 	f := strings.Fields(header)
 	if len(f) == 0 || !config.ValidMCPKey(key) {
@@ -378,7 +387,10 @@ func (m *mcpServer) guard(port int, next http.Handler) http.Handler {
 			http.Error(w, "too many wrong keys: wait a moment", http.StatusTooManyRequests)
 			return
 		}
-		if !mcpAuthorized(r.Header.Get("Authorization"), m.s.settings.Get().MCP.Key) {
+		auth, st := r.Header.Get("Authorization"), m.s.settings.Get().MCP
+		if p, ok := pairedApp(st.Pairs, lastWord(auth)); ok && lastWord(auth) != "" {
+			m.s.pairUsed(p.ID)
+		} else if !mcpAuthorized(auth, st.Key) {
 			m.guesses.spend()
 			w.Header().Set("WWW-Authenticate", `Bearer realm="k8s-buddy"`)
 			http.Error(w, "missing or wrong key: send \"Authorization: Bearer <key>\" with the key from k8s-buddy's Settings", http.StatusUnauthorized)

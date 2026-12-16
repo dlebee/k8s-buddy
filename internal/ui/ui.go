@@ -16,6 +16,8 @@ type Options struct {
 	// token, so the token never lands in browser history).
 	BrowserOverviewURL func() string
 	ShowCharacter      bool
+	// CharacterScale is the buddy's saved size (1, 0.75, 0.5), so its window starts at that size.
+	CharacterScale float64
 	// Inspectable lets Safari's Web Inspector attach to the web views (development builds only).
 	Inspectable bool
 	// OnQuit runs synchronously right before the process exits.
@@ -35,6 +37,8 @@ type Driver interface {
 	SetCharacterVisible(bool)
 	// SetAppSwitcher sets where the app shows: "menubar", "open" or "always" (see config).
 	SetAppSwitcher(mode string)
+	// SetCharacterSize sets the floating buddy's size, as a share of its full size (1, 0.75, 0.5).
+	SetCharacterSize(scale float64)
 	Quit()
 }
 
@@ -72,6 +76,7 @@ func (h *headless) TogglePanel()             {}
 func (h *headless) HidePanel()               {}
 func (h *headless) SetCharacterVisible(bool) {}
 func (h *headless) SetAppSwitcher(string)    {}
+func (h *headless) SetCharacterSize(float64) {}
 
 func (h *headless) ShowOverview(tab string) {
 	u := h.o.OverviewURL

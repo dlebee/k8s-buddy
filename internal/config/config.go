@@ -50,6 +50,8 @@ type Settings struct {
 	// AppSwitcher is where the app shows on macOS: "menubar" (default: the menu bar only),
 	// "open" (also in the Dock and Cmd-Tab while the overview window is open) or "always".
 	AppSwitcher string `json:"appSwitcher"`
+	// BuddySize is how big the floating buddy is: "large" (default), "medium" or "small".
+	BuddySize string `json:"buddySize"`
 	// MCP is the optional local MCP server that lets AI tools read what k8s-buddy knows.
 	MCP MCP `json:"mcp"`
 	// LogCollection keeps the logs of chosen namespaces on this computer. Off unless turned on.
@@ -108,6 +110,19 @@ type MCP struct {
 	Enabled bool   `json:"enabled"`
 	Port    int    `json:"port"`
 	Key     string `json:"key"`
+	// Pairs are the apps paired with k8s-buddy (see pairing on the MCP server): each has its own
+	// key, accepted like Key. Changing Key leaves them paired; Unpair in Settings removes one.
+	Pairs []MCPPair `json:"pairs,omitempty"`
+}
+
+// MCPPair is one paired app. Only a hash of its key is kept: the key itself is handed to the app
+// once, when it pairs.
+type MCPPair struct {
+	ID       string    `json:"id"`
+	App      string    `json:"app"`
+	KeyHash  string    `json:"keyHash"` // hex SHA-256 of the app's key
+	PairedAt time.Time `json:"pairedAt"`
+	LastUsed time.Time `json:"lastUsed,omitempty"`
 }
 
 const (
@@ -139,6 +154,9 @@ func NewMCPKey() string {
 	return hex.EncodeToString(b[:])
 }
 
+// BuddyScales is the floating buddy's size for each BuddySize, as a share of its full size.
+var BuddyScales = map[string]float64{"large": 1, "medium": 0.75, "small": 0.5}
+
 func Defaults() Settings {
 	return Settings{
 		HistorySize:        1000,
@@ -152,6 +170,7 @@ func Defaults() Settings {
 		UsageRetention14:   true,
 		DoctorEvery:        "6h",
 		UpdateCheck:        "on",
+		BuddySize:          "large",
 	}
 }
 
@@ -219,6 +238,9 @@ func (s *Settings) normalize() {
 		}
 	}
 	l.Namespaces = nss
+	if _, ok := BuddyScales[s.BuddySize]; !ok {
+		s.BuddySize = "large"
+	}
 	if s.AppSwitcher != "open" && s.AppSwitcher != "always" {
 		s.AppSwitcher = "menubar"
 	}

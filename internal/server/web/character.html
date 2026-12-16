@@ -6,8 +6,14 @@
 <style>
   html, body { margin: 0; height: 100%; background: transparent; overflow: hidden;
     font: 12px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; user-select: none; -webkit-user-select: none; }
-  /* The native window is 280x200; the character lives in the bottom-right 120x140 hit area. */
-  #buddy { position: absolute; right: 0; bottom: 0; width: 120px; height: 140px; }
+  /* The native window is 280x200 at full size; the character lives in the bottom-right 120x140 hit
+     area. --s is the buddy's size (Settings → Buddy): the native window narrows to match, and the
+     character scales from its bottom-right corner (a transform on this wrapper, never on the
+     animated parts, so they keep turning and bobbing around their own centres). Its badges shrink less (--bz), so their counts
+     stay readable; the speech bubble keeps its size. */
+  :root { --s: 1; --bz: 1; }
+  #buddy { position: absolute; right: 0; bottom: 0; width: 120px; height: 140px; transform: scale(var(--s)); transform-origin: right bottom; }
+  #badge, #doc, #upd { scale: var(--bz); }
   #float { position: absolute; inset: 0; animation: float 3.2s ease-in-out infinite; }
   #buddy.bounce #float { animation: bounce .9s cubic-bezier(.3,1.6,.5,1) 2; }
   #buddy.critical #float { animation: float 3.2s ease-in-out infinite, shake .5s ease-in-out 3; }
@@ -25,7 +31,8 @@
   .happy-eye { display: none; }
   #buddy.happy .eye { display: none; }
   #buddy.happy .happy-eye { display: inline; }
-  #wheel { transform-origin: 50px 76px; animation: spin 14s linear infinite; }
+  /* Turns around its own centre: a pivot in px drifts once the character is scaled (Buddy size). */
+  #wheel { transform-box: fill-box; transform-origin: center; animation: spin 14s linear infinite; }
   #buddy.critical #wheel { animation-duration: 3s; }
 
   #badge { position: absolute; right: 10px; top: 14px; min-width: 22px; height: 22px; padding: 0 6px; box-sizing: border-box;
@@ -51,9 +58,9 @@
   @keyframes updPulse { 0%, 70%, 100% { box-shadow: 0 1px 4px rgba(0,0,0,.35), 0 0 0 0 rgba(52,199,89,.6); } 85% { box-shadow: 0 1px 4px rgba(0,0,0,.35), 0 0 0 6px rgba(52,199,89,0); } }
   #upd svg { position: static; width: 16px; height: 16px; }
 
-  /* The window is 280px wide and the bubble ends 112px from its right edge: with its padding it
-     must stay under 168px or its left side is cut off by the window. */
-  #bubble { position: absolute; right: 112px; bottom: 58px; box-sizing: border-box; max-width: 162px; padding: 8px 10px; border-radius: 12px; overflow-wrap: anywhere;
+  /* The bubble ends 8px inside the character's left edge, and the window always leaves 168px to its
+     left (it narrows with the character): with its padding the bubble must stay under that. */
+  #bubble { position: absolute; right: calc(120px * var(--s) - 8px); bottom: calc(58px * var(--s)); box-sizing: border-box; max-width: 162px; padding: 8px 10px; border-radius: 12px; overflow-wrap: anywhere;
     background: #fff; color: #1c1c1e; box-shadow: 0 4px 16px rgba(0,0,0,.22); opacity: 0; transform: translateX(8px) scale(.96);
     transition: opacity .25s, transform .25s; pointer-events: none; }
   #bubble.on { opacity: 1; transform: none; }

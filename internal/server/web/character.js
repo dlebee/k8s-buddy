@@ -1,6 +1,15 @@
 import { api, stream, RANK } from '/static/common.js';
 
 const buddy = document.getElementById('buddy');
+
+// The Mac app sets the buddy's size (Settings → Buddy): window.buddyScale when the page loads, then
+// buddySetScale when it changes. Badges shrink by half as much, so a count stays readable at Small.
+window.buddySetScale = (s) => {
+  const root = document.documentElement.style;
+  root.setProperty('--s', String(s));
+  root.setProperty('--bz', String((1 + s) / 2 / s));
+};
+if (window.buddyScale) window.buddySetScale(window.buddyScale);
 const badge = document.getElementById('badge');
 const bubble = document.getElementById('bubble');
 const startedAt = Date.now();
@@ -9,6 +18,7 @@ let cfg = { nudgeLevel: 'notice', showBubble: true };
 let queue = [];
 let warmupAnnounced = false;
 let bubbleTimer, queueTimer;
+let pairAnnounced = null;
 let last = null;
 
 function mood(s) {
@@ -96,6 +106,16 @@ function setUpdate(u) {
 
 function onSummary(s) {
   cfg = { nudgeLevel: s.nudgeLevel, showBubble: s.showBubble };
+  // The summary carries the buddy's size too, so a page that loaded after the app set it (at
+  // startup) still matches its window.
+  if (s.buddyScale > 0) window.buddySetScale(s.buddyScale);
+  // An app asking to pair is a notification like the alerts: say so once, and the click opens the
+  // panel, where it's listed with Approve / Deny.
+  if (s.pairRequest && s.pairRequest.id !== pairAnnounced) {
+    pairAnnounced = s.pairRequest.id;
+    bounce();
+    say(`“${s.pairRequest.app}” wants to pair`, 'to read your clusters through MCP · click me to approve or deny', 12000);
+  }
   last = s;
   setBadge(s);
   mood(s);

@@ -14,7 +14,11 @@ static const CGFloat kPanelW = 400, kPanelH = 580;
 static NSString *gCharURL, *gPanelURL, *gOverviewURL;
 static NSPanel *gCharWin, *gPanelWin;
 static NSWindow *gOverviewWin;
-static WKWebView *gOverviewView;
+static WKWebView *gOverviewView, *gCharView;
+static NSView *gHitView;
+// gCharScale is the floating buddy's size (1 = full). Only the character and its click area shrink;
+// the speech bubble keeps its size so it stays readable.
+static double gCharScale = 1;
 static NSStatusItem *gStatus;
 static NSMenu *gMenu;
 static BOOL gDragging;
@@ -28,9 +32,14 @@ static void applyAppSwitcher(void);
 static void showOverview(NSString *tab);
 static void setCharacterVisible(BOOL visible, BOOL notify);
 
+static CGFloat hitW(void) { return kHitW * gCharScale; }
+static CGFloat hitH(void) { return kHitH * gCharScale; }
+// The window keeps the bubble's room on the left and its height; only the character's part narrows.
+static CGFloat charW(void) { return kCharW - kHitW + hitW(); }
+
 static NSRect hitRectOnScreen(void) {
     NSRect f = gCharWin.frame;
-    return NSMakeRect(f.origin.x + kCharW - kHitW, f.origin.y, kHitW, kHitH);
+    return NSMakeRect(NSMaxX(f) - hitW(), f.origin.y, hitW(), hitH());
 }
 
 @interface BuddyPanel : NSPanel
@@ -141,9 +150,26 @@ static BuddyController *gController;
 
 static BuddyNavigation *gNavigation; // web views hold their navigation delegate weakly
 
+// BuddyWebView passes a trackpad pinch to the page. A web view embedded in an app doesn't give the
+// page Safari's gesture events, so a pinch did nothing; here it calls window.buddyPinch(factor, x, y,
+// phase) with the change since the last event and the fingers' position in page coordinates. Pages
+// without that hook ignore the pinch, as before (the page itself never magnifies).
+@interface BuddyWebView : WKWebView
+@end
+@implementation BuddyWebView
+- (void)magnifyWithEvent:(NSEvent *)event {
+    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    if (!self.isFlipped) p.y = self.bounds.size.height - p.y;
+    NSString *phase = (event.phase & NSEventPhaseBegan) ? @"start" : (event.phase & (NSEventPhaseEnded | NSEventPhaseCancelled)) ? @"end" : @"change";
+    NSString *js = [NSString stringWithFormat:@"window.buddyPinch && window.buddyPinch(%f, %f, %f, '%@')",
+                    1.0 + event.magnification, p.x, p.y, phase];
+    [self evaluateJavaScript:js completionHandler:nil];
+}
+@end
+
 static WKWebView *makeWebView(NSRect frame, NSString *url, BOOL transparent) {
     WKWebViewConfiguration *cfg = [[[WKWebViewConfiguration alloc] init] autorelease];
-    WKWebView *wv = [[WKWebView alloc] initWithFrame:frame configuration:cfg];
+    WKWebView *wv = [[BuddyWebView alloc] initWithFrame:frame configuration:cfg];
     if (!gNavigation) gNavigation = [[BuddyNavigation alloc] init];
     wv.navigationDelegate = gNavigation;
     wv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
@@ -177,18 +203,39 @@ static BOOL onSomeScreen(NSRect f) {
     return NO;
 }
 
+// applyCharSize resizes the buddy's window and click area to gCharScale, keeping its bottom-right
+// corner (where the character stands) where it is, and the whole window on its screen.
+static void applyCharSize(void) {
+    if (!gCharWin) return;
+    NSRect f = gCharWin.frame;
+    NSRect n = NSMakeRect(NSMaxX(f) - charW(), f.origin.y, charW(), kCharH);
+    NSRect vf = (gCharWin.screen ?: NSScreen.mainScreen).visibleFrame;
+    n.origin.x = MAX(NSMinX(vf), MIN(n.origin.x, NSMaxX(vf) - n.size.width));
+    n.origin.y = MAX(NSMinY(vf), MIN(n.origin.y, NSMaxY(vf) - n.size.height));
+    [gCharWin setFrame:n display:YES];
+    gHitView.frame = NSMakeRect(n.size.width - hitW(), 0, hitW(), hitH());
+    [gCharView evaluateJavaScript:[NSString stringWithFormat:@"window.buddySetScale && window.buddySetScale(%f)", gCharScale] completionHandler:nil];
+}
+
 static void createCharacter(void) {
     NSRect vf = NSScreen.mainScreen.visibleFrame;
     NSRect frame = NSMakeRect(NSMaxX(vf) - kCharW - 16, vf.origin.y + 16, kCharW, kCharH);
     gCharWin = makeFloatingPanel(frame);
     gCharWin.ignoresMouseEvents = YES;
     NSView *content = gCharWin.contentView;
-    [content addSubview:makeWebView(content.bounds, gCharURL, YES)];
+    gCharView = makeWebView(content.bounds, gCharURL, YES);
+    WKUserScript *scale = [[[WKUserScript alloc] initWithSource:[NSString stringWithFormat:@"window.buddyScale = %f;", gCharScale]
+                                                  injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                               forMainFrameOnly:YES] autorelease];
+    [gCharView.configuration.userContentController addUserScript:scale];
+    [content addSubview:gCharView];
     HitView *hit = [[HitView alloc] initWithFrame:NSMakeRect(kCharW - kHitW, 0, kHitW, kHitH)];
     hit.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
     [content addSubview:hit];
+    gHitView = hit;
     [gCharWin setFrameAutosaveName:@"K8sBuddyCharacter"];
     if (!onSomeScreen(gCharWin.frame)) [gCharWin setFrame:frame display:NO];
+    applyCharSize();
     NSTimer *t = [NSTimer timerWithTimeInterval:0.05 target:gController selector:@selector(trackMouse:) userInfo:nil repeats:YES];
     [[NSRunLoop mainRunLoop] addTimer:t forMode:NSRunLoopCommonModes];
 }
@@ -333,8 +380,9 @@ static void createMenus(void) {
     NSApp.mainMenu = main;
 }
 
-void buddy_run(const char *characterURL, const char *panelURL, const char *overviewURL, int showCharacter, int inspectable) {
+void buddy_run(const char *characterURL, const char *panelURL, const char *overviewURL, int showCharacter, int inspectable, double characterScale) {
     gInspectable = inspectable != 0;
+    gCharScale = characterScale; // the saved size: the window is created at it, before it shows
     @autoreleasepool {
         gCharURL = [[NSString alloc] initWithUTF8String:characterURL];
         gPanelURL = [[NSString alloc] initWithUTF8String:panelURL];
@@ -388,6 +436,15 @@ void buddy_set_app_switcher(int mode) {
     dispatch_async(dispatch_get_main_queue(), ^{
         gAppSwitcher = mode;
         applyAppSwitcher();
+    });
+}
+
+void buddy_set_character_size(double scale) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (scale == gCharScale) return;
+        gCharScale = scale;
+        applyCharSize();
+        if (gCharWin) [gCharWin saveFrameUsingName:gCharWin.frameAutosaveName];
     });
 }
 

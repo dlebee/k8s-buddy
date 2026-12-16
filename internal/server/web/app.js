@@ -1,12 +1,14 @@
-import { api, post, stream, esc, ago, copy, debounce, RANK, TOKEN, showVersion, askDialog } from '/static/common.js';
+import { api, post, stream, ago, copy, debounce, RANK, TOKEN, showVersion, askDialog } from '/static/common.js';
 import { logsTab } from '/static/logs.js';
 import { costView } from '/static/cost.js';
 import { quotasView } from '/static/quotas.js';
 import { spikesView } from '/static/spikes.js';
-import { loadReleases, verSpan } from '/static/versions.js';
+import { loadReleases, ver } from '/static/versions.js';
+import { html, mountScreen, mount, unmount, useRef, useLayoutEffect, useMemo, useState, useEffect } from '/static/ui.js';
+import { Head, ScopeChip, Pickers, Island, registerPickers, pairing, PairAlertRow } from '/static/components.js';
 import { renderSummary } from '/static/summary.js';
 import { mountForwardsDock } from '/static/forwards.js';
-import { setScope, scopeParam, inScope, picker, pruneClusters, scopeChip, tagPicker, refreshTags } from '/static/scope.js';
+import { scope, setScope, scopeParam, inScope, pruneClusters, refreshTags } from '/static/scope.js';
 import { openTagEditor } from '/static/tags.js';
 import { mountExposure } from '/static/exposure.js';
 import { collectedView } from '/static/collected.js';
@@ -59,9 +61,9 @@ async function render() {
   closeDrawer();
   exposureHandle?.destroy(); exposureHandle = null;
   try {
-    await ({ overview, resources, exposure, alerts: () => alertsView('active'), history: () => alertsView('all'), doctor, settings: (p) => settings(p), cost: costPage, quotas: quotasPage, spikes: spikesPage, logs: (p) => collectedView(view, { head, current: () => current, params: p }) })[r.name](r.params);
+    await ({ overview, resources, exposure, alerts: () => alertsView('active'), history: () => alertsView('all'), doctor, settings: (p) => settings(p), cost: costPage, quotas: quotasPage, spikes: spikesPage, logs: (p) => collectedView(view, { current: () => current, params: p }) })[r.name](r.params);
   } catch (e) {
-    view.innerHTML = `<div class="card empty"><span class="big">⚠️</span>${esc(e.message)}</div>`;
+    mountScreen(view, html`<div class="card empty"><span class="big">⚠️</span>${e.message}</div>`);
   }
 }
 document.querySelectorAll('nav a[data-view]').forEach((a) => a.addEventListener('click', () => go(a.dataset.view)));
@@ -69,19 +71,11 @@ window.addEventListener('hashchange', render);
 document.addEventListener('buddy:scope', () => { if (drawer.hidden) render(); });
 document.addEventListener('click', (e) => { if (e.target.closest('[data-scope-clear]')) setScope('clusters', []); });
 
-// mountPickers fills toolbar placeholders with the shared cluster/namespace pickers.
-function mountPickers(root, clusterNames, namespaceNames, { namespaced = true } = {}) {
-  const tags = Object.fromEntries((clustersCache?.clusters || []).map((c) => [c.name, c.tags || []]));
-  const slot = root.querySelector('[data-pick=clusters]');
-  if (slot) {
-    const cp = picker('clusters', clusterNames.map((value) => ({ value, tags: tags[value] })));
-    slot.replaceWith(cp);
-    cp.before(tagPicker(tagMap(), () => editTags()));
-  }
-  root.querySelector('[data-pick=namespaces]')?.replaceWith(picker('namespaces', namespaceNames.map((value) => ({ value })),
-    { disabled: !namespaced, note: 'This kind is cluster-wide, so the namespace filter doesn\'t apply' }));
-}
-const PICKERS = '<span data-pick="clusters"></span><span data-pick="namespaces"></span>';
+registerPickers(() => ({
+  byCluster: Object.fromEntries((clustersCache?.clusters || []).map((c) => [c.name, c.tags || []])),
+  byTag: tagMap(),
+  manage: () => editTags(),
+}));
 
 // tagMap: tag → clusters carrying it (excluded clusters left out).
 function tagMap() {
@@ -126,7 +120,6 @@ function toast(msg) {
 }
 window.buddyToast = toast;
 async function copyCmd(text) { await copy(text); toast('Copied to clipboard'); }
-const healthPill = (h, text) => `<span class="pill ${h === 'ok' ? 'ok' : h === 'bad' ? 'bad' : h === 'warn' ? 'warn' : ''}">${esc(text)}</span>`;
 const clusterHealth = (c) => c.status === 'excluded' ? 'neutral' : c.status === 'error' ? 'bad' : c.status === 'signin' ? 'warn'
   : (c.stats && (c.stats.nodesReady < c.stats.nodes || c.stats.podsProblem || c.stats.pvcPending || c.stats.lbPending)) || c.alerts ? 'warn' : 'ok';
 const statusLabel = { connected: 'Connected', syncing: 'Syncing', connecting: 'Connecting', error: 'Unreachable', excluded: 'Not monitored', signin: 'Needs Azure sign-in' };
@@ -134,96 +127,130 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
 async function loadClusters() { clustersCache = await api('/api/clusters'); return clustersCache; }
 
-function head(title, sub, right = '') {
-  return `<div class="page-head"><div><h1>${title}</h1>${sub ? `<p>${sub}</p>` : ''}</div><div class="spacer"></div>${right}</div>`;
-}
-
 // ---------- exposure ----------
-let exposureHandle = null;
+let exposureHandle = null, exposureGen = 0;
 async function exposure(params) {
   const ov = clustersCache || await loadClusters();
   if (current !== 'exposure') return;
   const monitored = ov.clusters.filter((c) => c.status !== 'excluded').map((c) => c.name);
   pruneClusters(monitored);
-  view.innerHTML = `
-    ${head('Exposure', 'What each cluster exposes to the outside and where that traffic lands: entry point → ingress → service → workload → pod.', '<span data-pick="clusters"></span>')}
-    ${scopeChip(monitored.length)}
-    <div id="xp"></div>`;
-  mountPickers(view, monitored, []);
-  exposureHandle = mountExposure(view.querySelector('#xp'), {
-    clusters: monitored.filter((n) => inScope('clusters', n)),
-    params,
-    onState: (p) => {
-      const qs = new URLSearchParams(Object.entries(p).filter(([, v]) => v)).toString();
-      history.replaceState(null, '', '#exposure' + (qs ? '?' + qs : ''));
-    },
-    openResource: (kind, t) => openRelated(kind, t),
-  });
+  // render() destroys the previous map before every navigation, so each call builds a fresh one.
+  const gen = ++exposureGen;
+  const build = (el) => {
+    const h = mountExposure(el, {
+      clusters: monitored.filter((n) => inScope('clusters', n)),
+      params,
+      onState: (p) => {
+        const qs = new URLSearchParams(Object.entries(p).filter(([, v]) => v)).toString();
+        history.replaceState(null, '', '#exposure' + (qs ? '?' + qs : ''));
+      },
+      openResource: (kind, t) => openRelated(kind, t),
+    });
+    exposureHandle = h;
+    return () => { if (exposureHandle === h) { h.destroy(); exposureHandle = null; } };
+  };
+  mountScreen(view, html`
+    <${Head} title="Exposure" sub="What each cluster exposes to the outside and where that traffic lands: entry point → ingress → service → workload → pod.">
+      <${Pickers} clusters=${monitored} />
+    <//>
+    <${ScopeChip} total=${monitored.length} />
+    <${Island} tag="div" key=${gen} deps=${[gen]} build=${build} />`);
 }
 
 // ---------- overview ----------
+// The overview is a Preact screen: its 8-second refresh updates the cards in place, so an open
+// cluster picker or a version card under the pointer stays put.
 async function overview() {
   const [ov, pending] = await Promise.all([loadClusters(), api('/api/alerts?' + new URLSearchParams({ scope: 'pending', limit: '3000', cluster: scopeParam('clusters') })), loadReleases()]);
   if (current !== 'overview') return;
   pruneClusters(ov.clusters.filter((c) => c.status !== 'excluded').map((c) => c.name));
+  mountScreen(view, html`<${Overview} ov=${ov} pending=${pending} />`);
+}
+
+function Overview({ ov, pending }) {
   const allMonitored = ov.clusters.filter((c) => c.status !== 'excluded');
   const monitored = allMonitored.filter((c) => inScope('clusters', c.name));
   const shown = ov.clusters.filter((c) => inScope('clusters', c.name));
   const latest = pending.slice(0, 6);
-  const sum = { pending: pending.length, clusters: new Set(pending.map((a) => a.cluster)).size };
+  const pair = pairing.request;
+  const sum = { pending: pending.length + (pair ? 1 : 0), clusters: new Set(pending.map((a) => a.cluster)).size };
   const up = monitored.filter((c) => c.stats);
   const total = (k) => up.reduce((n, c) => n + (c.stats[k] || 0), 0);
   const unreachable = monitored.filter((c) => c.status === 'error').length;
   const signin = monitored.filter((c) => c.status === 'signin').length;
   const nodes = total('nodes'), nodesReady = total('nodesReady'), unhealthy = total('podsProblem');
-  view.innerHTML = `
-    ${head('Overview', `${plural(allMonitored.length, 'cluster')} monitored${unreachable ? ` · <span style="color:var(--bad)">${unreachable} unreachable</span>` : ''}`,
-      `<span data-pick="clusters"></span><button class="btn" id="toDoctor">✚ Run doctor</button>`)}
-    ${scopeChip(allMonitored.length)}
-    ${ov.kubeconfigError ? `<div class="card empty" style="color:var(--bad)">Kubeconfig error: ${esc(ov.kubeconfigError)}</div>` : ''}
+  const sub = html`${plural(allMonitored.length, 'cluster')} monitored${unreachable ? html` · <span style="color:var(--bad)">${unreachable} unreachable</span>` : ''}`;
+  return html`
+    <${Head} title="Overview" sub=${sub}>
+      <${Pickers} clusters=${allMonitored.map((c) => c.name)} />
+      <button class="btn" onClick=${() => go('doctor')}>✚ Run doctor</button>
+    <//>
+    <${ScopeChip} total=${allMonitored.length} />
+    ${ov.kubeconfigError && html`<div class="card empty" style="color:var(--bad)">Kubeconfig error: ${ov.kubeconfigError}</div>`}
     <div class="stats">
-      <div class="card stat ${sum.pending ? 'warn' : ''}"><div class="label">Needs a look</div><div class="value">${sum.pending}</div><div class="foot">on ${plural(sum.clusters, 'cluster')}</div></div>
+      <div class=${`card stat ${sum.pending ? 'warn' : ''}`}><div class="label">Needs a look</div><div class="value">${sum.pending}</div><div class="foot">on ${plural(sum.clusters, 'cluster')}</div></div>
       <div class="card stat"><div class="label">Clusters online</div><div class="value">${up.length}<small> / ${monitored.length}</small></div><div class="foot">${[unreachable && plural(unreachable, 'unreachable'), signin && `${signin} waiting for Azure sign-in`].filter(Boolean).join(' · ') || 'all reachable'}</div></div>
-      <div class="card stat ${nodesReady < nodes ? 'bad' : ''}"><div class="label">Nodes ready</div><div class="value">${nodesReady}<small> / ${nodes}</small></div><div class="foot">across all clusters</div></div>
+      <div class=${`card stat ${nodesReady < nodes ? 'bad' : ''}`}><div class="label">Nodes ready</div><div class="value">${nodesReady}<small> / ${nodes}</small></div><div class="foot">across all clusters</div></div>
       <div class="card stat"><div class="label">Pods running</div><div class="value">${total('podsRunning')}<small> / ${total('pods') - total('podsDone')}</small></div><div class="foot">+ ${total('podsDone')} completed · ${total('warnings1h')} warnings/1h</div></div>
-      <div class="card stat ${unhealthy ? 'bad' : ''}"><div class="label">Unhealthy pods</div><div class="value">${unhealthy}</div><div class="foot">${total('pvcPending')} PVC · ${total('lbPending')} LB pending</div></div>
+      <div class=${`card stat ${unhealthy ? 'bad' : ''}`}><div class="label">Unhealthy pods</div><div class="value">${unhealthy}</div><div class="foot">${total('pvcPending')} PVC · ${total('lbPending')} LB pending</div></div>
     </div>
-    ${latest.length ? `<div class="section-title">Needs a look <small>most important first</small><span class="spacer" style="flex:1"></span><a style="font-weight:500;font-size:12.5px;cursor:pointer" id="allAlerts">See all →</a></div>
-      <div class="card alerts">${latest.map(alertRow).join('')}</div>` : ''}
+    ${(latest.length > 0 || pair) && html`
+      <div class="section-title">Needs a look <small>most important first</small><span class="spacer" style="flex:1"></span><a style="font-weight:500;font-size:12.5px;cursor:pointer" onClick=${() => go('alerts')}>See all →</a></div>
+      <div class="card alerts">${pair && html`<${PairAlertRow} key=${'pair-' + pair.id} kr=${pair} />`}${latest.map((a) => html`<${AlertRow} key=${a.id} a=${a} />`)}</div>`}
     <div class="section-title">Clusters <small>click one to browse its resources</small></div>
-    <div class="clusters">${shown.map(clusterCard).join('')}</div>`;
-  mountPickers(view, allMonitored.map((c) => c.name), []);
-  view.querySelector('#toDoctor').onclick = () => go('doctor');
-  view.querySelector('#allAlerts')?.addEventListener('click', () => go('alerts'));
-  view.querySelectorAll('.cluster').forEach((el) => el.onclick = () => {
-    if (el.dataset.status === 'signin') { main.scrollTo({ top: 0, behavior: 'smooth' }); return; }
-    if (el.dataset.status === 'excluded' || el.dataset.status === 'error') { go('settings'); return; }
-    setScope('clusters', [el.dataset.name], { notify: false });
-    go('resources', { kind: 'pods' });
-  });
-  bindAlertRows(view, latest);
+    <div class="clusters">${shown.map((c) => html`<${ClusterCard} key=${c.name} c=${c} />`)}</div>`;
 }
 
-function clusterCard(c) {
+function AlertRow({ a, after = render }) {
+  const act = async (e, name) => {
+    e.stopPropagation();
+    if (name === 'open') return alertDrawer(a);
+    await post(`/api/alerts/${a.id}/${name}`);
+    toast(name === 'ack' ? 'Snoozed' : 'Muted — undo in Settings');
+    after();
+  };
+  return html`<div class=${`alert ${a.severity} ${a.resolved ? 'resolved' : ''}`} data-id=${a.id} style="cursor:pointer" onClick=${() => alertDrawer(a)}>
+    <div class="stripe"></div>
+    <div>
+      <div class="meta"><span class=${`pill ${SEV_PILL[a.severity]}`}>${a.severity}</span><b style="color:var(--text)">${a.cluster}</b>${a.namespace && html`<span>${a.namespace}</span>`}
+        ${' '}<span>${a.resolved ? 'resolved ' + ago(a.resolvedAt) + ' ago' : 'seen ' + ago(a.lastSeen) + ' ago'}</span>${a.count > 1 && html`<span>×${a.count}</span>`}${a.ackedAt && !a.resolved && html`<span class="pill">snoozed</span>`}</div>
+      <div class="title">${a.title}</div>
+      ${a.detail && html`<div class="detail">${a.detail}</div>`}
+    </div>
+    <div class="actions">
+      <button class="btn sm primary" data-act="open" onClick=${(e) => act(e, 'open')}>Open</button>
+      ${!a.resolved && html`<button class="btn sm" data-act="ack" onClick=${(e) => act(e, 'ack')}>Snooze</button>`}
+      <button class="btn sm" data-act="mute" title="Never show this exact alert again" onClick=${(e) => act(e, 'mute')}>Mute</button>
+    </div></div>`;
+}
+
+function ClusterCard({ c }) {
   const h = clusterHealth(c), s = c.stats;
-  const flags = [];
-  if (s?.podsProblem) flags.push(`<span class="pill bad">${plural(s.podsProblem, 'unhealthy pod')}</span>`);
-  if (s?.pvcPending) flags.push(`<span class="pill warn">${s.pvcPending} PVC pending</span>`);
-  if (s?.lbPending) flags.push(`<span class="pill warn">${s.lbPending} LB pending</span>`);
-  if (c.alerts) flags.push(`<span class="pill accent">${plural(c.alerts, 'alert')}</span>`);
-  if (c.resourceErrors) flags.push(`<span class="pill warn" title="${esc(accessTooltip(c.resourceErrors))}">limited access</span>`);
   const active = s ? s.pods - s.podsDone : 0;
   const podPct = active ? (s.podsRunning / active) * 100 : 0, badPct = active ? (s.podsProblem / active) * 100 : 0;
-  return `<div class="card cluster h-${h}" data-name="${esc(c.name)}" data-status="${c.status}">
-    <div class="top"><span class="dot ${c.status === 'connected' ? h : c.status}"></span><span class="name" title="${esc(c.name)}">${esc(c.name)}</span>${verSpan(c.version)}</div>
-    <div class="ctags">${(c.tags || []).map((t) => `<span class="ms-chip">#${esc(t)}</span>`).join('')}<button class="ctag-add" data-tag-edit="${esc(c.name)}" title="Tag this cluster">${c.tags?.length ? '✎' : '+ tag'}</button></div>
-    ${s ? `<div class="metrics">
-        <div><b class="${s.nodesReady < s.nodes ? 'bad' : ''}">${s.nodesReady}/${s.nodes}</b>nodes</div>
-        <div title="${s.podsDone} completed job pods not counted"><b>${s.podsRunning}/${s.pods - s.podsDone}</b>pods${s.podsDone ? ` · ${s.podsDone} done` : ''}</div>
+  const flags = s && [
+    s.podsProblem > 0 && html`<span class="pill bad">${plural(s.podsProblem, 'unhealthy pod')}</span>`,
+    s.pvcPending > 0 && html`<span class="pill warn">${s.pvcPending} PVC pending</span>`,
+    s.lbPending > 0 && html`<span class="pill warn">${s.lbPending} LB pending</span>`,
+    c.alerts > 0 && html`<span class="pill accent">${plural(c.alerts, 'alert')}</span>`,
+    c.resourceErrors && html`<span class="pill warn" title=${accessTooltip(c.resourceErrors)}>limited access</span>`,
+  ].filter(Boolean);
+  const open = () => {
+    if (c.status === 'signin') { main.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    if (c.status === 'excluded' || c.status === 'error') { go('settings'); return; }
+    setScope('clusters', [c.name], { notify: false });
+    go('resources', { kind: 'pods' });
+  };
+  return html`<div class=${`card cluster h-${h}`} data-name=${c.name} data-status=${c.status} onClick=${open}>
+    <div class="top"><span class=${`dot ${c.status === 'connected' ? h : c.status}`}></span><span class="name" title=${c.name}>${c.name}</span>${ver(c.version)}</div>
+    <div class="ctags">${(c.tags || []).map((t) => html`<span class="ms-chip">#${t}</span>`)}<button class="ctag-add" data-tag-edit=${c.name} title="Tag this cluster">${c.tags?.length ? '✎' : '+ tag'}</button></div>
+    ${s ? html`<div class="metrics">
+        <div><b class=${s.nodesReady < s.nodes ? 'bad' : ''}>${s.nodesReady}/${s.nodes}</b>nodes</div>
+        <div title=${`${s.podsDone} completed job pods not counted`}><b>${s.podsRunning}/${s.pods - s.podsDone}</b>pods${s.podsDone ? ` · ${s.podsDone} done` : ''}</div>
         <div><b>${s.warnings1h}</b>warnings/1h</div></div>
-      <div class="bar"><span style="width:${podPct - badPct}%;background:var(--ok)"></span><span style="width:${badPct}%;background:var(--bad)"></span></div>
-      <div class="flags">${flags.join('') || '<span class="muted" style="font-size:12px">All good</span>'}</div>`
-    : `<div class="muted" style="margin-top:8px;font-size:12.5px">${statusLabel[c.status] || c.status}</div>${c.error ? `<div class="err">${esc(c.error)}</div>` : ''}`}
+      <div class="bar"><span style=${`width:${podPct - badPct}%;background:var(--ok)`}></span><span style=${`width:${badPct}%;background:var(--bad)`}></span></div>
+      <div class="flags">${flags.length ? flags : html`<span class="muted" style="font-size:12px">All good</span>`}</div>`
+    : html`<div class="muted" style="margin-top:8px;font-size:12.5px">${statusLabel[c.status] || c.status}</div>${c.error && html`<div class="err">${c.error}</div>`}`}
   </div>`;
 }
 
@@ -243,7 +270,6 @@ function accessTooltip(errs) {
 const resState = { sort: null, asc: true };
 let crds = [];
 let crdsAt = 0;
-let lastList = null;
 const subnav = document.getElementById('subnav');
 
 async function loadKinds() {
@@ -262,71 +288,74 @@ function kindLabel(id) {
   return c ? `${c.kind}s` : id.replace(/^cr:/, '');
 }
 
-function renderSubnav(active) {
+// The kinds menu beside the Resources list. It stays mounted, so the CRD filter keeps its text
+// and focus while the list changes.
+function renderSubnav(active) { mount(subnav, html`<${Subnav} active=${active} kinds=${kinds} crds=${crds} />`); }
+
+function Subnav({ active, kinds, crds }) {
+  const [filter, setFilter] = useState('');
+  const ref = useRef(null);
+  const onFilter = useMemo(() => debounce((v) => setFilter(v.toLowerCase()), 150), []);
+  useLayoutEffect(() => { ref.current?.querySelector('a.on')?.scrollIntoView({ block: 'nearest' }); }, [active]);
   const sections = [...new Set(kinds.map((k) => k.section))];
   const groups = {};
   crds.forEach((c) => (groups[c.group] ||= []).push(c));
-  const filter = subnav.dataset.filter || '';
   const groupNames = Object.keys(groups).sort().filter((g) => !filter || g.includes(filter) || groups[g].some((c) => c.kind.toLowerCase().includes(filter)));
-  subnav.innerHTML = `
-    ${sections.map((sec) => `<div class="sub-section">${esc(sec)}</div>
-      ${kinds.filter((k) => k.section === sec).map((k) => `<a data-kind="${k.id}" class="${k.id === active ? 'on' : ''}">${esc(k.label)}</a>`).join('')}`).join('')}
-    <div class="sub-section">Custom resources ${crds.length ? `<span class="muted">${crds.length}</span>` : ''}</div>
-    ${crds.length ? `<input class="sub-filter" id="crdFilter" placeholder="Filter CRDs…" value="${esc(filter)}" spellcheck="false">` : '<div class="sub-empty">None found</div>'}
-    ${groupNames.map((g) => {
-      const items = groups[g].filter((c) => !filter || g.includes(filter) || c.kind.toLowerCase().includes(filter));
-      const open = filter || items.some((c) => crKind(c) === active);
-      return `<details class="sub-group" ${open ? 'open' : ''}><summary title="${esc(g)}">${esc(g)}</summary>
-        ${items.map((c) => `<a data-kind="${esc(crKind(c))}" class="${crKind(c) === active ? 'on' : ''}" title="${esc(c.kind)} · on ${c.clusters.length} cluster(s)">${esc(c.kind)}<span class="muted">${c.clusters.length}</span></a>`).join('')}
-      </details>`;
-    }).join('')}`;
-  subnav.querySelectorAll('a[data-kind]').forEach((a) => a.onclick = () => {
+  const pick = (kind) => {
     resState.sort = null;
     const p = route().params;
-    go('resources', { kind: a.dataset.kind, problems: p.get('problems') || '' });
-  });
-  const fi = subnav.querySelector('#crdFilter');
-  if (fi) {
-    fi.oninput = debounce(() => { subnav.dataset.filter = fi.value.toLowerCase(); renderSubnav(active); subnav.querySelector('#crdFilter')?.focus(); }, 150);
-    if (filter) fi.setSelectionRange(filter.length, filter.length);
-  }
-  subnav.querySelector('a.on')?.scrollIntoView({ block: 'nearest' });
+    go('resources', { kind, problems: p.get('problems') || '' });
+  };
+  return html`<div class="ui-screen" ref=${ref}>
+    ${sections.map((sec) => html`<div class="sub-section">${sec}</div>
+      ${kinds.filter((k) => k.section === sec).map((k) => html`<a key=${k.id} data-kind=${k.id} class=${k.id === active ? 'on' : ''} onClick=${() => pick(k.id)}>${k.label}</a>`)}`)}
+    <div class="sub-section">Custom resources ${crds.length > 0 && html`<span class="muted">${crds.length}</span>`}</div>
+    ${crds.length ? html`<${SearchInput} class="sub-filter" id="crdFilter" placeholder="Filter CRDs…" value="" spellcheck="false" onInput=${onFilter} />` : html`<div class="sub-empty">None found</div>`}
+    ${groupNames.map((g) => {
+      const items = groups[g].filter((c) => !filter || g.includes(filter) || c.kind.toLowerCase().includes(filter));
+      const open = !!filter || items.some((c) => crKind(c) === active);
+      return html`<details class="sub-group" key=${g} open=${open}><summary title=${g}>${g}</summary>
+        ${items.map((c) => html`<a key=${crKind(c)} data-kind=${crKind(c)} class=${crKind(c) === active ? 'on' : ''} title=${`${c.kind} · on ${c.clusters.length} cluster(s)`} onClick=${() => pick(crKind(c))}>${c.kind}<span class="muted">${c.clusters.length}</span></a>`)}
+      </details>`;
+    })}</div>`;
 }
 
 // ---------- CPU / memory cells (pods, nodes) ----------
 const fmtCPU = (m) => (m >= 1000 ? `${+(m / 1000).toFixed(m >= 10000 ? 0 : 1)} core${m === 1000 ? '' : 's'}` : `${m}m`);
 const fmtMem = (b) => { const u = ['B', 'Ki', 'Mi', 'Gi', 'Ti']; let i = 0; while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; } return `${b >= 100 || i === 0 ? Math.round(b) : b.toFixed(1)}${u[i]}`; };
-function usageCell(used, req, lim, fmt, isMem) {
+function UsageCell({ used, req, lim, fmt, isMem }) {
   const has = used >= 0;
   const ref = lim > 0 ? lim : req > 0 ? req : 0;
   const pct = has && ref ? Math.min(100, (used / ref) * 100) : 0;
   const tone = !has ? '' : lim > 0 && used >= lim * 0.9 ? 'bad' : req > 0 && used > req ? (isMem ? 'warn' : 'over') : 'ok';
   const tip = [has ? `using ${fmt(used)}` : 'no live sample', req > 0 ? `request ${fmt(req)}` : 'no request', lim > 0 ? `limit ${fmt(lim)}` : 'no limit',
     has && ref ? `${Math.round((used / ref) * 100)}% of ${lim > 0 ? 'limit' : 'request'}` : ''].filter(Boolean).join(' · ');
-  return `<td class="uc ${tone}" title="${esc(tip)}"><span>${has ? fmt(used) : req > 0 ? `<span class="muted">req ${fmt(req)}</span>` : '<span class="muted">–</span>'}</span>${ref ? `<i><b style="width:${pct}%"></b>${lim > 0 && req > 0 ? `<u style="left:${Math.min(100, (req / lim) * 100)}%"></u>` : ''}</i>` : ''}</td>`;
+  return html`<td class=${`uc ${tone}`} title=${tip}><span>${has ? fmt(used) : req > 0 ? html`<span class="muted">req ${fmt(req)}</span>` : html`<span class="muted">–</span>`}</span>${ref > 0 && html`<i><b style=${`width:${pct}%`}></b>${lim > 0 && req > 0 && html`<u style=${`left:${Math.min(100, (req / lim) * 100)}%`}></u>`}</i>`}</td>`;
 }
-const usageCells = (u, which) => !u ? '<td></td>' : which === 'cpu' ? usageCell(u.cpu, u.cpuReq, u.cpuLim, fmtCPU) : usageCell(u.mem, u.memReq, u.memLim, fmtMem, true);
+const usageCells = (u, which) => !u ? html`<td></td>` : which === 'cpu' ? html`<${UsageCell} used=${u.cpu} req=${u.cpuReq} lim=${u.cpuLim} fmt=${fmtCPU} />` : html`<${UsageCell} used=${u.mem} req=${u.memReq} lim=${u.memLim} fmt=${fmtMem} isMem />`;
 
-// nodeUsageCell: live usage against allocatable (bar), with the pods' requests as a tick. On node
+// NodeUsageCell: live usage against allocatable (bar), with the pods' requests as a tick. On node
 // rows the server puts allocatable in the lim fields. Without metrics it falls back to requests.
-function nodeUsageCell(used, req, alloc, fmt) {
+function NodeUsageCell({ used, req, alloc, fmt }) {
   const has = used >= 0;
   const pct = (v) => (alloc > 0 && v >= 0 ? Math.min(100, (v / alloc) * 100) : 0);
   const shown = has ? used : req;
   const tone = !has ? 'reqonly' : pct(used) >= 90 ? 'bad' : pct(used) >= 75 ? 'warn' : 'ok';
   const tip = [has ? `using ${fmt(used)} (${Math.round(pct(used))}% of allocatable)` : 'no live sample',
     req >= 0 ? `pods request ${fmt(req)} (${Math.round(pct(req))}%)` : '', alloc > 0 ? `allocatable ${fmt(alloc)}` : ''].filter(Boolean).join(' · ');
-  const text = has ? `${fmt(used)}<span class="muted"> ${Math.round(pct(used))}%</span>` : req >= 0 ? `<span class="muted">req ${fmt(req)}</span>` : '<span class="muted">–</span>';
-  return `<td class="uc ${tone}" title="${esc(tip)}"><span>${text}</span>${alloc > 0 && shown >= 0 ? `<i><b style="width:${pct(shown)}%"></b>${has && req > 0 ? `<u style="left:${pct(req)}%"></u>` : ''}</i>` : ''}</td>`;
+  const text = has ? html`${fmt(used)}<span class="muted"> ${Math.round(pct(used))}%</span>` : req >= 0 ? html`<span class="muted">req ${fmt(req)}</span>` : html`<span class="muted">–</span>`;
+  return html`<td class=${`uc ${tone}`} title=${tip}><span>${text}</span>${alloc > 0 && shown >= 0 && html`<i><b style=${`width:${pct(shown)}%`}></b>${has && req > 0 && html`<u style=${`left:${pct(req)}%`}></u>`}</i>`}</td>`;
 }
-const nodeUsageCells = (u, which) => !u ? '<td></td>' : which === 'cpu' ? nodeUsageCell(u.cpu, u.cpuReq, u.cpuLim, fmtCPU) : nodeUsageCell(u.mem, u.memReq, u.memLim, fmtMem);
+const nodeUsageCells = (u, which) => !u ? html`<td></td>` : which === 'cpu' ? html`<${NodeUsageCell} used=${u.cpu} req=${u.cpuReq} alloc=${u.cpuLim} fmt=${fmtCPU} />` : html`<${NodeUsageCell} used=${u.mem} req=${u.memReq} alloc=${u.memLim} fmt=${fmtMem} />`;
 
 // diskCell colours "3/16" as the node nears its attach limit.
 function diskCell(v) {
   const [a, l] = String(v).split('/').map(Number);
   const tone = l > 0 ? (a >= l ? 'bad' : a >= l * 0.8 ? 'warn' : '') : '';
-  return `<td class="dkc ${tone}" title="${l > 0 ? `${a} disks attached of ${l} the node can take` : `${a} disks attached (no attach limit advertised)`}">${esc(v)}</td>`;
+  return html`<td class=${`dkc ${tone}`} title=${l > 0 ? `${a} disks attached of ${l} the node can take` : `${a} disks attached (no attach limit advertised)`}>${v}</td>`;
 }
+
+const HealthPill = ({ h, text }) => html`<span class=${`pill ${h === 'ok' ? 'ok' : h === 'bad' ? 'bad' : h === 'warn' ? 'warn' : ''}`}>${text}</span>`;
 
 // ---------- column picker ----------
 // Columns hidden by default per kind; everything else shows. People's own picks override these.
@@ -341,143 +370,147 @@ function resetHidden(kind) { try { localStorage.removeItem('buddy.cols.' + kind)
 async function resources(params) {
   await Promise.all([loadKinds(), loadReleases()]);
   const ov = clustersCache || await loadClusters();
+  if (current !== 'resources') return;
   const kind = params.get('kind') || 'pods';
   const f = { kind, q: params.get('q') || '', problems: params.get('problems') === '1', sort: params.get('sort') || '' };
   const clusterNames = ov.clusters.filter((c) => c.stats).map((c) => c.name);
   renderSubnav(kind);
   const crd = crds.find((c) => crKind(c) === kind);
-  view.innerHTML = `
-    ${head(esc(kindLabel(kind)), crd ? `<code>${esc(crd.group)}/${esc(crd.version)}</code> · custom resource on ${plural(crd.clusters.length, 'cluster')}` : 'Across all your clusters.')}
-    <div class="toolbar">
-      <span id="fPickers">${PICKERS}</span>
-      <input class="input search" id="fQ" placeholder="Search name, status, image, IP…" value="${esc(f.q)}" autocomplete="off" spellcheck="false">
-      <label class="toggle"><input type="checkbox" id="fProblems" ${f.problems ? 'checked' : ''}> Only problems</label>
-      <span class="colpick"><button class="btn sm" id="fCols" title="Choose columns">Columns</button><div class="colpick-menu" id="fColsMenu" hidden></div></span>
-      <button class="btn sm" id="fRefresh" title="Refresh now (the list also updates on its own every 8s)">↻ Refresh</button>
-      <span class="spacer" style="flex:1"></span><span class="muted" id="resCount"></span>
-    </div>
-    <div class="card"><div class="table-wrap" id="resTable"><div class="empty">Loading…</div></div><div class="table-foot" id="resFoot" hidden></div></div>`;
-
-  const update = (patch) => go('resources', { ...f, problems: f.problems ? '1' : '', ...patch });
-  resources.setSort = (s) => update({ sort: s });
-  view.querySelector('#fProblems').onchange = (e) => update({ problems: e.target.checked ? '1' : '' });
-  const q = view.querySelector('#fQ');
-  q.oninput = debounce(() => { f.q = q.value; history.replaceState(null, '', '#resources?' + new URLSearchParams(Object.entries({ ...f, problems: f.problems ? '1' : '' }).filter(([, v]) => v))); load(); }, 250);
-  if (f.q) { q.focus(); q.setSelectionRange(f.q.length, f.q.length); }
-  const rb = view.querySelector('#fRefresh');
-  rb.onclick = async () => {
-    rb.disabled = true;
-    try { await load(); } catch (e) { toast(e.message.replace(/^\d+ /, '').slice(0, 140)); }
-    rb.disabled = false;
+  let list = null;
+  const draw = () => {
+    if (current !== 'resources' || route().params.get('kind') && route().params.get('kind') !== f.kind) return;
+    mountScreen(view, html`<${Resources} key=${kind} f=${f} list=${list} crd=${crd} clusterNames=${clusterNames} load=${load} draw=${draw} />`);
   };
-
   async function load() {
     const qs = new URLSearchParams({ kind: f.kind, cluster: scopeParam('clusters'), namespace: scopeParam('namespaces'), q: f.q, problems: f.problems ? '1' : '', sort: f.sort });
-    const list = await api('/api/resources?' + qs);
+    const got = await api('/api/resources?' + qs);
+    // A kind with nothing listed yet (a custom resource with no objects) can come back with null lists.
+    for (const k of ['items', 'columns', 'namespaces', 'unavailable']) got[k] ||= [];
     if (current !== 'resources' || route().params.get('kind') && route().params.get('kind') !== f.kind) return;
-    lastList = list;
-    const pick = view.querySelector('#fPickers');
-    pick.innerHTML = PICKERS;
-    mountPickers(pick, clusterNames, list.namespaces, { namespaced: list.namespaced });
-    view.querySelector('#resCount').textContent = `${list.total.toLocaleString()} ${list.total === 1 ? 'item' : 'items'}${list.problems ? ` · ${list.problems} with problems` : ''}`;
-    renderTable(list);
+    list = got;
+    draw();
+    if (list.unavailable.some((u) => u.reason === 'loading')) setTimeout(() => current === 'resources' && resources.refresh?.(), 2500);
   }
-
-  // Columns are descriptors so people can pick which ones show; the choice is kept per kind.
-  function renderColumnPicker(all, list) {
-    const btn = view.querySelector('#fCols'), menu = view.querySelector('#fColsMenu');
-    if (!btn) return;
-    const hidden = hiddenColumns(f.kind);
-    const pickable = all.filter((c) => !c.fixed);
-    menu.innerHTML = `<div class="colpick-head">Columns<button class="btn sm" data-reset>Defaults</button></div>${pickable.map((c) => `<label><input type="checkbox" data-col="${esc(c.id)}" ${hidden.has(c.id) ? '' : 'checked'}> ${esc(c.label)}</label>`).join('')}`;
-    menu.querySelectorAll('[data-col]').forEach((cb) => cb.onchange = () => {
-      const h = hiddenColumns(f.kind);
-      cb.checked ? h.delete(cb.dataset.col) : h.add(cb.dataset.col);
-      saveHidden(f.kind, h);
-      renderTable(list);
-    });
-    menu.querySelector('[data-reset]').onclick = () => { resetHidden(f.kind); renderTable(list); };
-    btn.onclick = (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; };
-    menu.onclick = (e) => e.stopPropagation();
-    if (!resources.closePicker) { resources.closePicker = true; document.addEventListener('click', () => { const m = document.getElementById('fColsMenu'); if (m) m.hidden = true; }); }
-  }
-
-  function columnsFor(list) {
-    const usage = list.items.some((r) => r.usage);
-    const nodes = f.kind === 'nodes' || f.kind === 'clusters'; // a cluster row sums its nodes
-    const cols = [
-      { id: 'health', label: '', fixed: true, td: (r) => `<td style="width:18px"><span class="dot ${r.health}"></span></td>`, key: (r) => HEALTH_ORDER[r.health] },
-      { id: 'name', label: 'Name', fixed: true, td: (r) => `<td class="name" title="${esc(r.name)}">${esc(r.name)}</td>`, key: (r) => r.name },
-      ...(list.namespaced ? [{ id: 'namespace', label: 'Namespace', td: (r) => `<td>${esc(r.namespace)}</td>`, key: (r) => r.namespace }] : []),
-      ...(f.kind === 'clusters' ? [] : [{ id: 'cluster', label: 'Cluster', td: (r) => `<td class="muted">${esc(r.cluster)}</td>`, key: (r) => r.cluster }]),
-      { id: 'status', label: 'Status', td: (r) => `<td>${healthPill(r.health, r.status)}</td>`, key: (r) => r.status },
-      ...(usage ? [
-        { id: 'cpu', label: 'CPU', server: 'cpu', td: (r) => (nodes ? nodeUsageCells : usageCells)(r.usage, 'cpu'), key: (r) => -(r.usage?.cpu ?? -1) },
-        { id: 'memory', label: 'Memory', server: 'memory', td: (r) => (nodes ? nodeUsageCells : usageCells)(r.usage, 'mem'), key: (r) => -(r.usage?.mem ?? -1) },
-      ] : []),
-      ...list.columns.map((label, ci) => ({
-        id: 'c:' + label, label,
-        td: (r) => {
-          const v = r.cols[ci] ?? '';
-          if (nodes && label === 'Version') return `<td>${verSpan(v)}</td>`;
-          if (nodes && label === 'Disks') return diskCell(v);
-          return `<td title="${esc(v)}">${esc(v)}</td>`;
-        },
-        key: (r) => { const v = r.cols[ci]; const n = parseFloat(v); return isNaN(n) || String(n) !== String(v).split('/')[0] ? v : n; },
-      })),
-      { id: 'age', label: 'Age', td: (r) => `<td class="muted">${ago(r.created)}</td>`, key: (r) => -new Date(r.created).getTime() },
-    ];
-    const hidden = hiddenColumns(f.kind);
-    return { all: cols, shown: cols.filter((c) => c.fixed || !hidden.has(c.id)) };
-  }
-
-  function renderTable(list) {
-    const { all, shown } = columnsFor(list);
-    const items = [...list.items];
-    const sortCol = shown.find((c) => c.id === resState.sort);
-    if (sortCol && !(sortCol.server && f.sort)) {
-      items.sort((a, b) => { const x = sortCol.key(a), y = sortCol.key(b); return (x < y ? -1 : x > y ? 1 : 0) * (resState.asc ? 1 : -1); });
-    }
-    renderColumnPicker(all, list);
-    const wrap = view.querySelector('#resTable');
-    if (!items.length) {
-      const waiting = list.unavailable.some((u) => u.reason === 'loading');
-      const denied = list.unavailable.length && list.unavailable.every((u) => u.reason === 'no access');
-      wrap.innerHTML = `<div class="empty"><span class="big">${waiting ? '⏳' : denied ? '🔒' : f.problems ? '✨' : '🔍'}</span>${waiting ? 'Loading…' : denied ? "You don't have access to list these on any cluster." : f.problems ? 'No problems here.' : 'Nothing here.'}</div>`;
-    } else {
-      const sortedId = f.sort ? (f.sort === 'cpu' ? 'cpu' : 'memory') : resState.sort;
-      wrap.innerHTML = `<table><thead><tr>${shown.map((c) => `<th data-id="${esc(c.id)}" class="${sortedId === c.id ? 'sorted' + (resState.asc || f.sort ? '' : ' asc') : ''}"${c.server ? ` title="${f.kind === 'nodes' ? 'Live usage against allocatable; the tick marks what pods on the node request. Click to sort heaviest first, across all nodes' : f.kind === 'clusters' ? 'Live usage of all nodes against their allocatable; the tick marks what pods request. Click to sort heaviest first' : 'Sort heaviest first, across all pods'}"` : ''}>${esc(c.label)}</th>`).join('')}</tr></thead><tbody>
-        ${items.map((r, idx) => `<tr data-idx="${idx}">${shown.map((c) => c.td(r)).join('')}</tr>`).join('')}
-      </tbody></table>`;
-      wrap.querySelectorAll('th').forEach((th) => th.onclick = () => {
-        const c = shown.find((x) => x.id === th.dataset.id);
-        // CPU/Memory sort on the server so "heaviest" covers every pod/node, not just the rows shown.
-        if (c.server) { resState.sort = null; resources.setSort(f.sort === c.server ? '' : c.server); return; }
-        if (f.sort) { f.sort = ''; history.replaceState(null, '', '#resources?' + new URLSearchParams(Object.entries({ ...f, problems: f.problems ? '1' : '' }).filter(([, v]) => v))); }
-        resState.asc = resState.sort === c.id ? !resState.asc : true;
-        resState.sort = c.id;
-        renderTable(list);
-      });
-      wrap.querySelectorAll('tbody tr').forEach((tr) => tr.onclick = () => {
-        const r = items[+tr.dataset.idx];
-        if (f.kind === 'events') eventDrawer(r); else resourceDrawer(f.kind, r, list.columns);
-      });
-    }
-    const usage = shown.some((c) => c.server);
-    const foot = view.querySelector('#resFoot');
-    const notes = [];
-    if (list.total > list.items.length) notes.push(`Showing first ${list.items.length.toLocaleString()} of ${list.total.toLocaleString()} — narrow it down with filters.`);
-    const by = (r) => list.unavailable.filter((u) => u.reason === r).map((u) => u.cluster);
-    if (by('loading').length) notes.push(`Loading from ${plural(by('loading').length, 'cluster')}… (first look at this kind takes a few seconds)`);
-    if (by('no access').length) notes.push(`No access on ${by('no access').join(', ')}`);
-    if (by('error').length) notes.push(`Errors on ${by('error').join(', ')}`);
-    if (usage && list.noMetrics?.length) notes.push(`No live usage from ${list.noMetrics.join(', ')} (metrics API unavailable) — showing requests only`);
-    if (by('loading').length) setTimeout(() => current === 'resources' && resources.refresh?.(), 2500);
-    foot.hidden = !notes.length; foot.textContent = notes.join(' · ');
-    foot.title = list.unavailable.filter((u) => u.detail).map((u) => `${u.cluster}: ${u.detail}`).join('\n');
-  }
+  resources.setSort = (s) => go('resources', { ...f, problems: f.problems ? '1' : '', sort: s });
+  draw();
   await load();
   resources.refresh = load;
+}
+
+const resourcesHash = (f) => '#resources?' + new URLSearchParams(Object.entries({ ...f, problems: f.problems ? '1' : '' }).filter(([, v]) => v));
+
+// Columns are descriptors so people can pick which ones show; the choice is kept per kind.
+function columnsFor(f, list) {
+  const usage = list.items.some((r) => r.usage);
+  const nodes = f.kind === 'nodes' || f.kind === 'clusters'; // a cluster row sums its nodes
+  const cols = [
+    { id: 'health', label: '', fixed: true, td: (r) => html`<td style="width:18px"><span class=${`dot ${r.health}`}></span></td>`, key: (r) => HEALTH_ORDER[r.health] },
+    { id: 'name', label: 'Name', fixed: true, td: (r) => html`<td class="name" title=${r.name}>${r.name}</td>`, key: (r) => r.name },
+    ...(list.namespaced ? [{ id: 'namespace', label: 'Namespace', td: (r) => html`<td>${r.namespace}</td>`, key: (r) => r.namespace }] : []),
+    ...(f.kind === 'clusters' ? [] : [{ id: 'cluster', label: 'Cluster', td: (r) => html`<td class="muted">${r.cluster}</td>`, key: (r) => r.cluster }]),
+    { id: 'status', label: 'Status', td: (r) => html`<td><${HealthPill} h=${r.health} text=${r.status} /></td>`, key: (r) => r.status },
+    ...(usage ? [
+      { id: 'cpu', label: 'CPU', server: 'cpu', td: (r) => (nodes ? nodeUsageCells : usageCells)(r.usage, 'cpu'), key: (r) => -(r.usage?.cpu ?? -1) },
+      { id: 'memory', label: 'Memory', server: 'memory', td: (r) => (nodes ? nodeUsageCells : usageCells)(r.usage, 'mem'), key: (r) => -(r.usage?.mem ?? -1) },
+    ] : []),
+    ...list.columns.map((label, ci) => ({
+      id: 'c:' + label, label,
+      td: (r) => {
+        const v = r.cols[ci] ?? '';
+        if (nodes && label === 'Version') return html`<td>${ver(v)}</td>`;
+        if (nodes && label === 'Disks') return diskCell(v);
+        return html`<td title=${v}>${v}</td>`;
+      },
+      key: (r) => { const v = r.cols[ci]; const n = parseFloat(v); return isNaN(n) || String(n) !== String(v).split('/')[0] ? v : n; },
+    })),
+    { id: 'age', label: 'Age', td: (r) => html`<td class="muted">${ago(r.created)}</td>`, key: (r) => -new Date(r.created).getTime() },
+  ];
+  const hidden = hiddenColumns(f.kind);
+  return { all: cols, shown: cols.filter((c) => c.fixed || !hidden.has(c.id)) };
+}
+
+function Resources({ f, list, crd, clusterNames, load, draw }) {
+  const [refreshing, setRefreshing] = useState(false);
+  const search = useMemo(() => debounce((v) => { f.q = v; history.replaceState(null, '', resourcesHash(f)); load(); }, 250), [f]);
+  const refresh = async () => {
+    setRefreshing(true);
+    try { await load(); } catch (e) { toast(e.message.replace(/^\d+ /, '').slice(0, 140)); }
+    setRefreshing(false);
+  };
+  const cols = list && columnsFor(f, list);
+  return html`
+    <${Head} title=${kindLabel(f.kind)} sub=${crd ? html`<code>${crd.group}/${crd.version}</code> · custom resource on ${plural(crd.clusters.length, 'cluster')}` : 'Across all your clusters.'} />
+    <div class="toolbar">
+      <span id="fPickers"><${Pickers} clusters=${clusterNames} namespaces=${list?.namespaces || []} namespaced=${list ? list.namespaced : true} /></span>
+      <${SearchInput} class="input search" id="fQ" placeholder="Search name, status, image, IP…" value=${f.q} autocomplete="off" spellcheck="false" onInput=${search} />
+      <label class="toggle"><input type="checkbox" id="fProblems" checked=${f.problems} onChange=${(e) => go('resources', { ...f, problems: e.target.checked ? '1' : '' })} /> Only problems</label>
+      <${ColumnPicker} f=${f} cols=${cols} draw=${draw} />
+      <button class="btn sm" id="fRefresh" title="Refresh now (the list also updates on its own every 8s)" disabled=${refreshing} onClick=${refresh}>↻ Refresh</button>
+      <span class="spacer" style="flex:1"></span><span class="muted" id="resCount">${list && `${list.total.toLocaleString()} ${list.total === 1 ? 'item' : 'items'}${list.problems ? ` · ${list.problems} with problems` : ''}`}</span>
+    </div>
+    <div class="card"><div class="table-wrap" id="resTable">${list ? html`<${ResourceTable} f=${f} list=${list} cols=${cols} draw=${draw} />` : html`<div class="empty">Loading…</div>`}</div>
+      <${ResourceFoot} list=${list} cols=${cols} /></div>`;
+}
+
+function ColumnPicker({ f, cols, draw }) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const close = () => setOpen(false);
+    document.addEventListener('click', close);
+    return () => document.removeEventListener('click', close);
+  }, [open]);
+  const hidden = hiddenColumns(f.kind);
+  const toggle = (id, on) => { const h = hiddenColumns(f.kind); on ? h.delete(id) : h.add(id); saveHidden(f.kind, h); draw(); };
+  return html`<span class="colpick"><button class="btn sm" id="fCols" title="Choose columns" onClick=${(e) => { e.stopPropagation(); setOpen(!open); }}>Columns</button>
+    <div class="colpick-menu" id="fColsMenu" hidden=${!open || !cols} onClick=${(e) => e.stopPropagation()}>
+      <div class="colpick-head">Columns<button class="btn sm" data-reset onClick=${() => { resetHidden(f.kind); draw(); }}>Defaults</button></div>
+      ${cols?.all.filter((c) => !c.fixed).map((c) => html`<label key=${c.id}><input type="checkbox" data-col=${c.id} checked=${!hidden.has(c.id)} onChange=${(e) => toggle(c.id, e.target.checked)} /> ${c.label}</label>`)}
+    </div></span>`;
+}
+
+function ResourceTable({ f, list, cols, draw }) {
+  const { shown } = cols;
+  const items = [...list.items];
+  const sortCol = shown.find((c) => c.id === resState.sort);
+  if (sortCol && !(sortCol.server && f.sort)) {
+    items.sort((a, b) => { const x = sortCol.key(a), y = sortCol.key(b); return (x < y ? -1 : x > y ? 1 : 0) * (resState.asc ? 1 : -1); });
+  }
+  if (!items.length) {
+    const waiting = list.unavailable.some((u) => u.reason === 'loading');
+    const denied = list.unavailable.length && list.unavailable.every((u) => u.reason === 'no access');
+    return html`<div class="empty"><span class="big">${waiting ? '⏳' : denied ? '🔒' : f.problems ? '✨' : '🔍'}</span>${waiting ? 'Loading…' : denied ? "You don't have access to list these on any cluster." : f.problems ? 'No problems here.' : 'Nothing here.'}</div>`;
+  }
+  const sortedId = f.sort ? (f.sort === 'cpu' ? 'cpu' : 'memory') : resState.sort;
+  const sortBy = (c) => {
+    // CPU/Memory sort on the server so "heaviest" covers every pod/node, not just the rows shown.
+    if (c.server) { resState.sort = null; resources.setSort(f.sort === c.server ? '' : c.server); return; }
+    if (f.sort) { f.sort = ''; history.replaceState(null, '', resourcesHash(f)); }
+    resState.asc = resState.sort === c.id ? !resState.asc : true;
+    resState.sort = c.id;
+    draw();
+  };
+  const serverTip = f.kind === 'nodes' ? 'Live usage against allocatable; the tick marks what pods on the node request. Click to sort heaviest first, across all nodes'
+    : f.kind === 'clusters' ? 'Live usage of all nodes against their allocatable; the tick marks what pods request. Click to sort heaviest first' : 'Sort heaviest first, across all pods';
+  const open = (r) => { if (f.kind === 'events') eventDrawer(r); else resourceDrawer(f.kind, r, list.columns); };
+  const seen = new Map();
+  const rowKey = (r) => { const k = `${r.cluster}/${r.namespace}/${r.name}`; const n = seen.get(k) || 0; seen.set(k, n + 1); return n ? `${k}#${n}` : k; };
+  return html`<table><thead><tr>${shown.map((c) => html`<th key=${c.id} data-id=${c.id} class=${sortedId === c.id ? 'sorted' + (resState.asc || f.sort ? '' : ' asc') : ''} title=${c.server ? serverTip : undefined} onClick=${() => sortBy(c)}>${c.label}</th>`)}</tr></thead><tbody>
+    ${items.map((r, idx) => html`<tr key=${rowKey(r)} data-idx=${idx} onClick=${() => open(r)}>${shown.map((c) => c.td(r))}</tr>`)}
+  </tbody></table>`;
+}
+
+function ResourceFoot({ list, cols }) {
+  if (!list) return html`<div class="table-foot" id="resFoot" hidden></div>`;
+  const usage = cols.shown.some((c) => c.server);
+  const notes = [];
+  if (list.total > list.items.length) notes.push(`Showing first ${list.items.length.toLocaleString()} of ${list.total.toLocaleString()} — narrow it down with filters.`);
+  const by = (r) => list.unavailable.filter((u) => u.reason === r).map((u) => u.cluster);
+  if (by('loading').length) notes.push(`Loading from ${plural(by('loading').length, 'cluster')}… (first look at this kind takes a few seconds)`);
+  if (by('no access').length) notes.push(`No access on ${by('no access').join(', ')}`);
+  if (by('error').length) notes.push(`Errors on ${by('error').join(', ')}`);
+  if (usage && list.noMetrics?.length) notes.push(`No live usage from ${list.noMetrics.join(', ')} (metrics API unavailable) — showing requests only`);
+  return html`<div class="table-foot" id="resFoot" hidden=${!notes.length} title=${list.unavailable.filter((u) => u.detail).map((u) => `${u.cluster}: ${u.detail}`).join('\n')}>${notes.join(' · ')}</div>`;
 }
 
 // ---------- drawer ----------
@@ -490,42 +523,40 @@ let drawerGo = () => {};
 // drawerRefresh reloads the open tab. The ↻ button calls it; the 8s timer calls it with auto for tabs
 // marked live (the Summary), which then re-render only when their data changed.
 let drawerRefresh = null;
+// setBody shows a tab's content, a Preact tree.
+function setBody(content) { mount(document.getElementById('dBody'), content); }
+
+// eyebrow is the line above the drawer's title: a pill, then where the object lives.
+const eyebrow = (tone, pill, cluster, namespace) => html`<span class=${`pill ${tone}`}>${pill}</span>${cluster}${namespace && ' · ' + namespace}`;
+
 function openDrawer({ eyebrow, title, tabs }) {
   runDrawerCleanup();
   const seq = ++drawerSeq;
-  document.getElementById('dEyebrow').innerHTML = eyebrow;
+  mount(document.getElementById('dEyebrow'), eyebrow);
   document.getElementById('dTitle').textContent = title;
   const tabsEl = document.getElementById('dTabs');
   const body = document.getElementById('dBody');
   const refreshBtn = document.getElementById('dRefresh');
-  tabsEl.innerHTML = tabs.map((t, i) => `<button data-i="${i}" class="${i === 0 ? 'on' : ''}">${esc(t.label)}</button>`).join('');
+  const paintTabs = (on) => mount(tabsEl, html`${tabs.map((t, i) => html`<button key=${i} data-i=${i} class=${i === on ? 'on' : ''} onClick=${() => show(i)}>${t.label}</button>`)}`);
   codeQuery = '';
-  const bind = () => {
-    body.querySelectorAll('[data-copy]').forEach((b) => b.onclick = () => copyCmd(b.dataset.copy));
-    body.querySelectorAll('[data-azure-login]').forEach((b) => b.onclick = () => { startAzureLogin(); closeDrawer(); });
-    bindCodeSearch(body);
-  };
-  // A tab whose load failed shows an error message, so its bind (written for the real content) is
-  // skipped: it would look for elements that aren't there.
-  const failed = (e) => `<div class="empty" style="color:var(--bad)">${esc(e.message)}</div>`;
+  // A tab whose load failed shows the error instead of its content.
+  const failed = (e) => html`<div class="empty" style="color:var(--bad)">${e.message}</div>`;
   const paint = (t) => {
-    body.innerHTML = t.html;
-    bind();
-    if (!t.failed) t.bind?.(body);
+    setBody(t.html);
     drawerCleanup = t.cleanup || null;
   };
   let active = 0, refreshing = false, queued = false;
   const show = async (i) => {
     runDrawerCleanup();
     active = i;
-    tabsEl.querySelectorAll('button').forEach((b) => b.classList.toggle('on', +b.dataset.i === i));
+    paintTabs(i);
     const t = tabs[i];
     refreshBtn.disabled = !t.load;
     body.scrollTop = 0;
     if (t.load && t.html == null) {
-      body.innerHTML = '<div class="empty">Loading…</div>';
+      setBody(html`<div class="empty">Loading…</div>`);
       try { t.html = await t.load(); t.failed = false; } catch (e) { t.html = failed(e); t.failed = true; }
-      if (seq !== drawerSeq || !tabsEl.querySelector(`button[data-i="${i}"].on`)) return;
+      if (seq !== drawerSeq || active !== i) return;
     }
     paint(t);
   };
@@ -547,15 +578,15 @@ function openDrawer({ eyebrow, title, tabs }) {
     if (refreshing) { if (!auto) { queued = true; refreshBtn.classList.add('spin'); } return; }
     refreshing = true;
     if (!auto) refreshBtn.classList.add('spin');
-    let html, bad = false;
-    try { html = await t.load({ ifChanged: auto }); } catch (e) { if (!auto) { html = failed(e); bad = true; } }
+    let content, bad = false;
+    try { content = await t.load({ ifChanged: auto }); } catch (e) { if (!auto) { content = failed(e); bad = true; } }
     refreshing = false;
     refreshBtn.classList.remove('spin');
     const stale = seq !== drawerSeq || active !== i;
-    if (!stale && html != null && !(auto && busy())) {
+    if (!stale && content != null && !(auto && busy())) {
       // A manual refresh also drops the other tabs' cached content, so they load again when opened.
       if (!auto) tabs.forEach((x, j) => { if (j !== i && x.load) x.html = null; });
-      t.html = html;
+      t.html = content;
       t.failed = bad;
       const top = body.scrollTop;
       runDrawerCleanup();
@@ -566,7 +597,6 @@ function openDrawer({ eyebrow, title, tabs }) {
   };
   // ↻ also refreshes the list behind the drawer, so both show the same moment.
   refreshBtn.onclick = () => { drawerRefresh?.(); if (current === 'resources') resources.refresh?.(); };
-  tabsEl.querySelectorAll('button').forEach((b) => b.onclick = () => show(+b.dataset.i));
   // Lets a tab open another one (Summary's "Previous logs" opens Logs) or reload itself.
   drawerGo = (label, preset) => {
     const i = tabs.findIndex((t) => t.label === label);
@@ -579,7 +609,14 @@ function openDrawer({ eyebrow, title, tabs }) {
   drawer.hidden = false;
 }
 // Bumping drawerSeq makes a load still in flight for the closed drawer drop its result.
-function closeDrawer() { runDrawerCleanup(); drawerRefresh = null; drawerSeq++; drawer.hidden = true; }
+// Copy buttons ([data-copy]) and Azure sign-in in any drawer tab, string or Preact, handled once here
+// so buttons a re-render adds work too.
+document.getElementById('dBody').addEventListener('click', (e) => {
+  const c = e.target.closest('[data-copy]');
+  if (c) return void copyCmd(c.dataset.copy);
+  if (e.target.closest('[data-azure-login]')) { startAzureLogin(); closeDrawer(); }
+});
+function closeDrawer() { runDrawerCleanup(); unmount(document.getElementById('dBody')); drawerRefresh = null; drawerSeq++; drawer.hidden = true; }
 
 // The drawer's width follows the grip on its left edge and is remembered between sessions.
 (() => {
@@ -614,8 +651,6 @@ document.addEventListener('keydown', (e) => {
   if (e.key === '/' && current === 'resources' && document.activeElement?.tagName !== 'INPUT') { e.preventDefault(); view.querySelector('#fQ')?.focus(); }
 });
 
-const cmdBlock = (cmds) => cmds.map((c) => `<div class="cmd"><pre class="code">${esc(c)}</pre><button class="btn sm" data-copy="${esc(c)}">Copy</button></div>`).join('');
-
 async function describeText(kind, r) {
   const u = new URL('/api/describe', location.origin);
   Object.entries({ cluster: r.cluster, kind, namespace: r.namespace || '', name: r.name }).forEach(([k, v]) => u.searchParams.set(k, v));
@@ -633,59 +668,53 @@ const consoleHistory = [];
 // consoleTab renders suggested commands with Run buttons plus a free-form prompt; output stays in the tab.
 function consoleTab(cmds, cluster, namespace) {
   const prefill = `kubectl --context ${shQuote(cluster)}${namespace ? ' -n ' + shQuote(namespace) : ''} `;
-  const lines = cmds.filter((c) => c.trim());
-  return {
-    label: 'Console',
-    html: `<p class="muted" style="margin-top:0">Runs on this Mac with your kubeconfig. Read-only commands run right away; anything that changes the cluster asks first.</p>
-      ${lines.map((c) => RUNNABLE.test(c)
-        ? `<div class="cmd"><pre class="code">${esc(c)}</pre><button class="btn sm" data-copy="${esc(c)}">Copy</button><button class="btn sm primary" data-run="${esc(c)}">Run</button></div>`
-        : `<p class="muted">${esc(c)}</p>`).join('')}
-      <div class="console">
-        <div class="console-log" id="cLog"></div>
-        <form class="console-prompt" id="cForm"><span>$</span><input id="cIn" value="${esc(prefill)}" spellcheck="false" autocomplete="off"><button class="btn sm primary">Run</button></form>
-      </div>`,
-    bind(root) {
-      const log = root.querySelector('#cLog');
-      const input = root.querySelector('#cIn');
-      let hist = consoleHistory.length;
-      const run = async (command) => {
-        const block = document.createElement('div');
-        block.className = 'console-block';
-        block.innerHTML = `<div class="console-cmd">$ ${esc(command)}</div><pre class="console-out">running…</pre>`;
-        log.appendChild(block);
-        block.scrollIntoView({ block: 'nearest' });
-        consoleHistory.push(command); hist = consoleHistory.length;
-        const out = block.querySelector('.console-out');
-        const exec = (confirm) => api('/api/exec', { method: 'POST', body: JSON.stringify({ command, confirm }) });
-        try {
-          let res = await exec(false);
-          if (res.needsConfirm) {
-            // In-page confirmation: the Mac app's web view doesn't show window.confirm dialogs.
-            out.innerHTML = `<span class="console-warn">⚠ ${esc(res.confirmReason)}</span>
-              <span class="console-confirm"><button class="btn sm danger" data-yes>Run it</button><button class="btn sm" data-no>Cancel</button></span>`;
-            const ok = await new Promise((resolve) => {
-              out.querySelector('[data-yes]').onclick = () => resolve(true);
-              out.querySelector('[data-no]').onclick = () => resolve(false);
-            });
-            if (!ok) { out.textContent = 'cancelled'; out.classList.add('muted'); return; }
-            out.textContent = 'running…';
-            res = await exec(true);
-          }
-          out.textContent = res.error ? res.error : (res.output || '(no output)') + (res.truncated ? '\n… output truncated' : '');
-          block.querySelector('.console-cmd').insertAdjacentHTML('beforeend',
-            `<span class="console-meta ${res.exitCode === 0 ? 'ok' : 'bad'}">${res.error && res.exitCode === -1 ? 'blocked' : 'exit ' + res.exitCode}${res.durationMs ? ' · ' + (res.durationMs / 1000).toFixed(1) + 's' : ''}</span>`);
-          if (res.exitCode !== 0) out.classList.add('bad');
-        } catch (e) { out.textContent = e.message; out.classList.add('bad'); }
-        block.scrollIntoView({ block: 'nearest' });
-      };
-      root.querySelectorAll('[data-run]').forEach((b) => b.onclick = () => run(b.dataset.run));
-      root.querySelector('#cForm').onsubmit = (e) => { e.preventDefault(); const c = input.value.trim(); if (c) run(c); };
-      input.onkeydown = (e) => {
-        if (e.key === 'ArrowUp' && hist > 0) { input.value = consoleHistory[--hist]; e.preventDefault(); }
-        if (e.key === 'ArrowDown' && hist < consoleHistory.length) { input.value = consoleHistory[++hist] ?? prefill; e.preventDefault(); }
-      };
-    },
+  return { label: 'Console', html: html`<${Console} lines=${cmds.filter((c) => c.trim())} prefill=${prefill} />` };
+}
+
+function Console({ lines, prefill }) {
+  // Each run is a block: { command, state: 'running'|'confirm'|'done'|'cancelled', out, res, answer }.
+  const [blocks, setBlocks] = useState([]);
+  const input = useRef(null), log = useRef(null);
+  const hist = useRef(consoleHistory.length);
+  const patch = (b, p) => { Object.assign(b, p); setBlocks((all) => [...all]); };
+  useLayoutEffect(() => { log.current?.lastElementChild?.scrollIntoView({ block: 'nearest' }); }, [blocks]);
+  const run = async (command) => {
+    const b = { id: blocks.length + Math.random(), command, state: 'running' };
+    setBlocks((all) => [...all, b]);
+    consoleHistory.push(command); hist.current = consoleHistory.length;
+    const exec = (confirm) => api('/api/exec', { method: 'POST', body: JSON.stringify({ command, confirm }) });
+    try {
+      let res = await exec(false);
+      if (res.needsConfirm) {
+        // In-page confirmation: the Mac app's web view doesn't show window.confirm dialogs.
+        const ok = await new Promise((resolve) => patch(b, { state: 'confirm', reason: res.confirmReason, answer: resolve }));
+        if (!ok) return patch(b, { state: 'cancelled' });
+        patch(b, { state: 'running' });
+        res = await exec(true);
+      }
+      patch(b, { state: 'done', res, out: res.error ? res.error : (res.output || '(no output)') + (res.truncated ? '\n… output truncated' : ''), bad: res.exitCode !== 0 });
+    } catch (e) { patch(b, { state: 'done', out: e.message, bad: true }); }
   };
+  const onKey = (e) => {
+    const el = input.current;
+    if (e.key === 'ArrowUp' && hist.current > 0) { el.value = consoleHistory[--hist.current]; e.preventDefault(); }
+    if (e.key === 'ArrowDown' && hist.current < consoleHistory.length) { el.value = consoleHistory[++hist.current] ?? prefill; e.preventDefault(); }
+  };
+  useLayoutEffect(() => { input.current.value = prefill; }, []);
+  return html`<p class="muted" style="margin-top:0">Runs on this Mac with your kubeconfig. Read-only commands run right away; anything that changes the cluster asks first.</p>
+    ${lines.map((c) => RUNNABLE.test(c)
+      ? html`<div class="cmd"><pre class="code">${c}</pre><button class="btn sm" data-copy=${c}>Copy</button><button class="btn sm primary" data-run=${c} onClick=${() => run(c)}>Run</button></div>`
+      : html`<p class="muted">${c}</p>`)}
+    <div class="console">
+      <div class="console-log" id="cLog" ref=${log}>${blocks.map((b) => html`<div class="console-block" key=${b.id}>
+        <div class="console-cmd">$ ${b.command}${b.res && html`<span class=${`console-meta ${b.res.exitCode === 0 ? 'ok' : 'bad'}`}>${b.res.error && b.res.exitCode === -1 ? 'blocked' : 'exit ' + b.res.exitCode}${b.res.durationMs ? ' · ' + (b.res.durationMs / 1000).toFixed(1) + 's' : ''}</span>`}</div>
+        ${b.state === 'confirm'
+          ? html`<pre class="console-out"><span class="console-warn">⚠ ${b.reason}</span>
+              <span class="console-confirm"><button class="btn sm danger" data-yes onClick=${() => b.answer(true)}>Run it</button><button class="btn sm" data-no onClick=${() => b.answer(false)}>Cancel</button></span></pre>`
+          : html`<pre class=${`console-out ${b.state === 'cancelled' ? 'muted' : b.bad ? 'bad' : ''}`}>${b.state === 'running' ? 'running…' : b.state === 'cancelled' ? 'cancelled' : b.out}</pre>`}
+      </div>`)}</div>
+      <form class="console-prompt" id="cForm" onSubmit=${(e) => { e.preventDefault(); const c = input.current.value.trim(); if (c) run(c); }}><span>$</span><input id="cIn" ref=${input} spellcheck="false" autocomplete="off" onKeyDown=${onKey} /><button class="btn sm primary">Run</button></form>
+    </div>`;
 }
 
 // Maps an object kind (as found on alerts and doctor findings) to a describable resource id.
@@ -696,90 +725,79 @@ const KIND_IDS = {
   Certificate: 'cr:cert-manager.io/certificates', Issuer: 'cr:cert-manager.io/issuers', ClusterIssuer: 'cr:cert-manager.io/clusterissuers',
 };
 
-// codeView shows read-only text (YAML, describe output) with a search bar and Copy; openDrawer's
-// bind wires the search up (bindCodeSearch).
-const codeView = (text) => `<div class="cs-bar">
-    <input class="input cs-input" data-cs-input type="search" placeholder="Search" aria-label="Search this text" title="Enter: next · Shift+Enter: previous · Esc: clear" spellcheck="false" autocomplete="off">
-    <span class="muted cs-count" data-cs-count></span>
-    <button class="btn sm" data-cs-prev title="Previous match (Shift+Enter)" disabled>↑</button>
-    <button class="btn sm" data-cs-next title="Next match (Enter)" disabled>↓</button>
-    <button class="btn sm" data-copy="${esc(text)}">Copy</button>
-  </div><pre class="code yaml" data-cs-text>${esc(text)}</pre>`;
+// codeView shows read-only text (YAML, describe output) with a search bar and Copy.
+const codeView = (text, key) => html`<${CodeView} key=${key} text=${text} />`;
 
 // The search text is kept across ↻ and tab switches within one drawer, and cleared when a drawer opens.
 let codeQuery = '';
 const MAX_CODE_HITS = 5000;
-// The typing pause timer is shared, so painting another tab (or drawer) cancels a search still
-// pending for the old one, which would otherwise run on the detached pane and change codeQuery.
-let codeSearchTimer = 0;
-function bindCodeSearch(root) {
-  clearTimeout(codeSearchTimer);
-  const input = root.querySelector('[data-cs-input]');
-  if (!input) return;
-  const pre = root.querySelector('[data-cs-text]'), count = root.querySelector('[data-cs-count]');
-  const prev = root.querySelector('[data-cs-prev]'), next = root.querySelector('[data-cs-next]');
-  const text = pre.textContent;
-  // Case-insensitive, unless lowercasing changes the length (some Unicode letters do), which would
-  // shift the match offsets: then search as typed.
+
+// codeHits finds q in text: case-insensitive, unless lowercasing changes the length (some Unicode
+// letters do), which would shift the match offsets; then it searches as typed.
+function codeHits(text, q) {
+  if (!q) return { at: [], capped: false };
   const folds = text.toLowerCase().length === text.length;
-  const hay = folds ? text.toLowerCase() : text;
-  let hits = [], cur = -1, capped = false;
-  const go = (i, scroll = true) => {
-    if (!hits.length) return;
-    hits[cur]?.classList.remove('on');
-    cur = (i + hits.length) % hits.length;
-    hits[cur].classList.add('on');
-    if (scroll) hits[cur].scrollIntoView({ block: 'center', inline: 'nearest' });
-    count.textContent = `${cur + 1} / ${hits.length}${capped ? '+' : ''}`;
-  };
-  const run = (scroll = true) => {
-    const q = input.value;
-    codeQuery = q;
-    hits = []; cur = -1; capped = false;
-    if (!q) { pre.textContent = text; count.textContent = ''; prev.disabled = next.disabled = true; return; }
-    const needle = folds ? q.toLowerCase() : q;
-    let html = '', from = 0, n = 0;
-    for (let at = hay.indexOf(needle); at !== -1; at = hay.indexOf(needle, at + needle.length)) {
-      if (n++ >= MAX_CODE_HITS) { capped = true; break; }
-      html += esc(text.slice(from, at)) + `<mark class="cs-hit">${esc(text.slice(at, at + needle.length))}</mark>`;
-      from = at + needle.length;
-    }
-    pre.innerHTML = html + esc(text.slice(from));
-    hits = [...pre.querySelectorAll('mark.cs-hit')];
-    prev.disabled = next.disabled = !hits.length;
-    if (!hits.length) count.textContent = 'no matches';
-    else if (scroll) go(0);
-    // A search carried over from another tab isn't on any match yet: the first step lands on the
-    // first (or, going back, the last) match instead of skipping it.
-    else count.textContent = `${hits.length}${capped ? '+' : ''} match${hits.length === 1 ? '' : 'es'}`;
-  };
+  const hay = folds ? text.toLowerCase() : text, needle = folds ? q.toLowerCase() : q;
+  const at = [];
+  for (let i = hay.indexOf(needle); i !== -1; i = hay.indexOf(needle, i + needle.length)) {
+    if (at.length >= MAX_CODE_HITS) return { at, capped: true };
+    at.push(i);
+  }
+  return { at, capped: false };
+}
+
+function CodeView({ text }) {
+  // q: the search being shown. cur: the match in focus, or -1 when a search carried over from
+  // another tab hasn't been stepped through yet (the first step lands on the first match).
+  const [q, setQ] = useState(codeQuery);
+  const [cur, setCur] = useState(-1);
+  const input = useRef(null), pre = useRef(null), timer = useRef(0), scroll = useRef(false);
+  const { at, capped } = useMemo(() => codeHits(text, q), [text, q]);
+  useLayoutEffect(() => { input.current.value = codeQuery; }, []);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  useLayoutEffect(() => {
+    if (scroll.current && cur >= 0) pre.current.querySelector('mark.cs-hit.on')?.scrollIntoView({ block: 'center', inline: 'nearest' });
+    scroll.current = false;
+  });
+  const run = (v) => { clearTimeout(timer.current); codeQuery = v; setQ(v); const n = codeHits(text, v).at.length; setCur(n ? 0 : -1); scroll.current = true; };
   // Typing searches after a short pause. Enter, Esc and ↑/↓ cancel that pending search and run it
   // now: otherwise it would fire after the step and jump back to the first match.
   const step = (d) => {
-    clearTimeout(codeSearchTimer);
-    if (input.value !== codeQuery) return run();
-    if (cur < 0) go(d > 0 ? 0 : hits.length - 1); else go(cur + d);
+    clearTimeout(timer.current);
+    if (input.current.value !== q) return run(input.current.value);
+    if (!at.length) return;
+    scroll.current = true;
+    setCur(cur < 0 ? (d > 0 ? 0 : at.length - 1) : (cur + d + at.length) % at.length);
   };
-  input.oninput = () => { clearTimeout(codeSearchTimer); codeSearchTimer = setTimeout(() => run(), 120); };
-  input.onkeydown = (e) => {
+  const onKey = (e) => {
     if (e.isComposing || e.keyCode === 229) return; // Enter that confirms IME input isn't a search step
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      step(e.shiftKey ? -1 : 1);
-    } else if (e.key === 'Escape' && input.value) {
+    if (e.key === 'Enter') { e.preventDefault(); step(e.shiftKey ? -1 : 1); }
+    else if (e.key === 'Escape' && input.current.value) {
       // First Esc clears the search; the next one reaches the document handler and closes the drawer.
       e.preventDefault(); e.stopPropagation();
-      clearTimeout(codeSearchTimer);
-      input.value = ''; run();
+      input.current.value = ''; run('');
     }
   };
-  prev.onclick = () => step(-1);
-  next.onclick = () => step(1);
-  if (codeQuery) { input.value = codeQuery; run(false); }
+  const count = !q ? '' : !at.length ? 'no matches' : cur < 0 ? `${at.length}${capped ? '+' : ''} match${at.length === 1 ? '' : 'es'}` : `${cur + 1} / ${at.length}${capped ? '+' : ''}`;
+  const parts = [];
+  let from = 0;
+  at.forEach((i, n) => {
+    parts.push(text.slice(from, i), html`<mark class=${`cs-hit ${n === cur ? 'on' : ''}`}>${text.slice(i, i + q.length)}</mark>`);
+    from = i + q.length;
+  });
+  parts.push(text.slice(from));
+  return html`<div class="cs-bar">
+      <input class="input cs-input" data-cs-input type="search" placeholder="Search" aria-label="Search this text" title="Enter: next · Shift+Enter: previous · Esc: clear" spellcheck=${false} autocomplete="off" ref=${input}
+        onInput=${(e) => { clearTimeout(timer.current); const v = e.target.value; timer.current = setTimeout(() => run(v), 120); }} onKeyDown=${onKey} />
+      <span class="muted cs-count" data-cs-count>${count}</span>
+      <button class="btn sm" data-cs-prev title="Previous match (Shift+Enter)" disabled=${!at.length} onClick=${() => step(-1)}>↑</button>
+      <button class="btn sm" data-cs-next title="Next match (Enter)" disabled=${!at.length} onClick=${() => step(1)}>↓</button>
+      <button class="btn sm" data-copy=${text}>Copy</button>
+    </div><pre class="code yaml" data-cs-text ref=${pre}>${parts}</pre>`;
 }
 
 function describeTab(kindId, target) {
-  return { label: 'Describe', load: async () => codeView(await describeText(kindId, target)) };
+  return { label: 'Describe', load: async () => codeView(await describeText(kindId, target), 'describe') };
 }
 
 // routingTab draws every ingress that shares a host with the given one: which is served, which is
@@ -787,37 +805,40 @@ function describeTab(kindId, target) {
 function routingTab(cluster, namespace, name) {
   return { label: 'Routing', load: async () => {
     const hosts = await api('/api/ingress-routes?' + new URLSearchParams({ cluster, namespace, name }));
-    if (!hosts.length) return '<p class="muted">This ingress has no host rules.</p>';
-    const me = `${namespace}/${name}`;
-    return hosts.map((h) => `
-      <div class="rm">
-        <div class="rm-host"><span class="rm-globe">🌐</span><b>${esc(h.host)}</b><span class="muted">class ${esc(h.class || '—')}${h.controller ? ' · ' + esc(h.controller) : ''}</span></div>
-        <div class="rm-list">
-        ${h.ingresses.map((ri) => {
-          const id = `${ri.namespace}/${ri.name}`;
-          const ok = ri.served && !ri.reason;
-          return `<div class="rm-ing ${ok ? 'ok' : 'bad'} ${id === me ? 'me' : ''}">
-            <div class="rm-ing-head">
-              <span class="dot ${ok ? 'ok' : 'bad'}"></span><b title="${esc(id)}">${esc(ri.name)}</b>
-              <span class="pill">${esc(ri.type)}</span>${ri.tls ? '<span class="pill">TLS</span>' : ''}
-              <span class="rm-state">${ok ? `served · ${esc(ri.address)}` : 'ignored'}</span>
-            </div>
-            ${ri.namespace !== namespace ? `<div class="muted" style="font-size:12px">namespace ${esc(ri.namespace)}</div>` : ''}
-            ${ri.paths.length ? ri.paths.map((p) => `
-              <div class="rm-path">
-                <code>${esc(p.path)}</code><span class="rm-arrow ${ok ? '' : 'dead'}">${ok ? '──▶' : '─ ─▶'}</span>
-                <span class="rm-svc ${ok ? '' : 'dead'}">${esc(p.service || '—')}${p.port ? ':' + esc(p.port) : ''}</span>
-              </div>
-              ${p.fallsTo ? `<div class="rm-fall">↳ actually answered by <b>${esc(p.fallsTo.ingress.split('/')[1])}</b> <code>${esc(p.fallsTo.path)}</code> ──▶ <span class="rm-svc">${esc(p.fallsTo.service)}</span></div>`
-                : (!ok ? '<div class="rm-fall bad">↳ no served route matches: requests get a 404</div>' : '')}`).join('')
-            : `<div class="muted" style="font-size:12.5px">${ri.type === 'master' ? 'master: holds TLS and server settings, paths come from minions' : 'no paths'}</div>`}
-            ${ri.ignoredAnnotations?.length ? `<div class="rm-ignored">not applied by this controller: ${ri.ignoredAnnotations.map((a) => `<span class="pill warn">${esc(a)}</span>`).join(' ')}</div>` : ''}
-            ${ri.reason ? `<div class="rm-reason">${esc(ri.reason)}</div>` : ''}
-          </div>`;
-        }).join('')}
-        </div>
-      </div>`).join('');
+    if (!hosts.length) return html`<p class="muted">This ingress has no host rules.</p>`;
+    return html`<${RoutingMap} hosts=${hosts} namespace=${namespace} me=${`${namespace}/${name}`} />`;
   } };
+}
+
+function RoutingMap({ hosts, namespace, me }) {
+  return hosts.map((h) => html`
+    <div class="rm">
+      <div class="rm-host"><span class="rm-globe">🌐</span><b>${h.host}</b><span class="muted">class ${h.class || '—'}${h.controller && ' · ' + h.controller}</span></div>
+      <div class="rm-list">
+      ${h.ingresses.map((ri) => {
+        const id = `${ri.namespace}/${ri.name}`;
+        const ok = ri.served && !ri.reason;
+        return html`<div class=${`rm-ing ${ok ? 'ok' : 'bad'} ${id === me ? 'me' : ''}`}>
+          <div class="rm-ing-head">
+            <span class=${`dot ${ok ? 'ok' : 'bad'}`}></span><b title=${id}>${ri.name}</b>
+            <span class="pill">${ri.type}</span>${ri.tls && html`<span class="pill">TLS</span>`}
+            <span class="rm-state">${ok ? `served · ${ri.address}` : 'ignored'}</span>
+          </div>
+          ${ri.namespace !== namespace && html`<div class="muted" style="font-size:12px">namespace ${ri.namespace}</div>`}
+          ${ri.paths.length ? ri.paths.map((p) => html`
+            <div class="rm-path">
+              <code>${p.path}</code><span class=${`rm-arrow ${ok ? '' : 'dead'}`}>${ok ? '──▶' : '─ ─▶'}</span>
+              <span class=${`rm-svc ${ok ? '' : 'dead'}`}>${p.service || '—'}${p.port && ':' + p.port}</span>
+            </div>
+            ${p.fallsTo ? html`<div class="rm-fall">↳ actually answered by <b>${p.fallsTo.ingress.split('/')[1]}</b> <code>${p.fallsTo.path}</code> ──▶ <span class="rm-svc">${p.fallsTo.service}</span></div>`
+              : !ok && html`<div class="rm-fall bad">↳ no served route matches: requests get a 404</div>`}`)
+          : html`<div class="muted" style="font-size:12.5px">${ri.type === 'master' ? 'master: holds TLS and server settings, paths come from minions' : 'no paths'}</div>`}
+          ${ri.ignoredAnnotations?.length > 0 && html`<div class="rm-ignored">not applied by this controller: ${ri.ignoredAnnotations.map((a, i) => html`${i > 0 && ' '}<span class="pill warn">${a}</span>`)}</div>`}
+          ${ri.reason && html`<div class="rm-reason">${ri.reason}</div>`}
+        </div>`;
+      })}
+      </div>
+    </div>`);
 }
 
 const objectQuery = (kind, t) => new URLSearchParams({ cluster: t.cluster, kind, namespace: t.namespace || '', name: t.name });
@@ -846,14 +867,12 @@ function summaryTab(kindId, target, { row, detail, fallback }) {
     if (d.error) {
       const msg = d.error.message.replace(/^\d+ /, '');
       const gone = /not found/i.test(msg), denied = /forbidden/i.test(msg);
-      const note = `<p class="muted">${gone ? '🔍 This object no longer exists.' : denied ? "🔒 You don't have access to read this object." : esc(msg)}</p>`;
-      tab.bind = null;
-      return fallback ? note + fallback : `<div class="empty">${note}</div>`;
+      const note = html`<p class="muted">${gone ? '🔍 This object no longer exists.' : denied ? "🔒 You don't have access to read this object." : msg}</p>`;
+      return fallback ? html`${note}${fallback}` : html`<div class="empty">${note}</div>`;
     }
     // The list row is a snapshot from when the drawer opened, so only the first render uses it.
     const res = renderSummary(kindId, d, { row: again ? null : row, events, open: openRelated, fallback,
       showLogs: (preset) => drawerGo('Logs', preset), reload: () => drawerGo('Summary') });
-    tab.bind = res.bind;
     return res.html;
   };
   return tab;
@@ -866,25 +885,20 @@ const LOG_KINDS = new Set(['pods', 'deployments', 'statefulsets', 'daemonsets', 
 // eventsTab lists every event about a pod, or a workload with its ReplicaSets and pods, Normal ones
 // included: scheduled, pulled, started, killed, backoff... newest first.
 function eventsTab(kind, t) {
-  const tab = { label: 'Events' };
-  tab.load = async () => {
-    const evs = await api('/api/object-events?' + objectQuery(kind, t));
-    const many = new Set(evs.map((e) => e.object)).size > 1;
-    tab.bind = (root) => {
-      root.querySelector('[data-ev-refresh]').onclick = () => drawerGo('Events');
-      const q = root.querySelector('[data-ev-warn]');
-      q.onchange = () => root.querySelectorAll('.ev-row.normal').forEach((r) => { r.hidden = q.checked; });
-    };
-    return `<div class="ev-bar"><label class="lg-chk"><input type="checkbox" data-ev-warn> Warnings only</label><span class="spacer"></span>
-        <span class="muted rv-small">${evs.length} event${evs.length === 1 ? '' : 's'} · Kubernetes keeps about an hour of them</span>
-        <button class="btn sm" data-ev-refresh>Refresh</button></div>
-      ${evs.length ? `<div class="ev-list">${evs.map((e) => `<div class="ev-row ${e.type === 'Warning' ? 'warn' : 'normal'}">
-        <span class="ev-when" title="${esc(new Date(e.last).toLocaleString())}${e.count > 1 ? ` · first ${esc(new Date(e.first).toLocaleString())}` : ''}">${ago(e.last)}</span>
-        <span class="pill ${e.type === 'Warning' ? 'warn' : ''}">${esc(e.reason || e.type)}</span>
-        <div class="ev-msg">${many ? `<b>${esc(e.object)}</b> ` : ''}${esc(e.message)}${e.count > 1 ? ` <span class="muted">×${e.count}</span>` : ''}</div>
-      </div>`).join('')}</div>` : '<div class="empty"><p class="muted">No events right now. Kubernetes drops them after about an hour.</p></div>'}`;
-  };
-  return tab;
+  return { label: 'Events', load: async () => html`<${EventList} evs=${await api('/api/object-events?' + objectQuery(kind, t))} />` };
+}
+
+function EventList({ evs }) {
+  const [warnOnly, setWarnOnly] = useState(false);
+  const many = new Set(evs.map((e) => e.object)).size > 1;
+  return html`<div class="ev-bar"><label class="lg-chk"><input type="checkbox" data-ev-warn checked=${warnOnly} onChange=${(e) => setWarnOnly(e.target.checked)} /> Warnings only</label><span class="spacer"></span>
+      <span class="muted rv-small">${evs.length} event${evs.length === 1 ? '' : 's'} · Kubernetes keeps about an hour of them</span>
+      <button class="btn sm" data-ev-refresh onClick=${() => drawerGo('Events')}>Refresh</button></div>
+    ${evs.length ? html`<div class="ev-list">${evs.map((e) => html`<div class=${`ev-row ${e.type === 'Warning' ? 'warn' : 'normal'}`} hidden=${warnOnly && e.type !== 'Warning'}>
+      <span class="ev-when" title=${`${new Date(e.last).toLocaleString()}${e.count > 1 ? ` · first ${new Date(e.first).toLocaleString()}` : ''}`}>${ago(e.last)}</span>
+      <span class=${`pill ${e.type === 'Warning' ? 'warn' : ''}`}>${e.reason || e.type}</span>
+      <div class="ev-msg">${many && html`<b>${e.object}</b> `}${e.message}${e.count > 1 && html` <span class="muted">×${e.count}</span>`}</div>
+    </div>`)}</div>` : html`<div class="empty"><p class="muted">No events right now. Kubernetes drops them after about an hour.</p></div>`}`;
 }
 
 // openRelated opens the drawer for an object linked from a summary (a pod, node, volume...).
@@ -912,12 +926,12 @@ function objectDrawer({ eyebrow, title, details, cluster, namespace, kind, name,
 
 async function resourceDrawer(kind, r, columns) {
   const d = await api('/api/resource?' + objectQuery(kind, r));
-  const kv = [...(r.status ? [['Status', healthPill(r.health, r.status)]] : []), ['Cluster', esc(r.cluster)], ...(r.namespace ? [['Namespace', esc(r.namespace)]] : []),
-    ...columns.map((c, i) => [esc(c), esc(r.cols[i] || '–')]), ...(r.created ? [['Created', `${new Date(r.created).toLocaleString()} (${ago(r.created)} ago)`]] : [])];
-  const generic = `<dl class="kv">${kv.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
+  const kv = [...(r.status ? [['Status', html`<${HealthPill} h=${r.health} text=${r.status} />`]] : []), ['Cluster', r.cluster], ...(r.namespace ? [['Namespace', r.namespace]] : []),
+    ...columns.map((c, i) => [c, r.cols[i] || '–']), ...(r.created ? [['Created', `${new Date(r.created).toLocaleString()} (${ago(r.created)} ago)`]] : [])];
+  const generic = html`<dl class="kv">${kv.map(([k, v]) => html`<dt>${k}</dt><dd>${v}</dd>`)}</dl>
     <div class="section-title" style="margin-top:6px">Recent warnings</div>
-    ${d.events.length ? `<div class="card alerts">${d.events.map((e) => `<div class="alert warning"><div class="stripe"></div><div><div class="meta"><b>${esc(e.status)}</b><span>${ago(e.created)} ago</span><span>×${esc(e.cols[2])}</span></div><div class="detail">${esc(e.cols[1])}</div></div><div></div></div>`).join('')}</div>`
-      : '<p class="muted">No warning events for this object.</p>'}`;
+    ${d.events.length ? html`<div class="card alerts">${d.events.map((e) => html`<div class="alert warning"><div class="stripe"></div><div><div class="meta"><b>${e.status}</b><span>${ago(e.created)} ago</span><span>×${e.cols[2]}</span></div><div class="detail">${e.cols[1]}</div></div><div></div></div>`)}</div>`
+      : html`<p class="muted">No warning events for this object.</p>`}`;
   const tabs = [summaryTab(kind, r, { row: r.status ? r : null, detail: d, fallback: generic })];
   if (LOG_KINDS.has(kind)) tabs.push(logsTab(kind, r), eventsTab(kind, r));
   if (kind !== 'helm' && kind !== 'clusters') tabs.push(describeTab(kind, r));
@@ -926,12 +940,12 @@ async function resourceDrawer(kind, r, columns) {
     { label: kind === 'helm' ? 'Release' : 'YAML', load: async () => {
       const x = yamlFrom || await api('/api/resource?' + objectQuery(kind, r));
       yamlFrom = null;
-      return codeView(x.yaml);
+      return codeView(x.yaml, 'yaml');
     } },
     consoleTab(d.commands, r.cluster, r.namespace),
   );
   openDrawer({
-    eyebrow: `<span class="pill accent">${esc(singular(kindLabel(kind)))}</span>${esc(r.cluster)}${r.namespace ? ' · ' + esc(r.namespace) : ''}`,
+    eyebrow: eyebrow('accent', singular(kindLabel(kind)), r.cluster, r.namespace),
     title: r.name,
     tabs,
   });
@@ -939,9 +953,9 @@ async function resourceDrawer(kind, r, columns) {
 
 function eventDrawer(r) {
   openDrawer({
-    eyebrow: `<span class="pill warn">Warning event</span>${esc(r.cluster)} · ${esc(r.namespace)}`,
+    eyebrow: eyebrow('warn', 'Warning event', r.cluster, r.namespace),
     title: r.status + ' · ' + r.cols[0],
-    tabs: [{ label: 'Summary', html: `<dl class="kv"><dt>Object</dt><dd>${esc(r.cols[0])}</dd><dt>Count</dt><dd>${esc(r.cols[2])}</dd><dt>Last seen</dt><dd>${esc(r.cols[3])} ago</dd></dl><pre class="code">${esc(r.cols[1])}</pre>` },
+    tabs: [{ label: 'Summary', html: html`<dl class="kv"><dt>Object</dt><dd>${r.cols[0]}</dd><dt>Count</dt><dd>${r.cols[2]}</dd><dt>Last seen</dt><dd>${r.cols[3]} ago</dd></dl><pre class="code">${r.cols[1]}</pre>` },
       // involvedObject isn't validated by the API server: only suggest a command for plain names.
       consoleTab(/^[a-z][a-z0-9]{0,62}\/[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$/.test(r.cols[0])
         ? [`kubectl --context ${shQuote(r.cluster)} -n ${shQuote(r.namespace)} describe ${r.cols[0]}`] : [], r.cluster, r.namespace)],
@@ -949,86 +963,68 @@ function eventDrawer(r) {
 }
 
 // ---------- alerts ----------
-function alertRow(a) {
-  return `<div class="alert ${a.severity} ${a.resolved ? 'resolved' : ''}" data-id="${a.id}">
-    <div class="stripe"></div>
-    <div>
-      <div class="meta"><span class="pill ${SEV_PILL[a.severity]}">${a.severity}</span><b style="color:var(--text)">${esc(a.cluster)}</b>${a.namespace ? `<span>${esc(a.namespace)}</span>` : ''}
-        <span>${a.resolved ? 'resolved ' + ago(a.resolvedAt) + ' ago' : 'seen ' + ago(a.lastSeen) + ' ago'}</span>${a.count > 1 ? `<span>×${a.count}</span>` : ''}${a.ackedAt && !a.resolved ? '<span class="pill">snoozed</span>' : ''}</div>
-      <div class="title">${esc(a.title)}</div>
-      ${a.detail ? `<div class="detail">${esc(a.detail)}</div>` : ''}
-    </div>
-    <div class="actions">
-      <button class="btn sm primary" data-act="open">Open</button>
-      ${!a.resolved ? `<button class="btn sm" data-act="ack">Snooze</button>` : ''}
-      <button class="btn sm" data-act="mute" title="Never show this exact alert again">Mute</button>
-    </div></div>`;
-}
-
 function alertDrawer(a) {
-  const details = `<dl class="kv">
-      <dt>Severity</dt><dd><span class="pill ${SEV_PILL[a.severity]}">${a.severity}</span></dd>
-      <dt>Cluster</dt><dd>${esc(a.cluster)}</dd>${a.namespace ? `<dt>Namespace</dt><dd>${esc(a.namespace)}</dd>` : ''}
-      ${a.kind ? `<dt>Object</dt><dd>${esc(a.kind)}${a.name ? ' / ' + esc(a.name) : ''}</dd>` : ''}
+  const details = html`<dl class="kv">
+      <dt>Severity</dt><dd><span class=${`pill ${SEV_PILL[a.severity]}`}>${a.severity}</span></dd>
+      <dt>Cluster</dt><dd>${a.cluster}</dd>${a.namespace && html`<dt>Namespace</dt><dd>${a.namespace}</dd>`}
+      ${a.kind && html`<dt>Object</dt><dd>${a.kind}${a.name && ' / ' + a.name}</dd>`}
       <dt>First seen</dt><dd>${new Date(a.firstSeen).toLocaleString()} (${ago(a.firstSeen)} ago)</dd>
-      <dt>Last seen</dt><dd>${ago(a.lastSeen)} ago${a.count > 1 ? ` · ×${a.count}` : ''}</dd>
+      <dt>Last seen</dt><dd>${ago(a.lastSeen)} ago${a.count > 1 && ` · ×${a.count}`}</dd>
       <dt>State</dt><dd>${a.resolved ? 'resolved ' + ago(a.resolvedAt) + ' ago' : a.ackedAt ? 'snoozed' : 'open'}</dd>
     </dl>
-    ${a.detail ? `<pre class="code">${esc(a.detail)}</pre>` : ''}
-    ${a.source === 'azure' && !a.resolved ? '<p><button class="btn primary" data-azure-login>Sign in to Azure</button></p>' : ''}
-    <p class="muted mono" style="margin-top:14px">key: ${esc(a.key)}</p>`;
+    ${a.detail && html`<pre class="code">${a.detail}</pre>`}
+    ${a.source === 'azure' && !a.resolved && html`<p><button class="btn primary" data-azure-login>Sign in to Azure</button></p>`}
+    <p class="muted mono" style="margin-top:14px">key: ${a.key}</p>`;
   objectDrawer({
-    eyebrow: `<span class="pill ${SEV_PILL[a.severity]}">${a.severity}</span>${esc(a.cluster)}${a.namespace ? ' · ' + esc(a.namespace) : ''}`,
+    eyebrow: eyebrow(SEV_PILL[a.severity], a.severity, a.cluster, a.namespace),
     title: a.title, details, cluster: a.cluster, namespace: a.namespace, kind: a.kind, name: a.name,
     commands: (a.hint || '').split('\n'),
   });
 }
 
-function bindAlertRows(root, alerts, after = render) {
-  root.querySelectorAll('.alert[data-id]').forEach((el) => {
-    const a = alerts.find((x) => x.id === el.dataset.id);
-    el.style.cursor = 'pointer';
-    el.onclick = () => alertDrawer(a);
-    el.querySelectorAll('[data-act]').forEach((b) => b.onclick = async (e) => {
-      e.stopPropagation();
-      const act = b.dataset.act;
-      if (act === 'open') return alertDrawer(a);
-      await post(`/api/alerts/${a.id}/${act}`);
-      toast(act === 'ack' ? 'Snoozed' : 'Muted — undo in Settings');
-      after();
-    });
-  });
+// SearchInput is a search box whose text Preact doesn't control: a re-render while the user types
+// (the list catching up with an earlier keystroke) can't put older text back or move the caret.
+// It takes value from the URL only when it isn't being typed in (Back, or a link).
+function SearchInput({ value, onInput, ...rest }) {
+  const ref = useRef(null);
+  useLayoutEffect(() => { if (document.activeElement !== ref.current) ref.current.value = value; }, [value]);
+  useLayoutEffect(() => { if (value) { ref.current.focus(); ref.current.setSelectionRange(value.length, value.length); } }, []);
+  return html`<input ...${rest} ref=${ref} onInput=${(e) => onInput(e.target.value)} />`;
 }
+
+const SEVERITIES = [['', 'All'], ['notice', 'Notice+'], ['warning', 'Warning+'], ['critical', 'Critical']];
 
 async function alertsView(scope) {
   const p = route().params;
   const f = { sev: p.get('sev') || '', q: p.get('q') || '' };
   const ov = clustersCache || await loadClusters();
   const all = await api('/api/alerts?' + new URLSearchParams({ scope, limit: '3000', cluster: scopeParam('clusters') }));
-  if (current !== (scope === 'all' ? 'history' : 'alerts')) return;
+  const name = scope === 'all' ? 'history' : 'alerts';
+  if (current !== name) return;
+  mountScreen(view, html`<${AlertsScreen} key=${name} name=${name} all=${all} f=${f} ov=${ov} />`);
+}
+
+function AlertsScreen({ name, all, f, ov }) {
+  const history = name === 'history';
   const needle = f.q.toLowerCase();
   const namespaces = [...new Set(all.map((a) => a.namespace).filter(Boolean))].sort();
   const items = all.filter((a) => inScope('namespaces', a.namespace) && (!f.sev || RANK[a.severity] >= RANK[f.sev]) &&
     (!needle || [a.cluster, a.namespace, a.title, a.detail, a.category].join(' ').toLowerCase().includes(needle)));
-  const name = scope === 'all' ? 'history' : 'alerts';
-  view.innerHTML = `
-    ${head(scope === 'all' ? 'History' : 'Alerts', scope === 'all' ? 'Everything k8s-buddy has seen, including resolved and snoozed.' : 'Open problems, including snoozed ones.',
-      scope === 'all' ? '' : `<button class="btn" id="ackAll">Snooze all</button>`)}
-    <div class="toolbar">
-      ${PICKERS}
-      <div class="seg" id="aSev">${[['', 'All'], ['notice', 'Notice+'], ['warning', 'Warning+'], ['critical', 'Critical']].map(([v, l]) => `<button data-v="${v}" class="${f.sev === v ? 'on' : ''}">${l}</button>`).join('')}</div>
-      <input class="input search" id="aQ" placeholder="Search alerts…" value="${esc(f.q)}">
-      <span class="spacer" style="flex:1"></span><span class="muted">${plural(items.length, 'alert')}</span>
-    </div>
-    <div class="card alerts">${items.length ? items.map(alertRow).join('') : `<div class="empty"><span class="big">${scope === 'all' ? '🗂️' : '😌'}</span>${scope === 'all' ? 'No history yet.' : 'Nothing needs your attention.'}</div>`}</div>`;
   const upd = (patch) => go(name, { ...f, ...patch });
-  mountPickers(view, ov.clusters.filter((c) => c.status !== 'excluded').map((c) => c.name), namespaces);
-  view.querySelectorAll('#aSev button').forEach((b) => b.onclick = () => upd({ sev: b.dataset.v }));
-  const q = view.querySelector('#aQ');
-  q.oninput = debounce(() => upd({ q: q.value }), 300);
-  if (f.q) { q.focus(); q.setSelectionRange(f.q.length, f.q.length); }
-  view.querySelector('#ackAll')?.addEventListener('click', async () => { await post('/api/alerts/ack-all?' + new URLSearchParams({ cluster: scopeParam('clusters') })); toast('Snoozed'); render(); });
-  bindAlertRows(view, items);
+  const search = useMemo(() => debounce((q) => go(name, { ...Object.fromEntries(route().params), q }), 300), [name]);
+  const ackAll = async () => { await post('/api/alerts/ack-all?' + new URLSearchParams({ cluster: scopeParam('clusters') })); toast('Snoozed'); render(); };
+  return html`
+    <${Head} title=${history ? 'History' : 'Alerts'} sub=${history ? 'Everything k8s-buddy has seen, including resolved and snoozed.' : 'Open problems, including snoozed ones.'}>
+      ${!history && html`<button class="btn" id="ackAll" onClick=${ackAll}>Snooze all</button>`}
+    <//>
+    <div class="toolbar">
+      <${Pickers} clusters=${ov.clusters.filter((c) => c.status !== 'excluded').map((c) => c.name)} namespaces=${namespaces} />
+      <div class="seg" id="aSev">${SEVERITIES.map(([v, l]) => html`<button data-v=${v} class=${f.sev === v ? 'on' : ''} onClick=${() => upd({ sev: v })}>${l}</button>`)}</div>
+      <${SearchInput} class="input search" id="aQ" placeholder="Search alerts…" value=${f.q} onInput=${search} />
+      <span class="spacer" style="flex:1"></span><span class="muted">${plural(items.length, 'alert')}${pairing.request ? ' · 1 pairing request' : ''}</span>
+    </div>
+    <div class="card alerts">${pairing.request && html`<${PairAlertRow} key=${'pair-' + pairing.request.id} kr=${pairing.request} />`}${items.length ? items.map((a) => html`<${AlertRow} key=${a.id} a=${a} />`)
+      : !pairing.request && html`<div class="empty"><span class="big">${history ? '🗂️' : '😌'}</span>${history ? 'No history yet.' : 'Nothing needs your attention.'}</div>`}</div>`;
 }
 
 // ---------- doctor ----------
@@ -1056,7 +1052,7 @@ async function spikesPage() {
   if (current !== 'spikes') return;
   const monitored = ov.clusters.filter((c) => c.status !== 'excluded').map((c) => c.name);
   pruneClusters(monitored);
-  await spikesView(view, { head, current: () => current, monitored, mountPickers, scopeChip, openWorkload: (r) => openRelated(KIND_IDS[r.kind] || 'pods', { cluster: r.cluster, namespace: r.namespace, name: r.workload }) });
+  await spikesView(view, { current: () => current, monitored, openWorkload: (r) => openRelated(KIND_IDS[r.kind] || 'pods', { cluster: r.cluster, namespace: r.namespace, name: r.workload }) });
 }
 
 async function quotasPage() {
@@ -1064,15 +1060,15 @@ async function quotasPage() {
   if (current !== 'quotas') return;
   const monitored = ov.clusters.filter((c) => c.status !== 'excluded').map((c) => c.name);
   pruneClusters(monitored);
-  await quotasView(view, { head, current: () => current, monitored, mountPickers, scopeChip, openWorkload: (r) => openRelated(KIND_IDS[r.kind] || 'pods', { cluster: r.cluster, namespace: r.namespace, name: r.workload }) });
+  await quotasView(view, { current: () => current, monitored, openWorkload: (r) => openRelated(KIND_IDS[r.kind] || 'pods', { cluster: r.cluster, namespace: r.namespace, name: r.workload }) });
 }
 
 async function costPage() {
   if (!(await loadBeta()).has('cost')) {
-    view.innerHTML = `${head('Cost', 'A beta feature.')}<div class="card empty"><span class="big">🧪</span>Cost is a beta feature.<br><span class="muted">Turn it on in Settings → Beta features.</span><br><a class="btn sm" style="margin-top:10px" href="#settings">Open Settings</a></div>`;
+    if (current === 'cost') mountScreen(view, html`<${Head} title="Cost" sub="A beta feature." /><div class="card empty"><span class="big">🧪</span>Cost is a beta feature.<br /><span class="muted">Turn it on in Settings → Beta features.</span><br /><a class="btn sm" style="margin-top:10px" href="#settings">Open Settings</a></div>`);
     return;
   }
-  await costView(view, head, () => current);
+  await costView(view, () => current);
 }
 
 // doctorNext: " Next automatic checkup in 5 h." (empty when the schedule is off).
@@ -1085,6 +1081,15 @@ function doctorNext(rep) {
 async function doctor() {
   const rep = await api('/api/doctor');
   if (current !== 'doctor') return;
+  document.getElementById('navDoctor').textContent = rep.finishedAt ? String(rep.findings.length) : '';
+  mountScreen(view, html`<${Doctor} rep=${rep} />`);
+  clearTimeout(doctorPoll);
+  if (rep.running) doctorPoll = setTimeout(() => current === 'doctor' && doctor(), 1500);
+}
+
+const DOCTOR_ORDERS = [['check', 'By check'], ['newest', 'Newest first'], ['oldest', 'Oldest first']];
+
+function Doctor({ rep }) {
   const findings = rep.findings.filter((x) => inScope('clusters', x.cluster) && inScope('namespaces', x.namespace));
   const byCheck = Object.fromEntries(rep.checks.map((c) => [c.id, []]));
   findings.forEach((x) => (byCheck[x.check] ||= []).push(x));
@@ -1093,63 +1098,60 @@ async function doctor() {
   // "new": found by the latest checkup and not before. Not on a first checkup, where everything would be.
   const fresh = (x) => x.firstSeen && new Date(x.firstSeen) >= new Date(rep.startedAt);
   const isNew = rep.findings.some((x) => !fresh(x)) || (rep.resolved || []).length ? fresh : () => false;
+  const newCount = rep.findings.filter(isNew).length;
   const clusters = [...new Set(rep.findings.map((x) => x.cluster))].sort();
   const checkTitle = (id) => rep.checks.find((c) => c.id === id)?.title || id;
-  const row = (x, withCheck) => `<div class="finding"><div class="what">${isNew(x) ? '<span class="pill notice">new</span> ' : ''}${esc(x.name)} <span class="muted" style="font-weight:400">· ${esc(x.cluster)}${x.namespace ? ' / ' + esc(x.namespace) : ''}${x.firstSeen ? ` · since ${ago(x.firstSeen)} ago` : ''}</span></div>
-          <div class="msg">${withCheck ? `<b>${esc(checkTitle(x.check))}</b> · ` : ''}${esc(x.message)}</div>
-          <div class="act"><button class="btn sm primary" data-finding="${rep.findings.indexOf(x)}">Open</button></div></div>`;
   const t = (x) => (x.firstSeen ? new Date(x.firstSeen).getTime() : 0);
   const byTime = [...findings].sort((a, b) => (doctorOrder === 'newest' ? t(b) - t(a) : t(a) - t(b)));
-  document.getElementById('navDoctor').textContent = ran ? String(rep.findings.length) : '';
-  view.innerHTML = `
-    ${head('Doctor', 'A checkup for things that are quietly wrong: runs on its own a few times a day (Settings), or whenever you like.')}
+  const openFinding = (x) => {
+    const check = rep.checks.find((c) => c.id === x.check);
+    objectDrawer({
+      eyebrow: eyebrow(SEV_PILL[x.severity], check?.title || x.check, x.cluster, x.namespace),
+      title: x.name, cluster: x.cluster, namespace: x.namespace, kind: x.kind, name: x.check === 'leftover-pods' ? '' : x.name,
+      details: html`<p>${x.message}</p>${check && html`<p class="muted">${check.description}</p>`}`,
+      commands: [x.hint || ''],
+    });
+  };
+  const setOrder = (v) => {
+    doctorOrder = v;
+    try { localStorage.setItem('buddy.doctor.order', doctorOrder); } catch { /* no storage */ }
+    doctor();
+  };
+  const toggled = (id) => (e) => { e.currentTarget.open ? doctorOpen.add(id) : doctorOpen.delete(id); };
+  const row = (x, withCheck) => html`<div class="finding" key=${rep.findings.indexOf(x)}><div class="what">${isNew(x) && html`<span class="pill notice">new</span> `}${x.name} <span class="muted" style="font-weight:400">· ${x.cluster}${x.namespace && ' / ' + x.namespace}${x.firstSeen && ` · since ${ago(x.firstSeen)} ago`}</span></div>
+          <div class="msg">${withCheck && html`<b>${checkTitle(x.check)}</b> · `}${x.message}</div>
+          <div class="act"><button class="btn sm primary" data-finding=${rep.findings.indexOf(x)} onClick=${() => openFinding(x)}>Open</button></div></div>`;
+  const errors = Object.entries(rep.errors || {});
+  return html`
+    <${Head} title="Doctor" sub="A checkup for things that are quietly wrong: runs on its own a few times a day (Settings), or whenever you like." />
     <div class="card hero">
-      <div><h2>${rep.running ? 'Examining your clusters…' : ran ? `${plural(rep.findings.length, 'finding')} across ${plural(rep.clusters.length, 'cluster')}${rep.findings.filter(isNew).length ? ` · ${rep.findings.filter(isNew).length} new` : ''}` : 'Give your clusters a checkup'}</h2>
+      <div><h2>${rep.running ? 'Examining your clusters…' : ran ? `${plural(rep.findings.length, 'finding')} across ${plural(rep.clusters.length, 'cluster')}${newCount ? ` · ${newCount} new` : ''}` : 'Give your clusters a checkup'}</h2>
         <p>${rep.running ? 'Looking for dangling services, broken ingresses, blocking PDBs, orphaned volumes and more.'
           : ran ? `Last run ${ago(rep.finishedAt)} ago${rep.scheduled ? ' (automatic)' : ''}, took ${Math.max(1, Math.round((new Date(rep.finishedAt) - new Date(rep.startedAt)) / 1000))}s.${doctorNext(rep)}`
           : 'Looks for dangling services and ingresses, PDBs that will block upgrades, orphaned disks, unused claims and leftover pods. Read-only.'}</p></div>
       <div class="spacer"></div>
-      <button class="btn primary" id="runDoctor" ${rep.running ? 'disabled' : ''}>${rep.running ? '<span class="spinner"></span>Running…' : ran ? 'Run again' : 'Run checkup'}</button>
+      <button class="btn primary" id="runDoctor" disabled=${!!rep.running} onClick=${async () => { await post('/api/doctor'); doctor(); }}>${rep.running ? html`<span class="spinner"></span>Running…` : ran ? 'Run again' : 'Run checkup'}</button>
     </div>
-    ${ran && clusters.length ? `<div class="toolbar" style="margin-top:16px"><div class="seg" id="docOrder">${[['check', 'By check'], ['newest', 'Newest first'], ['oldest', 'Oldest first']].map(([v, l]) => `<button data-v="${v}" class="${doctorOrder === v ? 'on' : ''}">${l}</button>`).join('')}</div>${PICKERS}${findings.length !== rep.findings.length ? `<span class="muted">${findings.length} of ${rep.findings.length} findings in scope</span>` : ''}</div>` : ''}
-    ${Object.keys(rep.errors || {}).length ? `<p class="muted" style="margin-top:12px">Some checks were skipped: ${Object.entries(rep.errors).map(([c, e]) => `<b>${esc(c)}</b> (${esc(e)})`).join(', ')}</p>` : ''}
-    ${ran && doctorOrder !== 'check' ? `<div class="card check" style="padding-top:4px">${byTime.length ? byTime.map((x) => row(x, true)).join('') : '<div class="finding muted">Nothing found.</div>'}</div>` : ''}
-    ${ran && doctorOrder === 'check' ? rep.checks.map((c) => {
+    ${ran && clusters.length > 0 && html`<div class="toolbar" style="margin-top:16px"><div class="seg" id="docOrder">${DOCTOR_ORDERS.map(([v, l]) => html`<button data-v=${v} class=${doctorOrder === v ? 'on' : ''} onClick=${() => setOrder(v)}>${l}</button>`)}</div>
+      <${Pickers} clusters=${clusters} namespaces=${[...new Set(rep.findings.map((x) => x.namespace).filter(Boolean))].sort()} />
+      ${findings.length !== rep.findings.length && html`<span class="muted">${findings.length} of ${rep.findings.length} findings in scope</span>`}</div>`}
+    ${errors.length > 0 && html`<p class="muted" style="margin-top:12px">Some checks were skipped: ${errors.map(([c, e], i) => html`${i > 0 && ', '}<b>${c}</b> (${e})`)}</p>`}
+    ${ran && doctorOrder !== 'check' && html`<div class="card check" style="padding-top:4px">${byTime.length ? byTime.map((x) => row(x, true)) : html`<div class="finding muted">Nothing found.</div>`}</div>`}
+    ${ran && doctorOrder === 'check' && rep.checks.map((c) => {
       const list = byCheck[c.id] || [];
       const worst = list.reduce((m, x) => Math.max(m, RANK[x.severity]), -1);
-      return `<details class="card check" data-check="${esc(c.id)}" ${list.length && doctorOpen.has(c.id) ? 'open' : ''}>
-        <summary><span class="pill ${!list.length ? 'ok' : worst >= 2 ? 'warn' : worst === 1 ? 'notice' : ''}">${list.length || '✓'}</span>
-          <div><div class="t">${esc(c.title)}</div><div class="d">${esc(c.description)}</div></div><span class="chev">›</span></summary>
-        ${list.map((x) => row(x)).join('')}
+      return html`<details class="card check" key=${c.id} data-check=${c.id} open=${list.length > 0 && doctorOpen.has(c.id)} onToggle=${toggled(c.id)}>
+        <summary><span class=${`pill ${!list.length ? 'ok' : worst >= 2 ? 'warn' : worst === 1 ? 'notice' : ''}`}>${list.length || '✓'}</span>
+          <div><div class="t">${c.title}</div><div class="d">${c.description}</div></div><span class="chev">›</span></summary>
+        ${list.map((x) => row(x))}
       </details>`;
-    }).join('') : ''}
-    ${ran && resolved.length ? `<details class="card check" data-check="resolved" ${doctorOpen.has('resolved') ? 'open' : ''}>
+    })}
+    ${ran && resolved.length > 0 && html`<details class="card check" data-check="resolved" open=${doctorOpen.has('resolved')} onToggle=${toggled('resolved')}>
       <summary><span class="pill ok">${resolved.length}</span>
         <div><div class="t">Resolved recently</div><div class="d">Findings a later checkup no longer found, kept for a week.</div></div><span class="chev">›</span></summary>
-      ${resolved.map((x) => `<div class="finding"><div class="what">${esc(x.name)} <span class="muted" style="font-weight:400">· ${esc(x.cluster)}${x.namespace ? ' / ' + esc(x.namespace) : ''}</span></div>
-        <div class="msg">${esc(rep.checks.find((c) => c.id === x.check)?.title || x.check)}: resolved ${ago(x.resolvedAt)} ago${x.firstSeen ? `, first seen ${ago(x.firstSeen)} ago` : ''}. ${esc(x.message)}</div></div>`).join('')}
-    </details>` : ''}`;
-  view.querySelectorAll('details.check').forEach((d) => d.ontoggle = () => { d.open ? doctorOpen.add(d.dataset.check) : doctorOpen.delete(d.dataset.check); });
-  view.querySelectorAll('#docOrder button').forEach((b) => b.onclick = () => {
-    doctorOrder = b.dataset.v;
-    try { localStorage.setItem('buddy.doctor.order', doctorOrder); } catch { /* no storage */ }
-    doctor();
-  });
-  view.querySelector('#runDoctor').onclick = async () => { await post('/api/doctor'); doctor(); };
-  mountPickers(view, clusters, [...new Set(rep.findings.map((x) => x.namespace).filter(Boolean))].sort());
-  view.querySelectorAll('[data-copy]').forEach((b) => b.onclick = () => copyCmd(b.dataset.copy));
-  view.querySelectorAll('[data-finding]').forEach((b) => b.onclick = () => {
-    const x = rep.findings[+b.dataset.finding];
-    const check = rep.checks.find((c) => c.id === x.check);
-    objectDrawer({
-      eyebrow: `<span class="pill ${SEV_PILL[x.severity]}">${esc(check?.title || x.check)}</span>${esc(x.cluster)}${x.namespace ? ' · ' + esc(x.namespace) : ''}`,
-      title: x.name, cluster: x.cluster, namespace: x.namespace, kind: x.kind, name: x.check === 'leftover-pods' ? '' : x.name,
-      details: `<p>${esc(x.message)}</p>${check ? `<p class="muted">${esc(check.description)}</p>` : ''}`,
-      commands: [x.hint || ''],
-    });
-  });
-  clearTimeout(doctorPoll);
-  if (rep.running) doctorPoll = setTimeout(() => current === 'doctor' && doctor(), 1500);
+      ${resolved.map((x) => html`<div class="finding"><div class="what">${x.name} <span class="muted" style="font-weight:400">· ${x.cluster}${x.namespace && ' / ' + x.namespace}</span></div>
+        <div class="msg">${checkTitle(x.check)}: resolved ${ago(x.resolvedAt)} ago${x.firstSeen && `, first seen ${ago(x.firstSeen)} ago`}. ${x.message}</div></div>`)}
+    </details>`}`;
 }
 
 // ---------- settings ----------
@@ -1157,333 +1159,353 @@ const SETTINGS_TABS = [['clusters', 'Clusters'], ['alerts', 'Alerts & buddy'], [
 const loadTab = () => { try { return localStorage.getItem('buddy.settings.tab') || 'clusters'; } catch { return 'clusters'; } };
 const storeTab = (t) => { try { localStorage.setItem('buddy.settings.tab', t); } catch { /* private mode */ } };
 
+let settingsGen = 0;
 async function settings(params) {
   const [s, ov] = await Promise.all([api('/api/settings'), loadClusters(), loadReleases()]);
   if (current !== 'settings') return;
   let tab = params?.get('tab') || loadTab();
   if (!SETTINGS_TABS.some(([k]) => k === tab)) tab = 'clusters';
   storeTab(tab);
-  view.innerHTML = `
-    ${head('Settings', 'Saved to your user config directory.')}
-    <div class="tabs set-tabs" role="tablist">${SETTINGS_TABS.map(([k, l]) => `<button role="tab" data-settab="${k}" aria-selected="${k === tab}" class="${k === tab ? 'on' : ''}">${esc(l)}</button>`).join('')}</div>
-    <div class="card form">
-      <div class="row" data-tab="clusters"><div class="lbl"><b>Clusters to watch</b><span>Uncheck contexts you don't care about. Contexts you delete from your kubeconfig disappear here automatically.</span></div>
-        <div>
-          <div class="toolbar"><button class="btn sm" id="selNone">Uncheck all</button><button class="btn sm" id="selAll">Check all</button><button class="btn sm danger" id="selBad">Uncheck unreachable</button></div>
-          <div class="ctx-list">${ov.clusters.map((c) => `<label><input type="checkbox" data-ctx="${esc(c.name)}" ${s.excludedContexts.includes(c.name) ? '' : 'checked'}>
-            <span class="dot ${c.status === 'connected' ? clusterHealth(c) : c.status}"></span><span class="n">${esc(c.name)}</span>${c.version ? verSpan(c.version, 'ctx-ver') : ''}<span class="muted" style="font-size:12px">${statusLabel[c.status] || c.status}</span>
-            <input class="input tag-in" data-tags="${esc(c.name)}" value="${esc((s.clusterTags?.[c.name] || []).join(', '))}" placeholder="tags: prod, eastus" title="Your own tags for this cluster, comma-separated. Stored only in k8s-buddy's settings, never in your kubeconfig." spellcheck="false" autocomplete="off"></label>`).join('')}</div>
-          <button class="btn sm" data-tag-edit="" style="margin-top:8px">Edit cluster tags…</button>
-          <p class="muted" style="font-size:12px;margin:6px 0 0">Tags are yours: kept only in k8s-buddy's settings on this computer (never written to your kubeconfig). Use them to filter clusters, and in Cost optimization to group clusters that could share capacity.</p>
-        </div></div>
-      <div class="row" data-tab="clusters"><div class="lbl"><b>Kubeconfig</b><span>Empty uses $KUBECONFIG or ~/.kube/config. New and removed contexts are picked up every 30 seconds, or right away with Reload.</span></div>
-        <div><div style="display:flex;gap:8px"><input class="input" id="kubeconfig" style="flex:1" value="${esc(s.kubeconfig)}" placeholder="~/.kube/config"><button class="btn sm" id="reloadKube" title="Read the kubeconfig again now">↻ Reload now</button></div>
-          <p class="muted" id="reloadMsg" style="font-size:12px;margin:6px 0 0" aria-live="polite"></p></div></div>
-      <div class="row" data-tab="doctor"><div class="lbl"><b>Doctor checkups</b><span>The Doctor checks every cluster on its own this often. The buddy shows what it found and says "psst" when there's more than last time.</span></div>
-        <select class="input" id="doctorEvery" style="width:auto">${[['off', 'Off (only when I run it)'], ['3h', 'Every 3 hours'], ['6h', 'Every 6 hours, 4 times a day (default)'], ['12h', 'Every 12 hours'], ['24h', 'Once a day']].map(([v, l]) => `<option value="${v}" ${v === (s.doctorEvery || '6h') ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-      <div class="row" data-tab="updates"><div class="lbl"><b>Updates</b><span>Asks GitHub twice a day whether a newer release is out. Only full releases, never pre-releases. Nothing is installed for you: you download it and install it over this one.</span></div>
-        <div><label class="toggle" style="color:var(--text)"><input type="checkbox" id="updateCheck" ${s.updateCheck !== 'off' ? 'checked' : ''}> Tell me when a new version is out</label>
-          <div id="updStatus" class="muted" style="font-size:12px;margin-top:6px" aria-live="polite"></div></div></div>
-      <div class="row" data-tab="mcp"><div class="lbl"><b>MCP server</b><span>Lets AI tools on this computer (Claude Code, Cursor, …) ask what k8s-buddy knows: clusters, alerts, resources, Doctor findings, usage and quotas. Read-only, and Secret values are never included. Off unless you turn it on.</span></div>
-        <div class="mcp-box">
-          <label class="toggle" style="color:var(--text)"><input type="checkbox" id="mcpOn" ${s.mcp?.enabled ? 'checked' : ''}> Run a local MCP server</label>
-          <div class="mcp-fields">
-            <label class="toggle" style="color:var(--text)">Port <input class="input" type="number" id="mcpPort" min="1024" max="65535" value="${s.mcp?.port || 7411}" style="width:100px"></label>
-            <label class="toggle mcp-key" style="color:var(--text)">Key <input class="input" type="password" id="mcpKey" value="${esc(s.mcp?.key || '')}" placeholder="at least 16 characters" spellcheck="false" autocomplete="off"></label>
-            <button class="btn sm" id="mcpShow" type="button">Show</button><button class="btn sm" id="mcpNew" type="button">New key</button><button class="btn sm" id="mcpCopy" type="button">Copy key</button>
-          </div>
-          <div id="mcpStatus" class="muted" style="font-size:12px" aria-live="polite"></div>
-          <p class="muted" style="font-size:12px;margin:0">Only this computer can reach it (127.0.0.1), and every request must send the key as <code>Authorization: Bearer &lt;key&gt;</code> (any word works in place of Bearer). Anyone with the key can read everything k8s-buddy shows you, so treat it like a password.</p>
-        </div></div>
-      <div class="row" data-tab="alerts"><div class="lbl"><b>Nudge me for</b><span>The buddy bounces and the menu bar count goes up at this level and above.</span></div>
-        <div class="seg" id="nudge" style="width:max-content">${['info', 'notice', 'warning', 'critical'].map((l) => `<button data-v="${l}" class="${l === s.nudgeLevel ? 'on' : ''}">${l[0].toUpperCase() + l.slice(1)}+</button>`).join('')}</div></div>
-      <div class="row" data-tab="alerts"><div class="lbl"><b>Buddy</b><span>The floating character on your screen.</span></div>
-        <div><label class="toggle" style="color:var(--text)"><input type="checkbox" id="showCharacter" ${s.showCharacter ? 'checked' : ''}> Show the buddy</label><br>
-          <label class="toggle" style="color:var(--text);margin-top:6px"><input type="checkbox" id="showBubble" ${s.showBubble ? 'checked' : ''}> Show a speech bubble when nudging</label></div></div>
-      ${/Mac/.test(navigator.userAgent) ? `<div class="row" data-tab="alerts"><div class="lbl"><b>Dock and Cmd-Tab</b><span>Where k8s-buddy shows besides the menu bar. In the Dock, you can Cmd-Tab back to the overview after switching away.</span></div>
-        <select class="input" id="appSwitcher" style="width:auto">${[['menubar', 'Menu bar only (default)'], ['open', 'Dock and Cmd-Tab while the overview is open'], ['always', 'Always in the Dock and Cmd-Tab']].map(([v, l]) => `<option value="${v}" ${v === (s.appSwitcher || 'menubar') ? 'selected' : ''}>${l}</option>`).join('')}</select></div>` : ''}
-      <div class="row" data-tab="alerts"><div class="lbl"><b>Snooze & history</b><span>How long "Snooze" hides an alert, and how many alerts to remember.</span></div>
-        <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center">
-          <label class="toggle" style="color:var(--text)">Snooze for <input class="input" type="number" id="snoozeHours" min="1" max="168" value="${s.snoozeHours}" style="width:80px"> hours</label>
-          <label class="toggle" style="color:var(--text)">Keep <input class="input" type="number" id="historySize" min="50" max="20000" value="${s.historySize}" style="width:100px"> alerts</label></div></div>
-      <div class="row" data-tab="usage"><div class="lbl"><b>Usage history</b><span>Records node and pod CPU and memory once a minute in a local database on this computer, for graphs and cost optimization. Nothing is sent anywhere.</span></div>
-        <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center">
-          <label class="toggle" style="color:var(--text)"><input type="checkbox" id="usageHistory" ${s.usageHistory ? 'checked' : ''}> Record usage history</label>
-          <label class="toggle" style="color:var(--text)">Keep <select class="input" id="usageRetentionDays" style="width:auto">${[1, 3, 7, 14, 30, 60, 90, 180, 365].map((d) => `<option value="${d}" ${d === s.usageRetentionDays ? 'selected' : ''}>${d} day${d === 1 ? '' : 's'}${d === 14 ? ' (default)' : ''}</option>`).join('')}</select></label>
-          <span class="muted" id="usageStats" style="font-size:12px"></span></div></div>
-      <div class="row" data-tab="logs"><div class="lbl"><b>Log collection</b><span>Follows the logs of every pod in the namespaces you pick and keeps them on this computer, so you can read and search past logs (Collected logs, and the MCP server when it's on). Logs often hold secrets: they stay in a file only your user can read and are never sent anywhere. Off unless you turn it on.</span></div>
-        <div class="mcp-box">
-          <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center">
-            <label class="toggle" style="color:var(--text)"><input type="checkbox" id="logOn" ${s.logCollection?.enabled ? 'checked' : ''}> Collect logs</label>
-            <label class="toggle" style="color:var(--text)">Keep <select class="input" id="logDays" style="width:auto">${[1, 3, 7, 14, 30, 60, 90].map((d) => `<option value="${d}" ${d === (s.logCollection?.retentionDays || 7) ? 'selected' : ''}>${d} day${d === 1 ? '' : 's'}${d === 7 ? ' (default)' : ''}</option>`).join('')}</select></label>
-            <span class="muted" id="logStats" style="font-size:12px"></span>
-            <button class="btn sm danger" id="logPrune" type="button">Delete collected logs</button></div>
-          <div class="lc-list" id="logNs"></div>
-          <p class="muted" style="font-size:12px;margin:0">Older logs are deleted on their own. Each container is followed with one log stream, like <code>kubectl logs -f</code>.</p>
-        </div></div>
-      <div class="row" data-tab="beta"><div class="lbl"><b>Beta features</b><span>Early features you can try. They work, but may change or move.</span></div>
-        <div><label class="toggle" style="color:var(--text)"><input type="checkbox" data-beta="cost" ${(s.beta || []).includes('cost') ? 'checked' : ''}> <b>Cost</b> <span class="beta-badge">beta</span></label>
-          <div class="muted" style="font-size:12px;margin:2px 0 0 24px">Simulates removing worker nodes from clusters you pick by tag, moving their replicas onto other nodes within requests, limits, taints and disk-attach limits. Read-only: it never changes a cluster.</div></div></div>
-      <div class="row" data-tab="clusters"><div class="lbl"><b>Ignored namespaces</b><span>One per line. Globs work, e.g. <code>preview-*</code>.</span></div>
-        <textarea class="input" id="ignoredNamespaces" placeholder="kube-system">${esc(s.ignoredNamespaces.join('\n'))}</textarea></div>
-      <div class="row" data-tab="alerts"><div class="lbl"><b>Muted alerts</b><span>Alerts you chose to never see again.</span></div>
-        <div id="muted">${s.mutedKeys.length ? s.mutedKeys.map((k) => `<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><code style="flex:1;word-break:break-all">${esc(k)}</code><button class="btn sm" data-unmute="${esc(k)}">Unmute</button></div>`).join('') : '<span class="muted">None</span>'}</div></div>
-    </div>
-    <div class="save-bar"><span class="muted" id="dirty"></span><button class="btn primary" id="save">Save changes</button></div>`;
-  const boxes = () => [...view.querySelectorAll('[data-ctx]')];
-  const byName = Object.fromEntries(ov.clusters.map((c) => [c.name, c]));
-  let isDirty = false, dead = false; // dead: discarded, being replaced by a fresh page
-  const dirty = () => { isDirty = true; view.querySelector('#dirty').textContent = 'Unsaved changes'; };
-  const showTab = (t) => {
-    tab = t;
-    storeTab(t);
-    view.querySelectorAll('[data-settab]').forEach((b) => { b.classList.toggle('on', b.dataset.settab === t); b.setAttribute('aria-selected', b.dataset.settab === t); });
-    view.querySelectorAll('.form .row[data-tab]').forEach((r) => { r.hidden = r.dataset.tab !== t; });
-    history.replaceState(null, '', '#settings?tab=' + t);
-    shownHash = location.hash;
+  // Each call starts over from what's saved (a fresh key drops the old form's state).
+  mountScreen(view, html`<${Settings} key=${++settingsGen} s=${s} ov=${ov} startTab=${tab} />`);
+}
+
+const newMCPKey = () => [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('');
+const shortDate = (d) => new Date(d).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+const MAX_LOG_NS = 50;
+
+// Settings holds every field in state, so a re-render never puts back a value the user changed;
+// Save sends it all at once. Leaving with unsaved changes asks Save, Discard or Cancel.
+function Settings({ s, ov, startTab }) {
+  const [tab, setTab] = useState(startTab);
+  const [form, setForm] = useState(() => ({
+    excluded: new Set(s.excludedContexts),
+    tags: Object.fromEntries(ov.clusters.map((c) => [c.name, (s.clusterTags?.[c.name] || []).join(', ')])),
+    kubeconfig: s.kubeconfig || '',
+    doctorEvery: s.doctorEvery || '6h',
+    updateCheck: s.updateCheck !== 'off',
+    mcpOn: !!s.mcp?.enabled, mcpPort: String(s.mcp?.port || 7411), mcpKey: s.mcp?.key || '',
+    nudgeLevel: s.nudgeLevel,
+    showCharacter: !!s.showCharacter, showBubble: !!s.showBubble, buddySize: s.buddySize || 'large',
+    appSwitcher: s.appSwitcher || 'menubar',
+    snoozeHours: String(s.snoozeHours), historySize: String(s.historySize),
+    usageHistory: !!s.usageHistory, usageRetentionDays: s.usageRetentionDays,
+    logOn: !!s.logCollection?.enabled, logDays: s.logCollection?.retentionDays || 7,
+    logNs: Object.fromEntries(Object.entries(s.logCollection?.namespaces || {}).map(([c, v]) => [c, [...v]])),
+    beta: new Set(s.beta || []),
+    ignoredNamespaces: s.ignoredNamespaces.join('\n'),
+    muted: [...s.mutedKeys],
+  }));
+  const [dirty, setDirty] = useState(false);
+  const [dead, setDead] = useState(false); // discarded, being replaced by a fresh page
+  const [showKey, setShowKey] = useState(false);
+  const [mcpTick, setMcpTick] = useState(0);
+  const [reload, setReload] = useState({ busy: false, msg: '' });
+  const [usageStats, setUsageStats] = useState('');
+  const [logStats, setLogStats] = useState('');
+  const [pruning, setPruning] = useState(false);
+  const set = (patch) => { setForm((f) => ({ ...f, ...(typeof patch === 'function' ? patch(f) : patch) })); setDirty(true); };
+  const field = (k) => (e) => set({ [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value });
+  // The latest state, for the leave guard and save, which run outside a render.
+  const live = useRef();
+  live.current = { form, dirty, dead };
+
+  // save PUTs every tab's settings at once; resolves whether it worked.
+  const save = async () => {
+    const { form: f, dead: gone } = live.current;
+    if (gone) return false;
+    const logCollection = { enabled: f.logOn, retentionDays: +f.logDays, namespaces: Object.fromEntries(Object.entries(f.logNs).filter(([, v]) => v.length)) };
+    const next = {
+      ...s, nudgeLevel: f.nudgeLevel, mutedKeys: f.muted,
+      excludedContexts: ov.clusters.map((c) => c.name).filter((n) => f.excluded.has(n)),
+      kubeconfig: f.kubeconfig.trim(),
+      showBubble: f.showBubble, showCharacter: f.showCharacter, buddySize: f.buddySize,
+      appSwitcher: f.appSwitcher,
+      snoozeHours: +f.snoozeHours, historySize: +f.historySize,
+      usageHistory: f.usageHistory,
+      beta: [...f.beta],
+      clusterTags: Object.fromEntries(Object.entries(f.tags).map(([n, v]) => [n, v.split(/[,\s]+/).map((t) => t.trim()).filter(Boolean)]).filter(([, v]) => v.length)),
+      usageRetentionDays: +f.usageRetentionDays,
+      doctorEvery: f.doctorEvery,
+      updateCheck: f.updateCheck ? 'on' : 'off',
+      logCollection,
+      mcp: { enabled: f.mcpOn, port: +f.mcpPort || 7411, key: f.mcpKey.trim() },
+      ignoredNamespaces: f.ignoredNamespaces.split('\n').map((x) => x.trim()).filter(Boolean),
+    };
+    try { await api('/api/settings', { method: 'PUT', body: JSON.stringify(next) }); } catch (e) { toast(e.message.replace(/^\d+ /, '')); return false; }
+    toast('Settings saved');
+    setDirty(false);
+    s.logCollection = logCollection;
+    setMcpTick((n) => n + 1);
+    loadBeta();
+    setTimeout(loadClusters, 1500);
+    return true;
   };
   // askLeave: with unsaved changes, asks Save, Discard or Cancel. Resolves 'clean', 'saved',
   // 'discarded', or null to stay.
   const askLeave = async () => {
-    if (!isDirty) return 'clean';
+    if (!live.current.dirty) return 'clean';
     const k = await askDialog({ title: 'Save your changes?', text: 'Settings has changes that aren\'t saved yet.',
       buttons: [{ key: 'cancel', label: 'Cancel' }, { key: 'discard', label: 'Discard', kind: 'danger' }, { key: 'save', label: 'Save', kind: 'primary' }] });
     if (k === 'save') return (await save()) ? 'saved' : null;
-    if (k === 'discard') {
-      isDirty = false; dead = true;
-      view.querySelector('#dirty').textContent = '';
-      view.querySelector('#save').disabled = true;
-      return 'discarded';
-    }
+    if (k === 'discard') { live.current.dirty = false; live.current.dead = true; setDirty(false); setDead(true); return 'discarded'; }
     return null;
   };
-  leaveGuard = async () => (await askLeave()) !== null;
-  view.querySelectorAll('[data-settab]').forEach((b) => b.onclick = async () => {
-    const t = b.dataset.settab;
-    if (t === tab || dead) return;
+  useEffect(() => { leaveGuard = async () => (await askLeave()) !== null; }, []);
+  useLayoutEffect(() => { storeTab(tab); history.replaceState(null, '', '#settings?tab=' + tab); shownHash = location.hash; }, [tab]);
+  const pickTab = async (t) => {
+    if (t === tab || live.current.dead) return;
     const how = await askLeave();
     if (!how || current !== 'settings') return;
     if (how === 'discarded') { storeTab(t); settings(new URLSearchParams({ tab: t })); return; } // start over from what's saved
-    showTab(t);
-  });
-  showTab(tab);
-  view.querySelector('.form').addEventListener('input', dirty);
-  view.querySelector('#selAll').onclick = () => { boxes().forEach((b) => (b.checked = true)); dirty(); };
-  view.querySelector('#selNone').onclick = () => { boxes().forEach((b) => (b.checked = false)); dirty(); };
-  view.querySelector('#selBad').onclick = () => { boxes().forEach((b) => { if (byName[b.dataset.ctx]?.status === 'error') b.checked = false; }); dirty(); };
-  view.querySelector('#usageRetentionDays').onchange = dirty;
-  view.querySelector('#logDays').onchange = dirty;
-  // Log collection picker: per watched cluster, the chosen namespaces as chips; open a cluster to
-  // tick namespaces from the ones that have pods (from k8s-buddy's pod cache).
-  const logNs = Object.fromEntries(Object.entries(s.logCollection?.namespaces || {}).map(([c, v]) => [c, [...v]]));
-  const watched = ov.clusters.filter((c) => !s.excludedContexts.includes(c.name));
-  const nsCache = {};
-  let openCluster = watched.length === 1 ? watched[0].name : null, nsFilter = '';
-  const MAX_NS = 50;
-  const lcRoot = view.querySelector('#logNs');
-  const drawNsList = () => {
-    const box = lcRoot.querySelector('.lc-ns');
-    if (!box) return;
-    const c = openCluster, chosen = logNs[c] || [];
-    const got = nsCache[c];
-    if (!got) { box.innerHTML = '<div class="muted lc-note">Loading namespaces…</div>'; return; }
-    if (got.error) { box.innerHTML = `<div class="muted lc-note">${esc(got.error)}</div>`; return; }
-    // Chosen namespaces without pods right now stay listed, so they can be unticked.
-    const all = [...got.list, ...chosen.filter((n) => !got.list.some((x) => x.name === n)).map((name) => ({ name, pods: 0, system: false, none: true }))];
-    const q = nsFilter.toLowerCase();
-    const shown = all.filter((x) => !q || x.name.includes(q));
-    const full = chosen.length >= MAX_NS;
-    box.innerHTML = shown.map((x) => {
-      const on = chosen.includes(x.name);
-      return `<label class="lc-opt ${x.system ? 'sys' : ''}"><input type="checkbox" data-ns="${esc(x.name)}" ${on ? 'checked' : ''} ${!on && full ? 'disabled' : ''}>
-        <span class="n">${esc(x.name)}</span>${x.system ? '<span class="lc-tag">system</span>' : ''}<span class="muted">${x.none ? 'no pods now' : `${x.pods} pod${x.pods === 1 ? '' : 's'}`}</span></label>`;
-    }).join('') || `<div class="muted lc-note">${all.length ? 'No namespace matches.' : 'No pods in this cluster.'}</div>`;
-    if (full) box.insertAdjacentHTML('afterbegin', `<div class="muted lc-note">${MAX_NS} namespaces is the most per cluster.</div>`);
-    box.querySelectorAll('[data-ns]').forEach((i) => i.onchange = () => {
-      const list = logNs[c] || (logNs[c] = []);
-      if (i.checked && !list.includes(i.dataset.ns)) list.push(i.dataset.ns);
-      if (!i.checked) logNs[c] = list.filter((n) => n !== i.dataset.ns);
-      logNs[c].sort();
-      dirty();
-      drawPicker();
-    });
+    setTab(t);
   };
-  const drawPicker = () => {
-    if (!watched.length) { lcRoot.innerHTML = '<span class="muted">No clusters watched.</span>'; return; }
-    const keepFocus = document.activeElement?.classList.contains('lc-find');
-    lcRoot.innerHTML = watched.map((c) => {
-      const chosen = logNs[c.name] || [];
-      const open = openCluster === c.name;
-      return `<div class="lc-row ${open ? 'open' : ''}">
-        <button class="lc-head" type="button" data-lc="${esc(c.name)}" aria-expanded="${open}"><span class="lc-car">${open ? '▾' : '▸'}</span><span class="dot ${c.status === 'connected' ? clusterHealth(c) : c.status}"></span><span class="n">${esc(c.name)}</span><span class="count ${chosen.length ? '' : 'neutral'}">${chosen.length}</span></button>
-        <div class="lc-chips">${chosen.map((n) => `<span class="tag-chip">${esc(n)}<button type="button" data-rm="${esc(c.name)}" data-rmns="${esc(n)}" title="Stop collecting ${esc(n)}" aria-label="Remove ${esc(n)}">×</button></span>`).join('') || `<span class="muted lc-none">${open ? 'Tick namespaces below' : 'none · click to pick'}</span>`}</div>
-        ${open ? `<div class="lc-pick"><input class="input lc-find" placeholder="Filter namespaces…" value="${esc(nsFilter)}" spellcheck="false" autocomplete="off"><div class="lc-ns"></div></div>` : ''}
-      </div>`;
-    }).join('');
-    lcRoot.querySelectorAll('[data-lc]').forEach((b) => b.onclick = () => {
-      openCluster = openCluster === b.dataset.lc ? null : b.dataset.lc;
-      nsFilter = '';
-      drawPicker();
-    });
-    lcRoot.querySelectorAll('[data-rm]').forEach((b) => b.onclick = () => {
-      logNs[b.dataset.rm] = (logNs[b.dataset.rm] || []).filter((n) => n !== b.dataset.rmns);
-      dirty();
-      drawPicker();
-    });
-    const find = lcRoot.querySelector('.lc-find');
-    if (find) {
-      find.oninput = (e) => { e.stopPropagation(); nsFilter = find.value.trim(); drawNsList(); }; // filtering isn't a change
-      if (keepFocus) { find.focus(); find.setSelectionRange(find.value.length, find.value.length); }
-    }
-    drawNsList();
-    const c = openCluster;
-    if (c && !(c in nsCache)) {
-      nsCache[c] = null; // loading
-      api('/api/collected-logs/namespaces?cluster=' + encodeURIComponent(c))
-        .then((r) => { nsCache[c] = { list: r.namespaces }; })
-        .catch((e) => { nsCache[c] = { error: `Can't list namespaces: ${e.message.replace(/^\d+ /, '')}`, list: [] }; })
-        .finally(() => { if (openCluster === c && view.contains(lcRoot)) drawNsList(); });
-    }
-  };
-  drawPicker();
+
   const drawLogStats = () => api('/api/collected-logs/stats').then((st) => {
-    const el = view.querySelector('#logStats');
-    if (!el) return;
-    if (!st.available) { el.textContent = 'unavailable: its file could not be opened'; return; }
+    if (!st.available) return setLogStats('unavailable: its file could not be opened');
     const oldest = st.oldest && !st.oldest.startsWith('0001') ? new Date(st.oldest) : null;
-    el.textContent = oldest ? `${(st.bytes / 1048576).toFixed(st.bytes > 10485760 ? 0 : 1)} MB · since ${oldest.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}` : 'nothing collected';
+    setLogStats(oldest ? `${(st.bytes / 1048576).toFixed(st.bytes > 10485760 ? 0 : 1)} MB · since ${shortDate(oldest)}` : 'nothing collected');
   }).catch(() => {});
-  drawLogStats();
-  view.querySelector('#logPrune').onclick = async (e) => {
-    const btn = e.currentTarget; // cleared by the browser once the handler awaits
+  useEffect(() => {
+    drawLogStats();
+    api('/api/usage/stats').then((st) => {
+      if (!st.available) return;
+      const mb = (st.bytes / 1048576).toFixed(st.bytes > 10485760 ? 0 : 1);
+      setUsageStats(st.samples ? `${mb} MB · since ${shortDate(st.oldest)}` : 'nothing recorded yet');
+    }).catch(() => {});
+  }, []);
+
+  const prune = async () => {
     const k = await askDialog({ title: 'Delete collected logs?', text: 'Every collected log line is deleted from this computer. This can\'t be undone.',
       buttons: [{ key: 'cancel', label: 'Cancel' }, { key: 'delete', label: 'Delete', kind: 'danger' }] });
     if (k !== 'delete') return;
-    btn.disabled = true;
+    setPruning(true);
     try { await post('/api/collected-logs/prune'); toast('Collected logs deleted'); } catch (err) { toast(err.message.replace(/^\d+ /, '')); }
-    btn.disabled = false;
+    setPruning(false);
     drawLogStats();
   };
-  view.querySelector('#doctorEvery').onchange = dirty;
-  const mcpKey = view.querySelector('#mcpKey');
-  const newKey = () => [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('');
-  view.querySelector('#mcpOn').onchange = (e) => { if (e.target.checked && !mcpKey.value) mcpKey.value = newKey(); dirty(); };
-  view.querySelector('#mcpNew').onclick = () => { mcpKey.value = newKey(); mcpKey.type = 'text'; view.querySelector('#mcpShow').textContent = 'Hide'; dirty(); };
-  view.querySelector('#mcpShow').onclick = (e) => { mcpKey.type = mcpKey.type === 'password' ? 'text' : 'password'; e.target.textContent = mcpKey.type === 'password' ? 'Show' : 'Hide'; };
-  view.querySelector('#mcpCopy').onclick = () => copyCmd(mcpKey.value);
-  drawMCPStatus();
-  view.querySelector('#reloadKube').onclick = async (e) => {
-    const b = e.currentTarget, msg = view.querySelector('#reloadMsg');
-    b.disabled = true;
-    msg.textContent = 'Reading the kubeconfig…';
+  const reloadKube = async () => {
+    setReload({ busy: true, msg: 'Reading the kubeconfig…' });
+    let msg;
     try {
       const r = await api('/api/kubeconfig/reload', { method: 'POST' });
       const parts = [`${r.contexts} context${r.contexts === 1 ? '' : 's'}`];
       if (r.added.length) parts.push(`new: ${r.added.join(', ')}`);
       if (r.removed.length) parts.push(`removed: ${r.removed.join(', ')}`);
-      msg.textContent = r.error ? `Couldn't read it: ${r.error}` : `Reloaded · ${parts.join(' · ')}${r.added.length || r.removed.length ? '' : ' · no changes'}`;
-      if ((r.added.length || r.removed.length) && !view.querySelector('#dirty')?.textContent) setTimeout(() => { if (current === 'settings') settings(); }, 1500);
+      msg = r.error ? `Couldn't read it: ${r.error}` : `Reloaded · ${parts.join(' · ')}${r.added.length || r.removed.length ? '' : ' · no changes'}`;
+      if ((r.added.length || r.removed.length) && !live.current.dirty) setTimeout(() => { if (current === 'settings') settings(); }, 1500);
     } catch (err) {
-      msg.textContent = err.message.replace(/^\d+ /, '');
-    } finally {
-      b.disabled = false;
+      msg = err.message.replace(/^\d+ /, '');
     }
+    setReload({ busy: false, msg });
   };
-  drawUpdateStatus();
-  api('/api/usage/stats').then((st) => {
-    const el = view.querySelector('#usageStats');
-    if (!el || !st.available) return;
-    const mb = (st.bytes / 1048576).toFixed(st.bytes > 10485760 ? 0 : 1);
-    el.textContent = st.samples ? `${mb} MB · since ${new Date(st.oldest).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}` : 'nothing recorded yet';
-  }).catch(() => {});
-  let nudgeLevel = s.nudgeLevel;
-  view.querySelectorAll('#nudge button').forEach((b) => b.onclick = () => { nudgeLevel = b.dataset.v; view.querySelectorAll('#nudge button').forEach((x) => x.classList.toggle('on', x === b)); dirty(); });
-  let muted = [...s.mutedKeys];
-  view.querySelectorAll('[data-unmute]').forEach((b) => b.onclick = () => { muted = muted.filter((k) => k !== b.dataset.unmute); b.parentElement.remove(); dirty(); });
-  // save PUTs every tab's settings at once; resolves whether it worked.
-  const save = async () => {
-    if (dead) return false;
-    const next = {
-      ...s, nudgeLevel, mutedKeys: muted,
-      excludedContexts: boxes().filter((b) => !b.checked).map((b) => b.dataset.ctx),
-      kubeconfig: view.querySelector('#kubeconfig').value.trim(),
-      showBubble: view.querySelector('#showBubble').checked,
-      showCharacter: view.querySelector('#showCharacter').checked,
-      appSwitcher: view.querySelector('#appSwitcher')?.value || s.appSwitcher || 'menubar',
-      snoozeHours: +view.querySelector('#snoozeHours').value,
-      historySize: +view.querySelector('#historySize').value,
-      usageHistory: view.querySelector('#usageHistory').checked,
-      beta: [...view.querySelectorAll('[data-beta]')].filter((c) => c.checked).map((c) => c.dataset.beta),
-      clusterTags: Object.fromEntries([...view.querySelectorAll('[data-tags]')].map((i) => [i.dataset.tags, i.value.split(/[,\s]+/).map((t) => t.trim()).filter(Boolean)]).filter(([, v]) => v.length)),
-      usageRetentionDays: +view.querySelector('#usageRetentionDays').value,
-      doctorEvery: view.querySelector('#doctorEvery').value,
-      updateCheck: view.querySelector('#updateCheck').checked ? 'on' : 'off',
-      logCollection: {
-        enabled: view.querySelector('#logOn').checked,
-        retentionDays: +view.querySelector('#logDays').value,
-        namespaces: Object.fromEntries(Object.entries(logNs).filter(([, v]) => v.length)),
-      },
-      mcp: { enabled: view.querySelector('#mcpOn').checked, port: +view.querySelector('#mcpPort').value || 7411, key: mcpKey.value.trim() },
-      ignoredNamespaces: view.querySelector('#ignoredNamespaces').value.split('\n').map((x) => x.trim()).filter(Boolean),
-    };
-    try { await api('/api/settings', { method: 'PUT', body: JSON.stringify(next) }); } catch (e) { toast(e.message.replace(/^\d+ /, '')); return false; }
-    toast('Settings saved');
-    isDirty = false;
-    s.logCollection = next.logCollection;
-    drawMCPStatus();
-    loadBeta();
-    view.querySelector('#dirty').textContent = '';
-    setTimeout(loadClusters, 1500);
-    return true;
+  const byName = Object.fromEntries(ov.clusters.map((c) => [c.name, c]));
+  const setAll = (fn) => set((f) => ({ excluded: new Set(ov.clusters.map((c) => c.name).filter((n) => fn(n, f.excluded.has(n)))) }));
+  const row = (t, label, desc, body) => html`<div class="row" data-tab=${t} hidden=${tab !== t}><div class="lbl"><b>${label}</b><span>${desc}</span></div>${body}</div>`;
+  const opts = (list, cur) => list.map(([v, l]) => html`<option value=${v} selected=${String(v) === String(cur)}>${l}</option>`);
+  const toggle = (id, k, label) => html`<label class="toggle" style="color:var(--text)"><input type="checkbox" id=${id} checked=${form[k]} onChange=${field(k)} /> ${label}</label>`;
+  return html`
+    <${Head} title="Settings" sub="Saved to your user config directory." />
+    <div class="tabs set-tabs" role="tablist">${SETTINGS_TABS.map(([k, l]) => html`<button role="tab" data-settab=${k} aria-selected=${String(k === tab)} class=${k === tab ? 'on' : ''} onClick=${() => pickTab(k)}>${l}</button>`)}</div>
+    <div class="card form">
+      ${row('clusters', 'Clusters to watch', "Uncheck contexts you don't care about. Contexts you delete from your kubeconfig disappear here automatically.", html`
+        <div>
+          <div class="toolbar"><button class="btn sm" id="selNone" onClick=${() => setAll(() => true)}>Uncheck all</button><button class="btn sm" id="selAll" onClick=${() => setAll(() => false)}>Check all</button><button class="btn sm danger" id="selBad" onClick=${() => setAll((n, ex) => ex || byName[n]?.status === 'error')}>Uncheck unreachable</button></div>
+          <div class="ctx-list">${ov.clusters.map((c) => html`<label key=${c.name}><input type="checkbox" data-ctx=${c.name} checked=${!form.excluded.has(c.name)} onChange=${(e) => set((f) => { const ex = new Set(f.excluded); e.target.checked ? ex.delete(c.name) : ex.add(c.name); return { excluded: ex }; })} />
+            <span class=${`dot ${c.status === 'connected' ? clusterHealth(c) : c.status}`}></span><span class="n">${c.name}</span>${c.version && ver(c.version, 'ctx-ver')}<span class="muted" style="font-size:12px">${statusLabel[c.status] || c.status}</span>
+            <input class="input tag-in" data-tags=${c.name} value=${form.tags[c.name]} onInput=${(e) => set((f) => ({ tags: { ...f.tags, [c.name]: e.target.value } }))} placeholder="tags: prod, eastus" title="Your own tags for this cluster, comma-separated. Stored only in k8s-buddy's settings, never in your kubeconfig." spellcheck="false" autocomplete="off" /></label>`)}</div>
+          <button class="btn sm" data-tag-edit="" style="margin-top:8px">Edit cluster tags…</button>
+          <p class="muted" style="font-size:12px;margin:6px 0 0">Tags are yours: kept only in k8s-buddy's settings on this computer (never written to your kubeconfig). Use them to filter clusters, and in Cost optimization to group clusters that could share capacity.</p>
+        </div>`)}
+      ${row('clusters', 'Kubeconfig', 'Empty uses $KUBECONFIG or ~/.kube/config. New and removed contexts are picked up every 30 seconds, or right away with Reload.', html`
+        <div><div style="display:flex;gap:8px"><input class="input" id="kubeconfig" style="flex:1" value=${form.kubeconfig} onInput=${field('kubeconfig')} placeholder="~/.kube/config" /><button class="btn sm" id="reloadKube" title="Read the kubeconfig again now" disabled=${reload.busy} onClick=${reloadKube}>↻ Reload now</button></div>
+          <p class="muted" id="reloadMsg" style="font-size:12px;margin:6px 0 0" aria-live="polite">${reload.msg}</p></div>`)}
+      ${row('doctor', 'Doctor checkups', 'The Doctor checks every cluster on its own this often. The buddy shows what it found and says "psst" when there\'s more than last time.', html`
+        <select class="input" id="doctorEvery" style="width:auto" onChange=${field('doctorEvery')}>${opts([['off', 'Off (only when I run it)'], ['3h', 'Every 3 hours'], ['6h', 'Every 6 hours, 4 times a day (default)'], ['12h', 'Every 12 hours'], ['24h', 'Once a day']], form.doctorEvery)}</select>`)}
+      ${row('updates', 'Updates', 'Asks GitHub twice a day whether a newer release is out. Only full releases, never pre-releases. Nothing is installed for you: you download it and install it over this one.', html`
+        <div>${toggle('updateCheck', 'updateCheck', 'Tell me when a new version is out')}
+          <${UpdateStatus} /></div>`)}
+      ${row('mcp', 'MCP server', 'Lets AI tools on this computer (Claude Code, Cursor, …) ask what k8s-buddy knows: clusters, alerts, resources, Doctor findings, usage and quotas. Read-only, and Secret values are never included. Off unless you turn it on.', html`
+        <div class="mcp-box">
+          <label class="toggle" style="color:var(--text)"><input type="checkbox" id="mcpOn" checked=${form.mcpOn} onChange=${(e) => set((f) => ({ mcpOn: e.target.checked, mcpKey: e.target.checked && !f.mcpKey ? newMCPKey() : f.mcpKey }))} /> Run a local MCP server</label>
+          <div class="mcp-fields">
+            <label class="toggle" style="color:var(--text)">Port <input class="input" type="number" id="mcpPort" min="1024" max="65535" value=${form.mcpPort} onInput=${field('mcpPort')} style="width:100px" /></label>
+            <label class="toggle mcp-key" style="color:var(--text)">Key <input class="input" type=${showKey ? 'text' : 'password'} id="mcpKey" value=${form.mcpKey} onInput=${field('mcpKey')} placeholder="at least 16 characters" spellcheck="false" autocomplete="off" /></label>
+            <button class="btn sm" id="mcpShow" type="button" onClick=${() => setShowKey(!showKey)}>${showKey ? 'Hide' : 'Show'}</button><button class="btn sm" id="mcpNew" type="button" onClick=${() => { set({ mcpKey: newMCPKey() }); setShowKey(true); }}>Regenerate</button><button class="btn sm" id="mcpCopy" type="button" onClick=${() => copyCmd(form.mcpKey)}>Copy key</button>
+          </div>
+          <${MCPStatus} tick=${mcpTick} keyNow=${() => live.current.form.mcpKey.trim()} />
+          <p class="muted" style="font-size:12px;margin:0">Only this computer can reach it (127.0.0.1), and every request must send the key as <code>${'Authorization: Bearer <key>'}</code> (any word works in place of Bearer). Anyone with the key can read everything k8s-buddy shows you, so treat it like a password.</p>
+        </div>`)}
+      ${row('mcp', 'Paired apps', 'Apps on this computer that asked to pair with k8s-buddy and you approved. Each has its own read-only MCP key, which a new key above doesn\'t affect; the fingerprint is a short hash of it, never the key. Unpair takes back that app\'s key only.', html`
+        <${PairedApps} initial=${s.mcp?.pairs || []} />`)}
+      ${row('alerts', 'Nudge me for', 'The buddy bounces and the menu bar count goes up at this level and above.', html`
+        <div class="seg" id="nudge" style="width:max-content">${['info', 'notice', 'warning', 'critical'].map((l) => html`<button data-v=${l} class=${l === form.nudgeLevel ? 'on' : ''} onClick=${() => set({ nudgeLevel: l })}>${l[0].toUpperCase() + l.slice(1)}+</button>`)}</div>`)}
+      ${row('alerts', 'Buddy', 'The floating character on your screen.', html`
+        <div>${toggle('showCharacter', 'showCharacter', 'Show the buddy')}<br />
+          <label class="toggle" style="color:var(--text);margin-top:6px"><input type="checkbox" id="showBubble" checked=${form.showBubble} onChange=${field('showBubble')} /> Show a speech bubble when nudging</label><br />
+          <label class="toggle" style="color:var(--text);margin-top:6px">Size <select class="input" id="buddySize" style="width:auto" onChange=${field('buddySize')}>${opts([['large', 'Large (default)'], ['medium', 'Medium'], ['small', 'Small']], form.buddySize)}</select></label></div>`)}
+      ${/Mac/.test(navigator.userAgent) && row('alerts', 'Dock and Cmd-Tab', 'Where k8s-buddy shows besides the menu bar. In the Dock, you can Cmd-Tab back to the overview after switching away.', html`
+        <select class="input" id="appSwitcher" style="width:auto" onChange=${field('appSwitcher')}>${opts([['menubar', 'Menu bar only (default)'], ['open', 'Dock and Cmd-Tab while the overview is open'], ['always', 'Always in the Dock and Cmd-Tab']], form.appSwitcher)}</select>`)}
+      ${row('alerts', 'Snooze & history', 'How long "Snooze" hides an alert, and how many alerts to remember.', html`
+        <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center">
+          <label class="toggle" style="color:var(--text)">Snooze for <input class="input" type="number" id="snoozeHours" min="1" max="168" value=${form.snoozeHours} onInput=${field('snoozeHours')} style="width:80px" /> hours</label>
+          <label class="toggle" style="color:var(--text)">Keep <input class="input" type="number" id="historySize" min="50" max="20000" value=${form.historySize} onInput=${field('historySize')} style="width:100px" /> alerts</label></div>`)}
+      ${row('usage', 'Usage history', 'Records node and pod CPU and memory once a minute in a local database on this computer, for graphs and cost optimization. Nothing is sent anywhere.', html`
+        <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center">
+          ${toggle('usageHistory', 'usageHistory', 'Record usage history')}
+          <label class="toggle" style="color:var(--text)">Keep <select class="input" id="usageRetentionDays" style="width:auto" onChange=${field('usageRetentionDays')}>${opts([1, 3, 7, 14, 30, 60, 90, 180, 365].map((d) => [d, `${d} day${d === 1 ? '' : 's'}${d === 14 ? ' (default)' : ''}`]), form.usageRetentionDays)}</select></label>
+          <span class="muted" id="usageStats" style="font-size:12px">${usageStats}</span></div>`)}
+      ${row('logs', 'Log collection', "Follows the logs of every pod in the namespaces you pick and keeps them on this computer, so you can read and search past logs (Collected logs, and the MCP server when it's on). Logs often hold secrets: they stay in a file only your user can read and are never sent anywhere. Off unless you turn it on.", html`
+        <div class="mcp-box">
+          <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center">
+            ${toggle('logOn', 'logOn', 'Collect logs')}
+            <label class="toggle" style="color:var(--text)">Keep <select class="input" id="logDays" style="width:auto" onChange=${field('logDays')}>${opts([1, 3, 7, 14, 30, 60, 90].map((d) => [d, `${d} day${d === 1 ? '' : 's'}${d === 7 ? ' (default)' : ''}`]), form.logDays)}</select></label>
+            <span class="muted" id="logStats" style="font-size:12px">${logStats}</span>
+            <button class="btn sm danger" id="logPrune" type="button" disabled=${pruning} onClick=${prune}>Delete collected logs</button></div>
+          <${LogNamespaces} watched=${ov.clusters.filter((c) => !s.excludedContexts.includes(c.name))} logNs=${form.logNs} setLogNs=${(fn) => set((f) => ({ logNs: fn(f.logNs) }))} />
+          <p class="muted" style="font-size:12px;margin:0">Older logs are deleted on their own. Each container is followed with one log stream, like <code>kubectl logs -f</code>.</p>
+        </div>`)}
+      ${row('beta', 'Beta features', 'Early features you can try. They work, but may change or move.', html`
+        <div><label class="toggle" style="color:var(--text)"><input type="checkbox" data-beta="cost" checked=${form.beta.has('cost')} onChange=${(e) => set((f) => { const b = new Set(f.beta); e.target.checked ? b.add('cost') : b.delete('cost'); return { beta: b }; })} /> <b>Cost</b> <span class="beta-badge">beta</span></label>
+          <div class="muted" style="font-size:12px;margin:2px 0 0 24px">Simulates removing worker nodes from clusters you pick by tag, moving their replicas onto other nodes within requests, limits, taints and disk-attach limits. Read-only: it never changes a cluster.</div></div>`)}
+      ${row('clusters', 'Ignored namespaces', html`One per line. Globs work, e.g. <code>preview-*</code>.`, html`
+        <textarea class="input" id="ignoredNamespaces" placeholder="kube-system" value=${form.ignoredNamespaces} onInput=${field('ignoredNamespaces')}></textarea>`)}
+      ${row('alerts', 'Muted alerts', 'Alerts you chose to never see again.', html`
+        <div id="muted">${form.muted.length ? form.muted.map((k) => html`<div key=${k} style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><code style="flex:1;word-break:break-all">${k}</code><button class="btn sm" data-unmute=${k} onClick=${() => set((f) => ({ muted: f.muted.filter((x) => x !== k) }))}>Unmute</button></div>`) : html`<span class="muted">None</span>`}</div>`)}
+    </div>
+    <div class="save-bar"><span class="muted" id="dirty">${dirty ? 'Unsaved changes' : ''}</span><button class="btn primary" id="save" disabled=${dead} onClick=${() => save()}>Save changes</button></div>`;
+}
+
+// PairedApps is Settings → MCP: each app paired with k8s-buddy (it has its own MCP key),
+// with a short fingerprint of that key, and Unpair, which takes back that app's key only.
+const keyFingerprint = (hash) => `${hash.slice(0, 4)} ${hash.slice(4, 8)}`;
+function PairedApps({ initial }) {
+  const [pairs, setPairs] = useState(initial);
+  if (!pairs.length) return html`<div class="muted" id="mcpPairs">No paired apps. An app pairs by asking k8s-buddy while the MCP server is on; you approve it here.</div>`;
+  const unpair = async (p) => {
+    const k = await askDialog({ title: `Unpair ${p.app}?`, text: `${p.app} loses its key and can't read your clusters through MCP any more. It can ask to pair again.`,
+      buttons: [{ key: 'cancel', label: 'Cancel' }, { key: 'unpair', label: 'Unpair', kind: 'danger' }] });
+    if (k !== 'unpair') return;
+    try {
+      await api(`/api/mcp/pairs/${encodeURIComponent(p.id)}`, { method: 'DELETE' });
+      setPairs((all) => all.filter((x) => x.id !== p.id));
+      toast(`Unpaired ${p.app}`);
+    } catch (e) { toast(e.message.replace(/^\d+ /, '')); }
   };
-  view.querySelector('#save').onclick = () => save();
+  const when = (t) => new Date(t).toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const used = (t) => (t && !t.startsWith('0001') ? html`<span title=${when(t)}>${ago(t)} ago</span>` : html`<span class="muted">not yet</span>`);
+  return html`<div class="card q-table" id="mcpPairs"><table>
+    <thead><tr><th>App</th><th>Paired on</th><th>Last used</th><th>Key fingerprint</th><th></th></tr></thead>
+    <tbody>${pairs.map((p) => html`<tr key=${p.id}>
+      <td><b>${p.app}</b></td><td>${when(p.pairedAt)}</td><td>${used(p.lastUsed)}</td>
+      <td><code title="The first characters of the key's SHA-256: the app can show the same to tell its key apart">${keyFingerprint(p.keyHash)}</code></td>
+      <td style="text-align:right"><button class="btn sm danger" type="button" data-unpair=${p.id} onClick=${() => unpair(p)}>Unpair</button></td>
+    </tr>`)}</tbody></table></div>`;
+}
+
+// LogNamespaces: per watched cluster, the chosen namespaces as chips; open a cluster to tick
+// namespaces from the ones that have pods (from k8s-buddy's pod cache).
+function LogNamespaces({ watched, logNs, setLogNs }) {
+  const [open, setOpen] = useState(watched.length === 1 ? watched[0].name : null);
+  const [filter, setFilter] = useState('');
+  const [cache, setCache] = useState({});
+  useEffect(() => {
+    const c = open;
+    if (!c || c in cache) return;
+    setCache((m) => ({ ...m, [c]: null })); // loading
+    api('/api/collected-logs/namespaces?cluster=' + encodeURIComponent(c))
+      .then((r) => ({ list: r.namespaces }), (e) => ({ error: `Can't list namespaces: ${e.message.replace(/^\d+ /, '')}`, list: [] }))
+      .then((got) => setCache((m) => ({ ...m, [c]: got })));
+  }, [open]);
+  if (!watched.length) return html`<div class="lc-list" id="logNs"><span class="muted">No clusters watched.</span></div>`;
+  const pick = (c, name, on) => setLogNs((all) => {
+    const list = (all[c] || []).filter((n) => n !== name);
+    if (on) list.push(name);
+    return { ...all, [c]: list.sort() };
+  });
+  const nsList = (c) => {
+    const chosen = logNs[c] || [];
+    const got = cache[c];
+    if (!got) return html`<div class="muted lc-note">Loading namespaces…</div>`;
+    if (got.error) return html`<div class="muted lc-note">${got.error}</div>`;
+    // Chosen namespaces without pods right now stay listed, so they can be unticked.
+    const all = [...got.list, ...chosen.filter((n) => !got.list.some((x) => x.name === n)).map((name) => ({ name, pods: 0, system: false, none: true }))];
+    const q = filter.toLowerCase();
+    const shown = all.filter((x) => !q || x.name.includes(q));
+    const full = chosen.length >= MAX_LOG_NS;
+    return html`${full && html`<div class="muted lc-note">${MAX_LOG_NS} namespaces is the most per cluster.</div>`}
+      ${shown.length ? shown.map((x) => {
+        const on = chosen.includes(x.name);
+        return html`<label key=${x.name} class=${`lc-opt ${x.system ? 'sys' : ''}`}><input type="checkbox" data-ns=${x.name} checked=${on} disabled=${!on && full} onChange=${(e) => pick(c, x.name, e.target.checked)} />
+          <span class="n">${x.name}</span>${x.system && html`<span class="lc-tag">system</span>`}<span class="muted">${x.none ? 'no pods now' : `${x.pods} pod${x.pods === 1 ? '' : 's'}`}</span></label>`;
+      }) : html`<div class="muted lc-note">${all.length ? 'No namespace matches.' : 'No pods in this cluster.'}</div>`}`;
+  };
+  return html`<div class="lc-list" id="logNs">${watched.map((c) => {
+    const chosen = logNs[c.name] || [];
+    const isOpen = open === c.name;
+    return html`<div key=${c.name} class=${`lc-row ${isOpen ? 'open' : ''}`}>
+      <button class="lc-head" type="button" data-lc=${c.name} aria-expanded=${String(isOpen)} onClick=${() => { setOpen(isOpen ? null : c.name); setFilter(''); }}><span class="lc-car">${isOpen ? '▾' : '▸'}</span><span class=${`dot ${c.status === 'connected' ? clusterHealth(c) : c.status}`}></span><span class="n">${c.name}</span><span class=${`count ${chosen.length ? '' : 'neutral'}`}>${chosen.length}</span></button>
+      <div class="lc-chips">${chosen.length ? chosen.map((n) => html`<span class="tag-chip" key=${n}>${n}<button type="button" data-rm=${c.name} data-rmns=${n} title=${`Stop collecting ${n}`} aria-label=${`Remove ${n}`} onClick=${() => pick(c.name, n, false)}>×</button></span>`) : html`<span class="muted lc-none">${isOpen ? 'Tick namespaces below' : 'none · click to pick'}</span>`}</div>
+      ${isOpen && html`<div class="lc-pick"><input class="input lc-find" placeholder="Filter namespaces…" value=${filter} onInput=${(e) => setFilter(e.target.value.trim())} spellcheck="false" autocomplete="off" /><div class="lc-ns">${nsList(c.name)}</div></div>`}
+    </div>`;
+  })}</div>`;
 }
 
 // Settings → MCP server: whether it's running, where, and the line that adds it to Claude Code.
-async function drawMCPStatus() {
-  const el = view.querySelector('#mcpStatus');
-  if (!el) return;
-  let m;
-  try { m = await api('/api/mcp'); } catch { return; }
-  if (!view.contains(el)) return;
-  if (m.error) el.innerHTML = `<span style="color:var(--bad)">Not running: ${esc(m.error)}</span>`;
-  else if (!m.running) el.textContent = m.enabled ? 'Starting…' : 'Off.';
-  else {
+function MCPStatus({ tick, keyNow }) {
+  const [m, setM] = useState(null);
+  useEffect(() => {
+    let live = true;
+    api('/api/mcp').then((x) => live && setM(x), () => {});
+    return () => { live = false; };
+  }, [tick]);
+  let body = '';
+  if (m?.error) body = html`<span style="color:var(--bad)">Not running: ${m.error}</span>`;
+  else if (m && !m.running) body = m.enabled ? 'Starting…' : 'Off.';
+  else if (m) {
     const cmd = `claude mcp add --transport http k8s-buddy ${m.url} --header "Authorization: Bearer <key>"`;
-    el.innerHTML = `<span style="color:var(--ok)">● Running</span> at <code>${esc(m.url)}</code><div class="mcp-cmd"><code>${esc(cmd)}</code><button class="btn sm" id="mcpCmdCopy" type="button">Copy with key</button></div>`;
-    el.querySelector('#mcpCmdCopy').onclick = () => copyCmd(cmd.replace('<key>', view.querySelector('#mcpKey').value.trim()));
+    body = html`<span style="color:var(--ok)">● Running</span> at <code>${m.url}</code><div class="mcp-cmd"><code>${cmd}</code><button class="btn sm" id="mcpCmdCopy" type="button" onClick=${() => copyCmd(cmd.replace('<key>', keyNow()))}>Copy with key</button></div>`;
   }
+  return html`<div id="mcpStatus" class="muted" style="font-size:12px" aria-live="polite">${body}</div>`;
 }
 
 // Settings → Updates: this version, what GitHub said last, and the links.
-async function drawUpdateStatus(again = 0) {
-  const el = view.querySelector('#updStatus');
-  if (!el) return;
-  const u = await api('/api/update').catch(() => null);
-  if (!u || current !== 'settings') return;
+function UpdateStatus() {
+  const [u, setU] = useState(null);
+  const [checking, setChecking] = useState(false);
+  const load = useRef(null);
+  useEffect(() => {
+    let live = true, timer;
+    load.current = (again = 0) => api('/api/update').then((x) => {
+      if (!live) return;
+      setU(x);
+      if (x.checking && again < 10) timer = setTimeout(() => load.current(again + 1), 1500);
+      else setChecking(false);
+    }, () => {});
+    load.current();
+    return () => { live = false; clearTimeout(timer); };
+  }, []);
+  if (!u) return html`<div id="updStatus" class="muted" style="font-size:12px;margin-top:6px" aria-live="polite"></div>`;
   const checked = u.checkedAt ? ` · checked ${ago(u.checkedAt)} ago` : '';
   let line;
-  if (!u.release) line = `You're running ${esc(u.current)}, a build that isn't a release, so it doesn't check.`;
-  else if (u.checking) line = `You're on ${esc(u.current)} · checking…`;
-  else if (u.available) line = `<b style="color:var(--text)">${esc(u.latest)} is out</b> · you're on ${esc(u.current)}${checked}`;
-  else if (u.error) line = `You're on ${esc(u.current)} · last check failed: ${esc(u.error)}${checked}`;
-  else if (u.latest) line = `You're on ${esc(u.current)}, the latest${checked}`;
-  else line = `You're on ${esc(u.current)}${u.enabled ? ' · not checked yet' : ''}`;
-  const btns = [];
-  if (u.release) btns.push('<button class="btn sm" data-upd="check">Check now</button>');
-  if (u.available && u.download) btns.push('<button class="btn sm primary" data-upd="download">Download</button>');
-  if (u.available) btns.push('<button class="btn sm" data-upd="notes">What\'s new</button>');
-  el.innerHTML = `<div>${line}</div>${btns.length ? `<div style="display:flex;gap:8px;margin-top:6px">${btns.join('')}</div>` : ''}`;
-  el.querySelectorAll('[data-upd]').forEach((b) => b.onclick = async () => {
-    if (b.dataset.upd === 'check') {
-      b.disabled = true;
-      await api('/api/update/check', { method: 'POST' }).catch(() => {});
-      setTimeout(() => drawUpdateStatus(1), 1500);
-      return;
-    }
-    await api(`/api/update/open?what=${b.dataset.upd}`, { method: 'POST' }).catch((e) => toast(e.message));
-  });
-  if (u.checking && again < 10) setTimeout(() => drawUpdateStatus(again + 1), 1500);
+  if (!u.release) line = `You're running ${u.current}, a build that isn't a release, so it doesn't check.`;
+  else if (u.checking) line = `You're on ${u.current} · checking…`;
+  else if (u.available) line = html`<b style="color:var(--text)">${u.latest} is out</b> · you're on ${u.current}${checked}`;
+  else if (u.error) line = `You're on ${u.current} · last check failed: ${u.error}${checked}`;
+  else if (u.latest) line = `You're on ${u.current}, the latest${checked}`;
+  else line = `You're on ${u.current}${u.enabled ? ' · not checked yet' : ''}`;
+  const open = (what) => api(`/api/update/open?what=${what}`, { method: 'POST' }).catch((e) => toast(e.message));
+  const check = async () => {
+    setChecking(true);
+    await api('/api/update/check', { method: 'POST' }).catch(() => {});
+    setTimeout(() => load.current(1), 1500);
+  };
+  const btns = [
+    u.release && html`<button class="btn sm" data-upd="check" disabled=${checking} onClick=${check}>Check now</button>`,
+    u.available && u.download && html`<button class="btn sm primary" data-upd="download" onClick=${() => open('download')}>Download</button>`,
+    u.available && html`<button class="btn sm" data-upd="notes" onClick=${() => open('notes')}>What's new</button>`,
+  ].filter(Boolean);
+  return html`<div id="updStatus" class="muted" style="font-size:12px;margin-top:6px" aria-live="polite"><div>${line}</div>${btns.length > 0 && html`<div style="display:flex;gap:8px;margin-top:6px">${btns}</div>`}</div>`;
 }
 
 // ---------- live updates ----------
@@ -1499,18 +1521,16 @@ async function refreshAzure() {
   if (az.login.running) azurePoll = setTimeout(refreshAzure, 2000);
   azureBanner.hidden = !az.needed && !az.login.running && !az.login.error;
   if (azureBanner.hidden) return;
-  if (!az.needed && !az.login.running) {
-    azureBanner.innerHTML = `<span class="banner-ico">⚠️</span><div><b>Azure sign-in didn't finish</b><small>${esc(az.login.error)}</small></div>
-      <button class="btn primary" data-azure-login>Try again</button>`;
-  } else {
-    azureBanner.innerHTML = `<span class="banner-ico">🔑</span>
+  const failed = !az.needed && !az.login.running;
+  mount(azureBanner, failed
+    ? html`<span class="banner-ico">⚠️</span><div><b>Azure sign-in didn't finish</b><small>${az.login.error}</small></div>
+      <button class="btn primary" data-azure-login onClick=${startAzureLogin}>Try again</button>`
+    : html`<span class="banner-ico">🔑</span>
       <div><b>Azure sign-in expired · ${plural(az.clusters.length, 'cluster')} waiting</b>
         <small>${az.login.running ? 'Finish signing in in the browser window that just opened. Clusters reconnect as soon as you are done.'
-          : esc(az.reason || 'kubelogin uses your Azure CLI session, which needs a fresh sign-in.')}
-          ${az.login.error ? `<br><span style="color:var(--bad)">Last attempt: ${esc(az.login.error)}</span>` : ''}</small></div>
-      <button class="btn primary" data-azure-login ${az.login.running ? 'disabled' : ''}>${az.login.running ? '<span class="spinner"></span>Waiting for browser…' : 'Sign in to Azure'}</button>`;
-  }
-  azureBanner.querySelector('[data-azure-login]')?.addEventListener('click', startAzureLogin);
+          : az.reason || 'kubelogin uses your Azure CLI session, which needs a fresh sign-in.'}
+          ${az.login.error && html`<br /><span style="color:var(--bad)">Last attempt: ${az.login.error}</span>`}</small></div>
+      <button class="btn primary" data-azure-login disabled=${!!az.login.running} onClick=${startAzureLogin}>${az.login.running ? html`<span class="spinner"></span>Waiting for browser…` : 'Sign in to Azure'}</button>`);
 }
 
 async function startAzureLogin() {
@@ -1531,7 +1551,18 @@ const onChange = debounce(() => {
   refreshAzure();
   if ((current === 'alerts' || current === 'history') && drawer.hidden) render();
 }, 600);
-stream({ summary: onChange });
+stream({ summary: (sum) => { onChange(); showPairRequest(sum.pairRequest); } });
+
+// A pending pairing request is listed with the other notifications ("Needs a look", Alerts) and
+// counted with them; the summary says when one arrives or ends.
+function showPairRequest(kr) {
+  if ((kr?.id || null) === (pairing.request?.id || null)) return;
+  pairing.request = kr || null;
+  if (current === 'overview') overview();
+  else if (current === 'alerts') alertsView('active');
+  else if (current === 'history') alertsView('all');
+}
+
 setInterval(() => {
   if (document.hidden) return;
   // The resource list keeps updating under an open drawer, so the row you opened and the drawer

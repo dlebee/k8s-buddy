@@ -1,3 +1,4 @@
+import { html, mount, unmount } from '/static/ui.js';
 // The API token arrives once in the page URL: as the token itself in the app's own web views, or
 // as a one-time code (?c=) in a regular browser, swapped here for the token so the token never
 // lands in browser history. Keep it in this tab's session storage, take it out of the address bar,
@@ -53,10 +54,6 @@ export function stream(handlers) {
 
 export const RANK = { info: 0, notice: 1, warning: 2, critical: 3 };
 
-export function esc(s) {
-  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-}
-
 export function ago(ts) {
   if (!ts) return '';
   const s = Math.max(0, (Date.now() - new Date(ts).getTime()) / 1000);
@@ -93,14 +90,9 @@ export function askDialog({ title, text, buttons }) {
   const prev = document.activeElement;
   const m = document.createElement('div');
   m.className = 'ask-modal';
-  m.innerHTML = `<div class="tag-scrim" data-k=""></div>
-    <div class="tag-box ask-box" role="alertdialog" aria-modal="true" aria-labelledby="askT" aria-describedby="askD">
-      <div class="tag-head"><b id="askT">${esc(title)}</b><span class="muted" id="askD">${esc(text)}</span></div>
-      <div class="tag-foot"><span class="spacer"></span>${buttons.map((b) => `<button class="btn sm ${b.kind || ''}" data-k="${esc(b.key)}">${esc(b.label)}</button>`).join('')}</div>
-    </div>`;
   document.body.appendChild(m);
   return new Promise((resolve) => {
-    const done = (k) => { askOpen = null; m.remove(); document.removeEventListener('keydown', key, true); prev?.focus?.(); resolve(k || null); };
+    const done = (k) => { askOpen = null; unmount(m); m.remove(); document.removeEventListener('keydown', key, true); prev?.focus?.(); resolve(k || null); };
     askOpen = done;
     const key = (e) => {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(null); }
@@ -112,7 +104,11 @@ export function askDialog({ title, text, buttons }) {
       }
     };
     document.addEventListener('keydown', key, true);
-    m.querySelectorAll('[data-k]').forEach((b) => b.addEventListener('click', () => done(b.dataset.k)));
+    mount(m, html`<div class="tag-scrim" data-k="" onClick=${() => done(null)}></div>
+      <div class="tag-box ask-box" role="alertdialog" aria-modal="true" aria-labelledby="askT" aria-describedby="askD">
+        <div class="tag-head"><b id="askT">${title}</b><span class="muted" id="askD">${text}</span></div>
+        <div class="tag-foot"><span class="spacer"></span>${buttons.map((b) => html`<button class=${`btn sm ${b.kind || ''}`} data-k=${b.key} onClick=${() => done(b.key)}>${b.label}</button>`)}</div>
+      </div>`);
     (m.querySelector('.btn.primary') || m.querySelector('.btn'))?.focus();
   });
 }

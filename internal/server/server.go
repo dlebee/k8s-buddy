@@ -50,6 +50,7 @@ type Server struct {
 	updates  *update.Checker
 	api      http.Handler // the routes without the token guard, for the MCP server's in-process reads
 	mcp      *mcpServer
+	pairs    pairRequests    // an app's request for the MCP key, see keyrequest.go
 	logs     *logstore.Store // tests only: otherwise the manager's
 
 	codesMu sync.Mutex
@@ -494,6 +495,8 @@ func (s *Server) Handler() http.Handler {
 		s.mgr.StartDoctor()
 		writeJSON(w, s.mgr.DoctorReport())
 	})
+	mux.HandleFunc("POST /api/mcp/pair-request/{id}", s.answerPairRequest)
+	mux.HandleFunc("DELETE /api/mcp/pairs/{id}", s.unpair)
 	mux.HandleFunc("GET /api/settings", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.settings.Get()) })
 	mux.HandleFunc("PUT /api/settings", func(w http.ResponseWriter, r *http.Request) {
 		var in config.Settings
@@ -513,8 +516,13 @@ func (s *Server) Handler() http.Handler {
 			http.Error(w, "The MCP port must be between 1024 and 65535.", http.StatusBadRequest)
 			return
 		}
-		// OOM mutes are changed from Quotas, not from the Settings page: keep the current ones.
-		if err := s.settings.Update(func(st *config.Settings) { in.MutedOOMs = st.MutedOOMs; *st = in }); err != nil {
+		// OOM mutes are changed from Quotas, and paired apps by pairing and Unpair, not by saving the
+		// Settings page: keep the current ones.
+		if err := s.settings.Update(func(st *config.Settings) {
+			in.MutedOOMs = st.MutedOOMs
+			in.MCP.Pairs = st.MCP.Pairs
+			*st = in
+		}); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -742,10 +750,13 @@ type summary struct {
 	alert.Summary
 	NudgeLevel string        `json:"nudgeLevel"`
 	ShowBubble bool          `json:"showBubble"`
+	BuddyScale float64       `json:"buddyScale"` // the floating buddy's size (Settings → Buddy)
 	Latest     []alert.Alert `json:"latest"`
 	Doctor     doctorSummary `json:"doctor"`
 	Update     updateSummary `json:"update"`
 	Version    string        `json:"version"` // this build, shown in the panel and the overview
+	// PairRequest is an app's pairing request waiting for an answer, shown as a card to approve or deny.
+	PairRequest *PairRequest `json:"pairRequest,omitempty"`
 }
 
 // updateSummary says whether a newer release is out, for the buddy's update badge.
@@ -769,13 +780,15 @@ type doctorSummary struct {
 func (s *Server) summary() summary {
 	st := s.settings.Get()
 	return summary{
-		Summary:    s.store.Summary(),
-		NudgeLevel: st.NudgeLevel,
-		ShowBubble: st.ShowBubble,
-		Latest:     s.store.List(alert.Query{Limit: 3}),
-		Doctor:     s.doctorSummary(),
-		Update:     s.updateSummary(),
-		Version:    s.version(),
+		Summary:     s.alertSummary(),
+		NudgeLevel:  st.NudgeLevel,
+		ShowBubble:  st.ShowBubble,
+		BuddyScale:  config.BuddyScales[st.BuddySize],
+		Latest:      s.store.List(alert.Query{Limit: 3}),
+		Doctor:      s.doctorSummary(),
+		Update:      s.updateSummary(),
+		Version:     s.version(),
+		PairRequest: s.pairRequestForPage(),
 	}
 }
 

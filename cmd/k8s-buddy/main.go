@@ -153,6 +153,7 @@ func run(log *slog.Logger, headless, openOverview bool, kubeconfig, dataDir stri
 		OverviewURL:        srv.URL("overview"),
 		BrowserOverviewURL: func() string { return srv.BrowserURL("overview") },
 		ShowCharacter:      initial.ShowCharacter,
+		CharacterScale:     config.BuddyScales[initial.BuddySize],
 		Inspectable:        version == "dev",
 		OnQuit:             quit,
 		OnCharacterVisible: func(v bool) {
@@ -162,6 +163,7 @@ func run(log *slog.Logger, headless, openOverview bool, kubeconfig, dataDir stri
 	}, headless)
 	srv.SetActions(driver)
 	driver.SetAppSwitcher(initial.AppSwitcher)
+	driver.SetCharacterSize(config.BuddyScales[initial.BuddySize])
 
 	var lastShow, lastUpdateCheck atomic.Bool
 	lastShow.Store(initial.ShowCharacter)
@@ -175,6 +177,7 @@ func run(log *slog.Logger, headless, openOverview bool, kubeconfig, dataDir stri
 			driver.SetCharacterVisible(s.ShowCharacter)
 		}
 		driver.SetAppSwitcher(s.AppSwitcher)
+		driver.SetCharacterSize(config.BuddyScales[s.BuddySize])
 	})
 
 	go mgr.Run(ctx)
@@ -209,7 +212,7 @@ func run(log *slog.Logger, headless, openOverview bool, kubeconfig, dataDir stri
 		}()
 	}
 	go store.Maintain(ctx, historyPath, func(err error) { log.Warn("save history", "err", err) })
-	go updateTray(ctx, store, mgr, driver)
+	go updateTray(ctx, store, mgr, driver, srv.PairPending)
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
@@ -230,12 +233,18 @@ func run(log *slog.Logger, headless, openOverview bool, kubeconfig, dataDir stri
 	return nil
 }
 
-func updateTray(ctx context.Context, store *alert.Store, mgr *monitor.Manager, d ui.Driver) {
+// updateTray keeps the menu bar count current. An app waiting to pair (pairPending) counts like an
+// open alert, so the request is noticed from the menu bar too.
+func updateTray(ctx context.Context, store *alert.Store, mgr *monitor.Manager, d ui.Driver, pairPending func() bool) {
 	ch, unsub := store.Subscribe()
 	defer unsub()
 	last := ""
 	refresh := func() {
 		s := store.Summary()
+		if pairPending() {
+			s.Nudgeable++
+			s.Pending++
+		}
 		title := "⎈"
 		if s.Nudgeable > 0 {
 			title = fmt.Sprintf("⎈ %d", s.Nudgeable)

@@ -53,6 +53,10 @@ nav .count:empty { display: none; }
 
 /* layout */
 main { flex: 1; overflow: auto; padding: 26px 32px 60px; min-width: 0; }
+/* A Preact screen's root: lays out as if its content sat directly in the view. */
+.ui-screen { display: contents; }
+/* DOM that a non-Preact helper builds inside a Preact screen (the shared pickers). */
+.ui-island { display: contents; }
 .page-head { display: flex; align-items: flex-end; gap: 16px; margin-bottom: 20px; flex-wrap: wrap; }
 .page-head h1 { margin: 0; font-size: 22px; letter-spacing: -.01em; }
 .page-head p { margin: 2px 0 0; color: var(--muted); }

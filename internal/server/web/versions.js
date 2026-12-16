@@ -1,7 +1,8 @@
 // Kubernetes version context: how far a version is from the newest minor, the "newest − 1" line
 // managed platforms default to, and its own patch / end-of-life status. Shown in an instant hover
 // card (not the browser's slow native tooltip) and inline in the node drawer.
-import { api, esc } from '/static/common.js';
+import { api } from '/static/common.js';
+import { html, mount } from '/static/ui.js';
 
 let releases = [];
 let loading = null;
@@ -37,35 +38,35 @@ export function versionInfo(ver) {
   return { ver, minor: v.minor, behind, tone, latest, prev, patch, eol };
 }
 
-// versionCardHTML is the card body: used by the hover card and inline in the node drawer.
-export function versionCardHTML(ver) {
+// VersionCard is the card body: used by the hover card and inline in the node drawer.
+export function VersionCard({ ver }) {
   const i = versionInfo(ver);
-  if (!i) return `<div class="kv-card"><b>${esc(ver || '–')}</b><div class="muted">No Kubernetes release data yet.</div></div>`;
-  const row = (label, value, tone = '') => `<div class="kv-row ${tone}"><span>${label}</span><span>${value}</span></div>`;
+  if (!i) return html`<div class="kv-card"><b>${ver || '–'}</b><div class="muted">No Kubernetes release data yet.</div></div>`;
+  const row = (label, value, tone = '') => html`<div class="kv-row ${tone}"><span>${label}</span><span>${value}</span></div>`;
   const behindTxt = i.behind === 0 ? 'on the newest minor' : `${i.behind} minor version${i.behind === 1 ? '' : 's'} behind`;
-  return `<div class="kv-card">
-    <div class="kv-head"><b>${esc(i.ver)}</b><span class="kv-pill ${i.tone}">${esc(behindTxt)}</span></div>
-    ${row('Newest', `<b>${esc(i.latest.minor)}</b> <span class="muted">patch ${esc(i.latest.latestPatch)}${i.latest.released ? ` · ${fmtDate(i.latest.released)}` : ''}</span>`)}
-    ${i.prev ? row('Newest − 1', `<b>${esc(i.prev.minor)}</b> <span class="muted">patch ${esc(i.prev.latestPatch)} · generally supported by providers</span>`) : ''}
-    ${i.patch ? row(`Your ${esc(i.minor)}`, i.patch.behind ? `patch <b>${esc(i.patch.latest)}</b> available <span class="muted">(${i.patch.behind} behind)</span>` : 'on the latest patch', i.patch.behind ? 'warn' : '') : row(`Your ${esc(i.minor)}`, '<span class="muted">no upstream data</span>')}
-    ${i.eol ? row('End of life', i.eol.past ? `<b>passed</b> on ${esc(i.eol.date)}` : `${esc(i.eol.date)} <span class="muted">(${i.eol.months <= 1 ? 'within a month' : `in ${i.eol.months} months`})</span>`, i.eol.past || i.eol.urgent ? 'bad' : i.eol.soon ? 'warn' : '') : ''}
+  return html`<div class="kv-card">
+    <div class="kv-head"><b>${i.ver}</b><span class="kv-pill ${i.tone}">${behindTxt}</span></div>
+    ${row('Newest', html`<b>${i.latest.minor}</b> <span class="muted">patch ${i.latest.latestPatch}${i.latest.released ? ` · ${fmtDate(i.latest.released)}` : ''}</span>`)}
+    ${i.prev ? row('Newest − 1', html`<b>${i.prev.minor}</b> <span class="muted">patch ${i.prev.latestPatch} · generally supported by providers</span>`) : null}
+    ${i.patch ? row(`Your ${i.minor}`, i.patch.behind ? html`patch <b>${i.patch.latest}</b> available <span class="muted">(${i.patch.behind} behind)</span>` : 'on the latest patch', i.patch.behind ? 'warn' : '') : row(`Your ${i.minor}`, html`<span class="muted">no upstream data</span>`)}
+    ${i.eol ? row('End of life', i.eol.past ? html`<b>passed</b> on ${i.eol.date}` : html`${i.eol.date} <span class="muted">(${i.eol.months <= 1 ? 'within a month' : `in ${i.eol.months} months`})</span>`, i.eol.past || i.eol.urgent ? 'bad' : i.eol.soon ? 'warn' : '') : null}
     <div class="kv-note">Kubernetes has no LTS: each minor gets ~14 months of upstream patches; managed platforms may support longer.</div>
   </div>`;
 }
 
-// verSpan renders a version that shows the card on hover.
-export function verSpan(v, extra = '') {
-  if (!v) return `<span class="ver ${extra}"></span>`;
+// ver renders a version that shows the card on hover.
+export function ver(v, extra = '') {
+  if (!v) return html`<span class="ver ${extra}"></span>`;
   const i = versionInfo(v);
-  if (!i) return `<span class="ver ${extra}">${esc(v)}</span>`;
-  return `<span class="ver k8sv ${i.tone} ${extra}" data-k8sv="${esc(v)}" tabindex="0">${esc(v)}${i.behind >= 2 ? ` <small>−${i.behind}</small>` : ''}</span>`;
+  if (!i) return html`<span class="ver ${extra}">${v}</span>`;
+  return html`<span class="ver k8sv ${i.tone} ${extra}" data-k8sv=${v} tabindex="0">${v}${i.behind >= 2 ? html` <small>−${i.behind}</small>` : null}</span>`;
 }
 
 // One floating card for the whole page, shown immediately on hover or focus.
 let card = null;
 function show(el) {
   if (!card) { card = document.createElement('div'); card.className = 'kv-pop'; document.body.appendChild(card); }
-  card.innerHTML = versionCardHTML(el.dataset.k8sv);
+  mount(card, html`<${VersionCard} ver=${el.dataset.k8sv} />`);
   card.style.display = 'block';
   const r = el.getBoundingClientRect(), c = card.getBoundingClientRect();
   let x = Math.min(r.left, innerWidth - c.width - 8), y = r.bottom + 6;
