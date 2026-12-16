@@ -52,6 +52,9 @@ type Settings struct {
 	AppSwitcher string `json:"appSwitcher"`
 	// BuddySize is how big the floating buddy is: "large" (default), "medium" or "small".
 	BuddySize string `json:"buddySize"`
+	// DisplaySize zooms the whole app (overview, panel, drawers; not the buddy), in percent: one of
+	// DisplaySizes (0 = 100).
+	DisplaySize int `json:"displaySize,omitempty"`
 	// MCP is the optional local MCP server that lets AI tools read what k8s-buddy knows.
 	MCP MCP `json:"mcp"`
 	// LogCollection keeps the logs of chosen namespaces on this computer. Off unless turned on.
@@ -154,6 +157,9 @@ func NewMCPKey() string {
 	return hex.EncodeToString(b[:])
 }
 
+// DisplaySizes are the choices for Settings → Appearance → Display size, in percent.
+var DisplaySizes = []int{67, 75, 80, 90, 100, 110, 125, 150, 175, 200}
+
 // BuddyScales is the floating buddy's size for each BuddySize, as a share of its full size.
 var BuddyScales = map[string]float64{"large": 1, "medium": 0.75, "small": 0.5}
 
@@ -240,6 +246,9 @@ func (s *Settings) normalize() {
 	l.Namespaces = nss
 	if _, ok := BuddyScales[s.BuddySize]; !ok {
 		s.BuddySize = "large"
+	}
+	if s.DisplaySize == 100 || !slices.Contains(DisplaySizes, s.DisplaySize) {
+		s.DisplaySize = 0
 	}
 	if s.AppSwitcher != "open" && s.AppSwitcher != "always" {
 		s.AppSwitcher = "menubar"

@@ -112,3 +112,22 @@ export function askDialog({ title, text, buttons }) {
     (m.querySelector('.btn.primary') || m.querySelector('.btn'))?.focus();
   });
 }
+
+// Display size (Settings → Appearance): makes the overview, its drawers and the panel smaller or
+// larger. In the app's own windows the web view zooms (window.buddyNative; crisp text, and the
+// app sizes its windows for it); in a browser the page zooms itself with CSS, and whatever is
+// placed at mouse or element coordinates divides by cssZoom().
+export const DISPLAY_SIZES = [67, 75, 80, 90, 100, 110, 125, 150, 175, 200];
+// On Windows the pages show 12% larger at 100%: they are sized for macOS (13.5px text in SF Pro),
+// which reads small at Windows' 96 dpi. The app's web views do it natively, a browser with CSS.
+const onWindows = /^win/i.test(navigator.userAgentData?.platform || navigator.platform || '');
+export function applyDisplaySize(pct) {
+  const p = DISPLAY_SIZES.includes(pct) ? pct : 100;
+  window.buddyDisplaySize = p;
+  if (window.buddyNative) return;
+  const z = (p / 100) * (onWindows ? 1.12 : 1);
+  document.documentElement.style.zoom = z === 1 ? '' : String(z);
+  window.buddyCssZoom = z;
+}
+// cssZoom is the page's own CSS zoom (1 in the app's windows): screen pixels in, page pixels out.
+export const cssZoom = () => window.buddyCssZoom || 1;

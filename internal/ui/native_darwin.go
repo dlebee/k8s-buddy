@@ -85,6 +85,9 @@ func (n *native) SetAppSwitcher(mode string) {
 
 func (n *native) SetCharacterSize(scale float64) { C.buddy_set_character_size(C.double(scale)) }
 
+// SetDisplaySize zooms the overview's and the panel's web views (percent; 0 is 100).
+func (n *native) SetDisplaySize(percent int) { C.buddy_set_zoom(C.double(zoomOf(percent))) }
+
 //export goBuddyWillTerminate
 func goBuddyWillTerminate() {
 	if active != nil && active.o.OnQuit != nil {

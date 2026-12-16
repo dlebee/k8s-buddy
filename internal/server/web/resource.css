@@ -90,7 +90,7 @@
 .rv-port > :last-child { justify-self: end; }
 .rv-port-name { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
 .rv-port-box { display: inline-flex; flex-direction: column; align-items: center; min-width: 60px; padding: 3px 10px; border-radius: 8px; font: 600 13px/1.25 var(--mono); border: 1px solid var(--border); background: var(--surface); }
-.rv-port-box small { font: 500 10px/1.2 -apple-system, sans-serif; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+.rv-port-box small { font: 500 10px/1.2 -apple-system, "Segoe UI", sans-serif; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
 .rv-port-box.svc { background: var(--accent-soft); border-color: transparent; color: var(--accent); }
 .rv-port-box.node { border-style: dashed; }
 .rv-arrow { position: relative; height: 2px; background: var(--faint); min-width: 22px; border-radius: 1px; }
@@ -113,7 +113,7 @@
 .rv-backend { display: inline-flex; gap: 2px; align-items: baseline; padding: 3px 10px; border-radius: 8px; font: 600 12px var(--mono); background: var(--accent-soft); color: var(--accent); }
 .rv-backend small { font-weight: 500; opacity: .8; }
 .rv-backend.bad { background: var(--bad-soft); color: var(--bad); }
-.rv-backend b { font: 700 10px -apple-system, sans-serif; text-transform: uppercase; margin-left: 6px; }
+.rv-backend b { font: 700 10px -apple-system, "Segoe UI", sans-serif; text-transform: uppercase; margin-left: 6px; }
 
 /* volumes */
 .rv-disk { display: flex; gap: 12px; align-items: center; }
@@ -173,7 +173,7 @@ a.rv-node-box:hover { border-color: var(--accent); text-decoration: none !import
 .rv-menu > button { display: flex; justify-content: space-between; gap: 12px; width: 100%; padding: 7px 9px; border: 0; background: none; border-radius: 7px; cursor: pointer; text-align: left; font-family: var(--mono); font-size: 12.5px; }
 .rv-menu > button:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); }
 .rv-menu > button:disabled { opacity: .5; cursor: default; }
-.rv-menu > button small { color: var(--muted); font-family: -apple-system, sans-serif; white-space: nowrap; }
+.rv-menu > button small { color: var(--muted); font-family: -apple-system, "Segoe UI", sans-serif; white-space: nowrap; }
 .rv-menu-custom { display: flex; gap: 6px; padding: 6px 4px 3px; border-top: 1px solid var(--border); margin-top: 4px; }
 .rv-menu-custom input { flex: 1; min-width: 0; height: 28px; padding: 0 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-2); }
 
@@ -285,7 +285,7 @@ body.has-forwards .drawer-body { padding-bottom: 70px; }
 .uc-chart .grid { stroke: var(--border); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .uc-chart .req { stroke: var(--muted); stroke-dasharray: 4 3; stroke-width: 1; vector-effect: non-scaling-stroke; }
 .uc-chart .lim { stroke: var(--bad); stroke-width: 1; vector-effect: non-scaling-stroke; }
-.uc-chart text { font: 10px -apple-system, sans-serif; }
+.uc-chart text { font: 10px -apple-system, "Segoe UI", sans-serif; }
 .uc-chart text.ax { fill: var(--faint); }
 .uc-chart text.lbl.req { fill: var(--muted); stroke: none; }
 .uc-chart text.lbl.lim { fill: var(--bad); stroke: none; }

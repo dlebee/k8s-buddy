@@ -154,3 +154,13 @@ func TestBuddySizeNormalized(t *testing.T) {
 		}
 	}
 }
+
+func TestDisplaySizeNormalized(t *testing.T) {
+	for in, want := range map[int]int{0: 0, 100: 0, 67: 67, 80: 80, 200: 200, 85: 0, 300: 0, -5: 0} {
+		s := Settings{DisplaySize: in}
+		s.normalize()
+		if s.DisplaySize != want {
+			t.Errorf("DisplaySize %d: got %d, want %d", in, s.DisplaySize, want)
+		}
+	}
+}

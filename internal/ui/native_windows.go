@@ -275,6 +275,7 @@ type winDriver struct {
 	overviewOpen          bool
 	charVisible           bool
 	charScale             float64
+	zoom                  float64 // the overview's and the panel's page zoom: Display size × winBase
 	panelAutoHiddenAt     time.Time
 	dragging              bool
 	dragOffset            point // the cursor's place in the buddy's window while it's dragged
@@ -320,7 +321,7 @@ func newNative(o Options) Driver {
 	if scale <= 0 || scale > 1 {
 		scale = 1
 	}
-	active = &winDriver{o: o, dataDir: dir, charScale: scale}
+	active = &winDriver{o: o, dataDir: dir, charScale: scale, zoom: winBase}
 	return active
 }
 
@@ -552,8 +553,13 @@ func (d *winDriver) makeView(slot *view, hwnd uintptr, u string, transparent boo
 		if m == "painted" {
 			// The page's first frame after it became visible.
 			if slot.hwnd == d.overview.hwnd && !d.overviewShownAt.IsZero() && time.Since(d.overviewShownAt) < 10*time.Second {
-				d.o.Log.Info("overview painted", "sinceShown", time.Since(d.overviewShownAt).Round(time.Millisecond),
-					"sinceClick", time.Since(d.clickAt).Round(time.Millisecond))
+				args := []any{"sinceShown", time.Since(d.overviewShownAt).Round(time.Millisecond)}
+				// Only when a buddy click opened it: without one, clickAt is zero and the time
+				// since it overflows.
+				if since := time.Since(d.clickAt); since < 15*time.Second {
+					args = append(args, "sinceClick", since.Round(time.Millisecond))
+				}
+				d.o.Log.Info("overview painted", args...)
 			}
 			return
 		}
@@ -585,7 +591,7 @@ func (d *winDriver) makeView(slot *view, hwnd uintptr, u string, transparent boo
 	c.Embed(hwnd)
 	d.o.Log.Info("web view ready", "page", ps.name, "took", time.Since(start).Round(time.Millisecond))
 	if ctl3 := c.GetController().GetICoreWebView2Controller3(); ctl3 != nil {
-		_ = ctl3.PutRasterizationScale(dpiScale(hwnd))
+		setRasterScale(ctl3, dpiScale(hwnd))
 	}
 	if transparent {
 		c.SetBackgroundColour(0, 0, 0, 0)
@@ -619,6 +625,13 @@ func (d *winDriver) makeView(slot *view, hwnd uintptr, u string, transparent boo
 				d.o.Log.Info("page loaded", "page", ps.name, "took", time.Since(ps.navAt).Round(time.Millisecond))
 			}
 			ps.loaded, ps.tries = true, 0
+			if !floatArgs && (hwnd == d.panel.hwnd || hwnd == d.overview.hwnd) {
+				d.post(func() { // the page's CSS zoom (zoomWeb) went with the page it replaced
+					if current() {
+						zoomWeb(c, d.zoom)
+					}
+				})
+			}
 		case status == webErrorOperationCanceled:
 			// Stopped on purpose (a link out of the app, or a newer navigation): nothing to fix.
 		default:
@@ -667,6 +680,11 @@ func (d *winDriver) makeView(slot *view, hwnd uintptr, u string, transparent boo
 		}
 	}
 	c.Init(pingScript)
+	// Pages here are zoomed by the web view (Display size), so they don't zoom themselves with CSS.
+	c.Init("window.buddyNative = true;")
+	if hwnd == d.panel.hwnd || hwnd == d.overview.hwnd {
+		zoomWeb(c, d.zoom) // the buddy keeps its own size (Settings → Alerts & buddy)
+	}
 	if script != "" {
 		c.Init(script)
 	}
@@ -835,10 +853,47 @@ func evalWeb(c *edge.Chromium, js string) {
 	}
 }
 
+// zoomWeb zooms c's page by z (Display size). Where a double can't be passed to WebView2
+// (floatArgs, ARM64) the page is zoomed with CSS instead, as in a browser: window.buddyCssZoom
+// tells its popovers and resize handles (see cssZoom in web/common.js). A CSS zoom goes with the
+// page, so it is set again whenever the page loads (makeView).
+func zoomWeb(c *edge.Chromium, z float64) {
+	if floatArgs {
+		if ctl := c.GetController(); ctl != nil {
+			_ = ctl.PutZoomFactor(z)
+		}
+		return
+	}
+	css := strconv.FormatFloat(z, 'f', -1, 64)
+	if z == 1 {
+		css = ""
+	}
+	evalWeb(c, fmt.Sprintf("document.documentElement.style.zoom = %q; window.buddyCssZoom = %s;", css, strconv.FormatFloat(z, 'f', -1, 64)))
+}
+
 func focusWeb(c *edge.Chromium) {
 	if ctl := c.GetController(); ctl != nil {
 		_ = ctl.MoveFocus(edge.COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)
 	}
+}
+
+// setRasterScale sets the web view's scale to the screen's. Where a double can't be passed
+// (floatArgs, ARM64), WebView2 is told to follow the monitor's scale itself instead.
+func setRasterScale(ctl3 *edge.ICoreWebView2Controller3, scale float64) {
+	if floatArgs {
+		_ = ctl3.PutRasterizationScale(scale)
+		return
+	}
+	_ = ctl3.PutShouldDetectMonitorScaleChanges(true)
+}
+
+// putBounds is ICoreWebView2Controller::put_Bounds, whose RECT goes by value: how depends on the
+// processor (putBoundsArgs). The binding's own PutBounds passes a pointer everywhere, which is only
+// right on x64; on ARM64 the web view got bounds like -32768,0 65535x0 and showed nothing. Errors
+// are ignored, as for the other calls here.
+func putBounds(ctl *edge.ICoreWebView2Controller, r *rect) {
+	const slotPutBounds = 6 // IUnknown 0-2, get_IsVisible, put_IsVisible, get_Bounds, put_Bounds
+	comCall(uintptr(unsafe.Pointer(ctl)), slotPutBounds, putBoundsArgs(r)...)
 }
 
 // resizeWeb makes c fill hwnd's client area.
@@ -851,7 +906,7 @@ func resizeWeb(c *edge.Chromium, hwnd uintptr) {
 	if ok, _, _ := pGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&r))); ok == 0 {
 		return
 	}
-	_ = ctl.PutBounds(edge.Rect{Left: r.Left, Top: r.Top, Right: r.Right, Bottom: r.Bottom})
+	putBounds(ctl, &r)
 }
 
 // showView makes sure v's web view is visible and fills its window. It is called on every show
@@ -1094,7 +1149,7 @@ func (d *winDriver) createPanel() {
 	hwnd := createWindow(wsExTopmost|wsExToolWindow|wsExNoRedirBitmap, "K8sBuddyPopup", "k8s-buddy",
 		wsPopup|wsClipChildren, 0, 0, panelW, panelH, d.inst)
 	d.panel.hwnd = hwnd
-	s := dpiScale(hwnd)
+	s := dpiScale(hwnd) * d.zoom // the page inside is zoomed by Display size: the window follows
 	setPos(hwnd, 0, 0, int32(panelW*s), int32(panelH*s), swpNoMove)
 	d.makeView(&d.panel, hwnd, d.o.PanelURL, true, "", nil)
 }
@@ -1104,7 +1159,8 @@ func (d *winDriver) createPanel() {
 func (d *winDriver) positionPanel(fromTray bool) {
 	hwnd := d.panel.hwnd
 	s := dpiScale(hwnd)
-	w, h := int32(panelW*s), int32(panelH*s)
+	// The page inside is zoomed by Display size: the window grows with it, so it isn't cut off.
+	w, h := int32(panelW*s*d.zoom), int32(panelH*s*d.zoom)
 	var x, y int32
 	var wa rect
 	if fromTray || !d.charVisible {
@@ -1131,6 +1187,7 @@ func (d *winDriver) positionPanel(fromTray bool) {
 		}
 		y = hit.Bottom - h
 	}
+	w, h = min(w, wa.w()), min(h, wa.h()) // at a large Display size, never bigger than the screen
 	x = clamp(x, wa.Left, wa.Right-w)
 	y = clamp(y, wa.Top, wa.Bottom-h)
 	pSetWindowPos.Call(hwnd, hwndTopmost, uintptr(x), uintptr(y), uintptr(w), uintptr(h), swpNoActivate)
@@ -1145,6 +1202,7 @@ func (d *winDriver) togglePanel(fromTray bool) {
 	if time.Since(d.panelAutoHiddenAt) < 300*time.Millisecond {
 		return
 	}
+	d.panelFromTray = fromTray
 	d.positionPanel(fromTray)
 	pShowWindow.Call(d.panel.hwnd, swShow)
 	pSetForegroundWindow.Call(d.panel.hwnd)
@@ -1339,7 +1397,7 @@ func wndProc(hwnd, m, wp, lp uintptr) uintptr {
 		for _, v := range []view{d.overview, d.panel, d.char} {
 			if v.hwnd == hwnd && v.web != nil {
 				if ctl3 := v.web.GetController().GetICoreWebView2Controller3(); ctl3 != nil {
-					_ = ctl3.PutRasterizationScale(float64(wp&0xFFFF) / 96)
+					setRasterScale(ctl3, float64(wp&0xFFFF)/96)
 				}
 			}
 		}
@@ -1456,6 +1514,29 @@ func (d *winDriver) SetCharacterVisible(v bool) {
 // SetAppSwitcher has nothing to switch on Windows: the overview window has a taskbar button
 // while it is open, and the tray icon is always there (Settings → Buddy is a macOS choice).
 func (d *winDriver) SetAppSwitcher(string) {}
+
+// winBase is how much larger Windows shows the pages at Display size 100%: they are sized for
+// macOS (13.5px text in SF Pro), which reads small at Windows' 96 dpi in Segoe UI.
+const winBase = 1.12
+
+// SetDisplaySize zooms the overview's and the panel's pages (percent; 0 is 100), times winBase.
+func (d *winDriver) SetDisplaySize(percent int) {
+	z := zoomOf(percent) * winBase
+	d.post(func() {
+		if z == d.zoom {
+			return
+		}
+		d.zoom = z
+		for _, v := range []view{d.overview, d.panel} {
+			if v.web != nil {
+				zoomWeb(v.web, z)
+			}
+		}
+		if visible(d.panel.hwnd) {
+			d.positionPanel(d.panelFromTray) // the panel's window grows or shrinks with its page
+		}
+	})
+}
 
 // SetCharacterSize sets the buddy's size, as a share of its full size (1, 0.75, 0.5).
 func (d *winDriver) SetCharacterSize(scale float64) {

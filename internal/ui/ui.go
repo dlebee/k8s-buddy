@@ -41,6 +41,9 @@ type Driver interface {
 	SetAppSwitcher(mode string)
 	// SetCharacterSize sets the floating buddy's size, as a share of its full size (1, 0.75, 0.5).
 	SetCharacterSize(scale float64)
+	// SetDisplaySize zooms the overview and the panel (Settings → Appearance → Display size, in
+	// percent; 0 is 100). The buddy keeps its own size.
+	SetDisplaySize(percent int)
 	Quit()
 }
 
@@ -91,6 +94,15 @@ func (h *headless) HidePanel()               {}
 func (h *headless) SetCharacterVisible(bool) {}
 func (h *headless) SetAppSwitcher(string)    {}
 func (h *headless) SetCharacterSize(float64) {}
+func (h *headless) SetDisplaySize(int)       {} // the page zooms itself in a browser
+
+// zoomOf turns a display size in percent into a zoom factor (1 when unset or odd).
+func zoomOf(percent int) float64 {
+	if percent < 50 || percent > 200 {
+		return 1
+	}
+	return float64(percent) / 100
+}
 
 func (h *headless) ShowOverview(tab string) {
 	u := h.o.OverviewURL
