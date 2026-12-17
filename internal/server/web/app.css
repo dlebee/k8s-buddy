@@ -175,7 +175,10 @@ mark.cs-hit.on { background: var(--warn); color: #fff; }
 .check .finding { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; padding: 10px 16px; border-top: 1px solid var(--border); }
 .check .finding .what { font-weight: 550; }
 .check .finding .msg { color: var(--muted); font-size: 12.5px; grid-column: 1; word-break: break-word; }
-.check .finding .act { grid-row: 1 / span 2; grid-column: 2; align-self: center; }
+.check .finding .act { grid-row: 1 / span 3; grid-column: 2; align-self: center; display: flex; gap: 6px; }
+.ack-box .ack-body { display: flex; flex-direction: column; gap: 10px; padding: 0 16px 14px; }
+.ack-box .ack-days { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.eyebrow .ack-acts { display: inline-flex; gap: 6px; margin-left: 8px; }
 .spinner { width: 14px; height: 14px; border: 2px solid rgba(255,255,255,.4); border-top-color: #fff; border-radius: 50%; display: inline-block; animation: spin .8s linear infinite; vertical-align: -2px; margin-right: 6px; }
 @keyframes spin { to { transform: rotate(360deg) } }
 

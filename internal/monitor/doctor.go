@@ -66,16 +66,18 @@ func (f Finding) key() string {
 }
 
 type DoctorReport struct {
-	Running    bool              `json:"running"`
-	Scheduled  bool              `json:"scheduled"`       // started by the schedule, not by the user
-	NextAt     time.Time         `json:"nextAt,omitzero"` // next scheduled checkup (zero: schedule off)
-	StartedAt  time.Time         `json:"startedAt,omitzero"`
-	FinishedAt time.Time         `json:"finishedAt,omitzero"`
-	Clusters   []string          `json:"clusters"`
-	Checks     []DoctorCheck     `json:"checks"`
-	Findings   []Finding         `json:"findings"`
-	Resolved   []Finding         `json:"resolved"` // gone since an earlier checkup, newest first, kept a while
-	Errors     map[string]string `json:"errors"`
+	Running    bool          `json:"running"`
+	Scheduled  bool          `json:"scheduled"`       // started by the schedule, not by the user
+	NextAt     time.Time     `json:"nextAt,omitzero"` // next scheduled checkup (zero: schedule off)
+	StartedAt  time.Time     `json:"startedAt,omitzero"`
+	FinishedAt time.Time     `json:"finishedAt,omitzero"`
+	Clusters   []string      `json:"clusters"`
+	Checks     []DoctorCheck `json:"checks"`
+	Findings   []Finding     `json:"findings"`
+	Resolved   []Finding     `json:"resolved"` // gone since an earlier checkup, newest first, kept a while
+	// Acknowledged are the findings the user ignored or snoozed: not in Findings, not counted.
+	Acknowledged []AckedFinding    `json:"acknowledged"`
+	Errors       map[string]string `json:"errors"`
 }
 
 type doctor struct {
@@ -152,7 +154,7 @@ func (m *Manager) LastDoctor() DoctorReport {
 	r := m.doc.done
 	r.Running = m.doc.report.Running
 	r.NextAt = m.nextDoctor(m.doc.report)
-	return r
+	return m.withAcks(r, r.Findings)
 }
 
 func (m *Manager) DoctorReport() DoctorReport {
@@ -167,7 +169,7 @@ func (m *Manager) DoctorReport() DoctorReport {
 	if r.Resolved == nil {
 		r.Resolved = []Finding{}
 	}
-	return r
+	return m.withAcks(r, m.doc.done.Findings)
 }
 
 // StartDoctor runs a one-off checkup across connected clusters in the background.
@@ -202,6 +204,7 @@ func (m *Manager) doctorLoop(ctx context.Context) {
 			return
 		case <-t.C:
 		}
+		m.expireDoctorSnoozes(time.Now())
 		r := m.DoctorReport()
 		if !r.Running && !r.NextAt.IsZero() && !time.Now().Before(r.NextAt) {
 			m.startDoctor(true)
