@@ -114,6 +114,35 @@ func TestDoctorAckEndpoints(t *testing.T) {
 		t.Fatalf("summary: %+v", d)
 	}
 
+	if byName["data"].State != "ignored" || byName["web"].State != "snoozed" {
+		t.Fatalf("states: %q %q", byName["data"].State, byName["web"].State)
+	}
+
+	// The list on its own (the MCP list_acknowledged_findings tool), filtered by state and cluster.
+	list := func(q string) []monitor.AckedFinding {
+		var out struct{ Acknowledged []monitor.AckedFinding }
+		w := call(t, s, h, "GET", "/api/doctor/ignored"+q, "")
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &out) != nil {
+			t.Fatalf("%s: %d %s", q, w.Code, w.Body)
+		}
+		return out.Acknowledged
+	}
+	if l := list(""); len(l) != 2 {
+		t.Fatalf("all: %+v", l)
+	}
+	if l := list("?state=snoozed"); len(l) != 1 || l[0].Name != "web" || l[0].Ack.Until.IsZero() {
+		t.Fatalf("snoozed: %+v", l)
+	}
+	if l := list("?state=ignored&cluster=a"); len(l) != 1 || l[0].Ack.Note != "kept for fast scale-up" {
+		t.Fatalf("ignored: %+v", l)
+	}
+	if l := list("?cluster=b"); len(l) != 0 {
+		t.Fatalf("other cluster: %+v", l)
+	}
+	if w := call(t, s, h, "GET", "/api/doctor/ignored?state=muted", ""); w.Code != http.StatusBadRequest {
+		t.Fatalf("bad state: %d", w.Code)
+	}
+
 	// Saving the Settings page (with what it loaded before) doesn't drop them.
 	set := call(t, s, h, "GET", "/api/settings", "").Body.String()
 	var in map[string]any

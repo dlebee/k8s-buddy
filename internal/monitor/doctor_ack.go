@@ -16,6 +16,16 @@ type AckedFinding struct {
 	// Found is false when the latest checkup no longer finds it (the object is gone or fixed);
 	// the finding's fields then come from the acknowledgement.
 	Found bool `json:"found"`
+	// State is "ignored" (for good) or "snoozed" (until Ack.Until).
+	State string `json:"state"`
+}
+
+// ackState is how a finding was acknowledged: "ignored" or "snoozed".
+func ackState(a config.DoctorAck) string {
+	if a.Until.IsZero() {
+		return "ignored"
+	}
+	return "snoozed"
 }
 
 // AckKey is the Settings.DoctorAcks key of the finding (false when it can't be acknowledged).
@@ -38,13 +48,13 @@ func splitAcked(findings []Finding, acks map[string]config.DoctorAck, now time.T
 			continue
 		}
 		seen[k] = true
-		acked = append(acked, AckedFinding{Finding: f, Ack: a, Found: true})
+		acked = append(acked, AckedFinding{Finding: f, Ack: a, Found: true, State: ackState(a)})
 	}
 	for k, a := range acks {
 		if seen[k] || !a.Active(now) || excluded(a.Cluster) {
 			continue
 		}
-		acked = append(acked, AckedFinding{Finding: Finding{Cluster: a.Cluster, Check: a.Check, Kind: a.Kind, Namespace: a.Namespace, Name: a.Name, Message: a.Message}, Ack: a})
+		acked = append(acked, AckedFinding{Finding: Finding{Cluster: a.Cluster, Check: a.Check, Kind: a.Kind, Namespace: a.Namespace, Name: a.Name, Message: a.Message}, Ack: a, State: ackState(a)})
 	}
 	slices.SortFunc(acked, func(x, y AckedFinding) int {
 		return cmp.Or(y.Ack.At.Compare(x.Ack.At), cmp.Compare(x.Ack.Key(), y.Ack.Key()))
@@ -89,4 +99,13 @@ func (m *Manager) expireDoctorSnoozes(now time.Time) {
 			return
 		}
 	}
+}
+
+// AcknowledgedFindings lists the ignored and snoozed findings, newest first, in the given clusters
+// (all when empty) and of the given state ("ignored", "snoozed"; both when empty).
+func (m *Manager) AcknowledgedFindings(clusters []string, state string) []AckedFinding {
+	list := m.DoctorReport().Acknowledged
+	return slices.DeleteFunc(list, func(a AckedFinding) bool {
+		return (len(clusters) > 0 && !slices.Contains(clusters, a.Cluster)) || (state != "" && a.State != state)
+	})
 }

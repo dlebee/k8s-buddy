@@ -497,6 +497,14 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST /api/mcp/pair-request/{id}", s.answerPairRequest)
 	mux.HandleFunc("DELETE /api/mcp/pairs/{id}", s.unpair)
+	mux.HandleFunc("GET /api/doctor/ignored", func(w http.ResponseWriter, r *http.Request) {
+		state := r.URL.Query().Get("state")
+		if state != "" && state != "ignored" && state != "snoozed" {
+			http.Error(w, "state is ignored or snoozed (or empty for both)", http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, map[string]any{"acknowledged": s.mgr.AcknowledgedFindings(listParam(r, "cluster"), state)})
+	})
 	mux.HandleFunc("POST /api/doctor/ack", s.handleDoctorAck)
 	mux.HandleFunc("POST /api/doctor/unack", s.handleDoctorUnack)
 	mux.HandleFunc("GET /api/settings", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.settings.Get()) })
