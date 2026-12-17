@@ -45,6 +45,10 @@ type Settings struct {
 	// MutedOOMs marks workloads whose OOM kills are known and expected, keyed
 	// "cluster|namespace|Kind/name", with when they were muted: only kills after that count.
 	MutedOOMs map[string]time.Time `json:"mutedOoms,omitempty"`
+	// DoctorAcks are Doctor findings the user is leaving as they are on purpose (an unused claim
+	// kept so a workload can scale back up fast): ignored for good, or snoozed for some days.
+	// Keyed by DoctorAckKey. Changed from the Doctor, not by saving the Settings page.
+	DoctorAcks map[string]DoctorAck `json:"doctorAcks,omitempty"`
 	// UpdateCheck is "on" (default) to ask GitHub twice a day whether a newer release is out, or "off".
 	UpdateCheck string `json:"updateCheck"`
 	// AppSwitcher is where the app shows on macOS: "menubar" (default: the menu bar only),
@@ -217,6 +221,7 @@ func (s *Settings) normalize() {
 		}
 		delete(s.MutedOOMs, k)
 	}
+	s.DoctorAcks = normalizeDoctorAcks(s.DoctorAcks, time.Now())
 	if s.MCP.Port < 1024 || s.MCP.Port > 65535 {
 		s.MCP.Port = DefaultMCPPort
 	}
@@ -322,6 +327,7 @@ func (s Settings) clone() Settings {
 	s.IgnoredNamespaces = slices.Clone(s.IgnoredNamespaces)
 	s.MutedKeys = slices.Clone(s.MutedKeys)
 	s.MutedOOMs = maps.Clone(s.MutedOOMs)
+	s.DoctorAcks = maps.Clone(s.DoctorAcks)
 	s.LogCollection.Namespaces = maps.Clone(s.LogCollection.Namespaces)
 	return s
 }
@@ -413,4 +419,84 @@ func (s Settings) DoctorInterval() time.Duration {
 		return 24 * time.Hour
 	}
 	return 0
+}
+
+// DoctorAck is a Doctor finding the user acknowledged. Until is zero when it's ignored for good;
+// otherwise the finding is snoozed and comes back at Until.
+type DoctorAck struct {
+	Cluster   string `json:"cluster"`
+	Check     string `json:"check"`
+	Kind      string `json:"kind"`
+	Namespace string `json:"namespace,omitempty"`
+	Name      string `json:"name"`
+	// Message is what the finding said when it was acknowledged, shown while the latest checkup
+	// doesn't find it (the object is gone or fixed).
+	Message string    `json:"message,omitempty"`
+	Note    string    `json:"note,omitempty"`
+	By      string    `json:"by,omitempty"` // the computer's user name, when known
+	At      time.Time `json:"at"`
+	Until   time.Time `json:"until,omitzero"`
+}
+
+// Active reports whether the acknowledgement still hides its finding at now.
+func (a DoctorAck) Active(now time.Time) bool { return a.Until.IsZero() || now.Before(a.Until) }
+
+// Key is the DoctorAckKey of the finding a was made for.
+func (a DoctorAck) Key() string {
+	k, _ := DoctorAckKey(a.Cluster, a.Check, a.Kind, a.Namespace, a.Name)
+	return k
+}
+
+const (
+	// MaxDoctorAcks caps how many Doctor findings can be acknowledged at once.
+	MaxDoctorAcks = 2000
+	// MaxDoctorAckNote is the longest note kept with an acknowledgement, in characters.
+	MaxDoctorAckNote = 500
+	// MaxDoctorSnoozeDays is the longest a Doctor finding can be snoozed.
+	MaxDoctorSnoozeDays = 365
+)
+
+// DoctorAckKey is what identifies a Doctor finding across checkups and restarts: the cluster, the
+// check and the object. A different check on the same object is a different finding. False when
+// a part is empty (only the namespace may be) or odd.
+func DoctorAckKey(cluster, check, kind, namespace, name string) (string, bool) {
+	for i, p := range []string{cluster, check, kind, namespace, name} {
+		if (p == "" && i != 3) || len(p) > 253 || strings.ContainsAny(p, "|\n\r") {
+			return "", false
+		}
+	}
+	return strings.Join([]string{cluster, check, kind, namespace, name}, "|"), true
+}
+
+// normalizeDoctorAcks drops snoozes that ended, entries with a key that doesn't match their
+// finding, trims notes, and keeps the newest MaxDoctorAcks.
+func normalizeDoctorAcks(in map[string]DoctorAck, now time.Time) map[string]DoctorAck {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]DoctorAck, len(in))
+	for k, a := range in {
+		if !a.Active(now) || a.Key() != k {
+			continue
+		}
+		a.Note = clip(strings.TrimSpace(a.Note), MaxDoctorAckNote)
+		a.Message = clip(a.Message, 1000)
+		a.By = clip(a.By, 100)
+		out[k] = a
+	}
+	if over := len(out) - MaxDoctorAcks; over > 0 {
+		keys := slices.SortedFunc(maps.Keys(out), func(x, y string) int { return out[x].At.Compare(out[y].At) })
+		for _, k := range keys[:over] {
+			delete(out, k)
+		}
+	}
+	return out
+}
+
+// clip shortens s to at most n characters.
+func clip(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n])
+	}
+	return s
 }

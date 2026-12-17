@@ -101,7 +101,9 @@ var mcpTools = []mcpTool{
 			"Normal and Warning, newest first. Asks the cluster now; Kubernetes keeps events for about an hour.",
 		Params: []mcpParam{pCluster, {Name: "kind", Desc: "pods, deployments, statefulsets, daemonsets or jobs.", Type: "string", Required: true}, {Name: "namespace", Desc: "Namespace.", Type: "string", Required: true}, pName}},
 	{Name: "get_doctor_report", Path: "/api/doctor",
-		Desc: "The latest Doctor checkup: things that are quietly wrong (idle load balancers, dangling services, broken ingresses, unused volumes, …) with a hint for each."},
+		Desc: "The latest Doctor checkup: things that are quietly wrong (idle load balancers, dangling services, broken ingresses, unused volumes, …) with a hint for each. " +
+			"`acknowledged` lists the findings the user is leaving as they are on purpose, apart from `findings`: each with its `ack` " +
+			"(the user's note saying why, who and when, and `until` when it is only snoozed; no `until` means ignored for good) and `found` (false: the latest checkup no longer finds it)."},
 	{Name: "get_quota_recommendations", Path: "/api/optimizer",
 		Desc: "Per workload container: recorded CPU and memory use against requests and limits, a verdict and suggested values, most urgent first " +
 			"(risk: OOM-killed or limit below real use; missing: no request or limit; under: request below typical use; over: over-provisioned; ok). " +
