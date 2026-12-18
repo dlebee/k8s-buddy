@@ -1333,8 +1333,14 @@ function Settings({ s, ov, startTab }) {
       mcp: { enabled: f.mcpOn, port: +f.mcpPort || 7411, key: f.mcpKey.trim() },
       ignoredNamespaces: f.ignoredNamespaces.split('\n').map((x) => x.trim()).filter(Boolean),
     };
-    try { await api('/api/settings', { method: 'PUT', body: JSON.stringify(next) }); } catch (e) { toast(e.message.replace(/^\d+ /, '')); return false; }
+    let saved;
+    try { saved = await api('/api/settings', { method: 'PUT', body: JSON.stringify(next) }); } catch (e) { toast(e.message.replace(/^\d+ /, '')); return false; }
     toast('Settings saved');
+    // The server expands ~ and $HOME: show the file it actually reads.
+    if (saved && typeof saved.kubeconfig === 'string') {
+      s.kubeconfig = saved.kubeconfig;
+      if (live.current.form.kubeconfig.trim() === next.kubeconfig) setForm((g) => ({ ...g, kubeconfig: saved.kubeconfig }));
+    }
     setDirty(false);
     applyDisplaySize(+f.displaySize); // a browser zooms the page itself; the app's windows are zoomed for it
     s.logCollection = logCollection;
@@ -1419,7 +1425,7 @@ function Settings({ s, ov, startTab }) {
           <button class="btn sm" data-tag-edit="" style="margin-top:8px">Edit cluster tags…</button>
           <p class="muted" style="font-size:12px;margin:6px 0 0">Tags are yours: kept only in k8s-buddy's settings on this computer (never written to your kubeconfig). Use them to filter clusters, and in Cost optimization to group clusters that could share capacity.</p>
         </div>`)}
-      ${row('clusters', 'Kubeconfig', 'Empty uses $KUBECONFIG or ~/.kube/config. New and removed contexts are picked up every 30 seconds, or right away with Reload.', html`
+      ${row('clusters', 'Kubeconfig', 'Empty uses $KUBECONFIG or ~/.kube/config. ~ and $HOME are expanded when you save, so this shows the file that is read. New and removed contexts are picked up every 30 seconds, or right away with Reload.', html`
         <div><div style="display:flex;gap:8px"><input class="input" id="kubeconfig" style="flex:1" value=${form.kubeconfig} onInput=${field('kubeconfig')} placeholder="~/.kube/config" /><button class="btn sm" id="reloadKube" title="Read the kubeconfig again now" disabled=${reload.busy} onClick=${reloadKube}>↻ Reload now</button></div>
           <p class="muted" id="reloadMsg" style="font-size:12px;margin:6px 0 0" aria-live="polite">${reload.msg}</p></div>`)}
       ${row('doctor', 'Doctor checkups', 'The Doctor checks every cluster on its own this often. The buddy shows what it found and says "psst" when there\'s more than last time.', html`

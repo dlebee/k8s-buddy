@@ -69,6 +69,8 @@ make headless       # no native UI; prints a URL to open the UI in a browser (on
 
 Flags: `--kubeconfig PATH`, `--data-dir DIR`, `--headless`, `-v`.
 
+A kubeconfig path, from the flag or from **Settings**, may start with `~` or use `$HOME` and other environment variables: k8s-buddy expands them when it saves the path, and Settings shows the file it reads.
+
 Settings and history live in `~/Library/Application Support/k8s-buddy/`. Contexts you delete from your kubeconfig are forgotten automatically; stale ones you want to keep can be unchecked in **Settings**.
 
 Kubeconfig exec plugins (`az`/`kubelogin`, `aws`, `gke-gcloud-auth-plugin`, `doctl`, …) work when launched from Finder too: the app borrows your login shell's `PATH`.

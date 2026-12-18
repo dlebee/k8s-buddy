@@ -190,6 +190,8 @@ func (s Settings) IsExcluded(context string) bool {
 
 func (s *Settings) normalize() {
 	d := Defaults()
+	// "~/.kube/config" or "$HOME/…" as typed: everything that reads the kubeconfig gets the real path.
+	s.Kubeconfig = ExpandPath(s.Kubeconfig)
 	if s.HistorySize <= 0 {
 		s.HistorySize = d.HistorySize
 	}
