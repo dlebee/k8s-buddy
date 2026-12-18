@@ -24,7 +24,11 @@ func TestExpandPath(t *testing.T) {
 		{"/etc/buddy-demo/config", filepath.Clean("/etc/buddy-demo/config")},
 		{"relative/config", filepath.Clean("relative/config")},
 		{"~other/config", filepath.Clean("~other/config")}, // another user's home isn't looked up
-		{"/x/$BUDDY_NOT_SET_ANYWHERE/config", filepath.Clean("/x/${BUDDY_NOT_SET_ANYWHERE}/config")},
+		{"/x/$BUDDY_NOT_SET_ANYWHERE/config", filepath.Clean("/x/$BUDDY_NOT_SET_ANYWHERE/config")},
+		{"/x/${BUDDY_NOT_SET_ANYWHERE}/config", filepath.Clean("/x/${BUDDY_NOT_SET_ANYWHERE}/config")},
+		{"/x/${BUDDY_NOT_SET_ANYWHERE}suffix", filepath.Clean("/x/${BUDDY_NOT_SET_ANYWHERE}suffix")},
+		{"/x/$Recycle.Bin/config", filepath.Clean("/x/$Recycle.Bin/config")}, // a folder named with $
+		{"/x/$1/a$/config", filepath.Clean("/x/$1/a$/config")},
 	}
 	for _, c := range cases {
 		if got := ExpandPath(c.in); got != c.want {
