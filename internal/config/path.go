@@ -13,7 +13,8 @@ var envVar = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z
 // ExpandPath turns a path as a person types it into the file it names: a leading "~" or "~/" is
 // the home directory, and $HOME, ${HOME} or any other set environment variable is replaced by its
 // value. A variable that isn't set, or a $ that starts no variable name, is left exactly as
-// written, so an error still shows what was typed. The result is cleaned; an empty path stays empty (the default kubeconfig).
+// written, so an error still shows what was typed. The result is cleaned; an empty path stays
+// empty (the default kubeconfig).
 func ExpandPath(p string) string {
 	p = strings.TrimSpace(p)
 	if p == "" {
