@@ -4,7 +4,6 @@ import (
 	"context"
 	"github.com/dlebee/k8s-buddy/internal/history"
 	"log/slog"
-	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -143,8 +142,10 @@ func (m *Manager) Run(ctx context.Context) {
 func (m *Manager) reconcile() {
 	s := m.settings.Get()
 	kc, contexts, err := kube.Load(s.Kubeconfig)
-	if err == nil && len(contexts) > 0 {
-		m.forgetRemovedContexts(s, contexts)
+	if err == nil {
+		m.rememberContexts(contexts)
+		s = m.settings.Get()
+		m.retainAlerts(s, contexts)
 	}
 
 	m.mu.Lock()
@@ -157,21 +158,51 @@ func (m *Manager) reconcile() {
 	m.loadErr = ""
 	m.contexts = contexts
 
+	now := time.Now()
+	present := map[string]kube.Context{}
 	want := map[string]kube.Context{}
 	for _, c := range contexts {
+		present[c.Name] = c
 		if !s.IsExcluded(c.Name) {
 			want[c.Name] = c
 		}
 	}
-	for name, r := range m.running {
-		if w, ok := want[name]; !ok || w.Fingerprint != r.fingerprint {
-			r.cancel()
-			delete(m.running, name)
+	stop := func(name string, r *running, resolve bool, why string) {
+		r.cancel()
+		delete(m.running, name)
+		if resolve {
 			m.store.ResolveCluster(name)
-			m.az.mu.Lock()
-			delete(m.az.waiting, name)
-			m.az.mu.Unlock()
-			m.log.Info("stopped monitoring", "context", name)
+		}
+		m.az.mu.Lock()
+		delete(m.az.waiting, name)
+		m.az.mu.Unlock()
+		m.log.Info("stopped monitoring", "context", name, "why", why)
+	}
+	for name, r := range m.running {
+		w, inKubeconfig := present[name]
+		_, wanted := want[name]
+		switch {
+		case inKubeconfig && !wanted:
+			stop(name, r, true, "excluded")
+		case !inKubeconfig:
+			// Missing from the kubeconfig: keep watching with the details it was started with,
+			// alerts and all, in case it comes back (a rewritten kubeconfig, a quick switch to
+			// another file and back).
+			since := r.c.setGone(true, now)
+			switch {
+			case s.Contexts[name].MovedTo != "":
+				stop(name, r, false, "the cluster is back under another context name") // its alerts moved with it
+			case now.Sub(since) >= missingGrace:
+				stop(name, r, true, "missing from the kubeconfig")
+			}
+		case w.Fingerprint != r.fingerprint:
+			// Same name, new server address or credentials: start again with them. Its alerts
+			// stay; the new connection resolves the ones that are gone once it has synced. Only
+			// when the new details are known to lead to another cluster do they go now.
+			old, next := r.c.clusterUID(), s.Contexts[name].UIDFor(w.Fingerprint)
+			stop(name, r, old != "" && next != "" && old != next, "kubeconfig entry changed")
+		default:
+			r.c.setGone(false, now)
 		}
 	}
 	for name, kctx := range want {
@@ -181,6 +212,7 @@ func (m *Manager) reconcile() {
 		cfg, err := kc.RESTConfig(name)
 		cl := newCluster(name, kctx.Server, cfg, m.store)
 		cl.azureCLI, cl.onAzureFailure = kctx.AzureCLI, m.onAzureCredentialFailure
+		cl.fingerprint, cl.onUID = kctx.Fingerprint, m.onClusterUID
 		cctx, cancel := context.WithCancel(m.ctx)
 		m.running[name] = &running{c: cl, cancel: cancel, fingerprint: kctx.Fingerprint}
 		if err != nil {
@@ -192,38 +224,26 @@ func (m *Manager) reconcile() {
 	}
 }
 
-// forgetRemovedContexts drops settings and history that refer to contexts no longer in the kubeconfig.
-func (m *Manager) forgetRemovedContexts(s config.Settings, contexts []kube.Context) {
-	known := make(map[string]bool, len(contexts))
-	names := make([]string, len(contexts))
-	for i, c := range contexts {
-		known[c.Name] = true
-		names[i] = c.Name
+// retainAlerts drops the alerts, history included, of clusters k8s-buddy no longer remembers:
+// contexts gone from the kubeconfig for config.ContextKeep, or whose alerts moved to another name.
+func (m *Manager) retainAlerts(s config.Settings, contexts []kube.Context) {
+	keep := []string{AzureCluster}
+	for _, c := range contexts {
+		keep = append(keep, c.Name)
 	}
-	m.store.RetainClusters(append(names, AzureCluster))
-	gone := func(cluster string) bool { return !known[cluster] }
-	stale := slices.ContainsFunc(s.ExcludedContexts, gone) ||
-		slices.ContainsFunc(s.MutedKeys, func(k string) bool { return gone(strings.SplitN(k, "|", 2)[0]) })
-	for k := range s.MutedOOMs {
-		stale = stale || gone(strings.SplitN(k, "|", 2)[0])
+	for name, r := range s.Contexts {
+		if r.MovedTo == "" {
+			keep = append(keep, name)
+		}
 	}
-	for _, a := range s.DoctorAcks {
-		stale = stale || gone(a.Cluster)
+	m.mu.Lock()
+	for name := range m.running {
+		if s.Contexts[name].MovedTo == "" {
+			keep = append(keep, name)
+		}
 	}
-	if !stale {
-		return
-	}
-	err := m.settings.Update(func(st *config.Settings) {
-		st.ExcludedContexts = slices.DeleteFunc(st.ExcludedContexts, gone)
-		st.MutedKeys = slices.DeleteFunc(st.MutedKeys, func(k string) bool { return gone(strings.SplitN(k, "|", 2)[0]) })
-		maps.DeleteFunc(st.MutedOOMs, func(k string, _ time.Time) bool { return gone(strings.SplitN(k, "|", 2)[0]) })
-		maps.DeleteFunc(st.DoctorAcks, func(_ string, a config.DoctorAck) bool { return gone(a.Cluster) })
-	})
-	if err != nil {
-		m.log.Warn("prune settings", "err", err)
-	} else {
-		m.log.Info("forgot contexts removed from kubeconfig")
-	}
+	m.mu.Unlock()
+	m.store.RetainClusters(keep)
 }
 
 type Overview struct {
@@ -234,15 +254,30 @@ type Overview struct {
 func (m *Manager) Overview() Overview {
 	s := m.settings.Get()
 	m.mu.Lock()
-	contexts := m.contexts
+	contexts := slices.Clone(m.contexts) // appended to below
 	ov := Overview{KubeconfigError: m.loadErr}
 	clusters := make([]*cluster, len(contexts))
+	inKubeconfig := make(map[string]bool, len(contexts))
 	for i, c := range contexts {
+		inKubeconfig[c.Name] = true
 		if r, ok := m.running[c.Name]; ok {
 			clusters[i] = r.c
 		}
 	}
+	// Contexts missing from the kubeconfig that are still watched for a while (missingGrace),
+	// after the ones in it.
+	var gone []*cluster
+	for name, r := range m.running {
+		if !inKubeconfig[name] {
+			gone = append(gone, r.c)
+		}
+	}
 	m.mu.Unlock()
+	slices.SortFunc(gone, func(a, b *cluster) int { return strings.Compare(a.name, b.name) })
+	for _, c := range gone {
+		contexts = append(contexts, kube.Context{Name: c.name, Server: c.server})
+		clusters = append(clusters, c)
+	}
 
 	counts := m.store.ActiveByCluster()
 	ov.Clusters = make([]ClusterInfo, len(contexts))

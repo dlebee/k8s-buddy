@@ -211,3 +211,31 @@ func TestPruneAll(t *testing.T) {
 		t.Fatal("collects again after a prune")
 	}
 }
+
+func TestRenameClusterMovesLines(t *testing.T) {
+	s, _ := open(t)
+	if err := s.Add([]Line{line("web-1", "app", time.Second, "before the move")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RenameCluster("a", "a2"); err != nil {
+		t.Fatal(err)
+	}
+	// A line after the move, under the new name, joins the same stream.
+	if err := s.Add([]Line{{Cluster: "a2", Namespace: "shop", Pod: "web-1", Container: "app", Time: t0.Add(2 * time.Second), Text: "after the move"}}); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := s.Search(context.Background(), Query{Cluster: "a2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("lines under the new name: %+v", got)
+	}
+	if old, _, _ := s.Search(context.Background(), Query{Cluster: "a"}); len(old) != 0 {
+		t.Fatalf("lines left under the old name: %+v", old)
+	}
+	streams, err := s.Streams(context.Background(), Query{})
+	if err != nil || len(streams) != 1 {
+		t.Fatalf("streams: %+v %v", streams, err)
+	}
+}

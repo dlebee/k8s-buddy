@@ -225,6 +225,58 @@ func (s *Store) RetainClusters(names []string) {
 	s.PurgeClusters(drop)
 }
 
+// RenameCluster moves every alert of cluster from to cluster to: the same cluster, now under
+// another kubeconfig context name. An alert to already has stays, and from's copy of it is
+// resolved. Nothing is announced as new, so moving doesn't notify again.
+func (s *Store) RenameCluster(from, to string) {
+	if from == to {
+		return
+	}
+	s.mu.Lock()
+	changed := false
+	for k, a := range s.active {
+		if a.Cluster != from {
+			continue
+		}
+		delete(s.active, k)
+		if _, dup := s.active[to+"|"+a.Key]; dup {
+			s.resolveLocked(a)
+		} else {
+			a.Cluster = to
+			s.active[a.FullKey()] = a
+		}
+		changed = true
+	}
+	for _, a := range s.history {
+		if a.Cluster == from {
+			a.Cluster = to
+			changed = true
+		}
+	}
+	if changed {
+		s.dirty = true
+	}
+	s.mu.Unlock()
+	if changed {
+		s.publish(Event{Type: EventChanged})
+	}
+}
+
+// Clusters lists the clusters with alerts, active or in the history.
+func (s *Store) Clusters() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seen := map[string]bool{}
+	var out []string
+	for _, a := range s.history {
+		if !seen[a.Cluster] {
+			seen[a.Cluster] = true
+			out = append(out, a.Cluster)
+		}
+	}
+	return out
+}
+
 // PurgeClusters drops every alert of the given clusters, history included.
 func (s *Store) PurgeClusters(names []string) {
 	if len(names) == 0 {

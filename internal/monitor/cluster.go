@@ -62,12 +62,16 @@ type Stats struct {
 }
 
 type ClusterInfo struct {
-	Name           string            `json:"name"`
-	Server         string            `json:"server"`
-	Status         Status            `json:"status"`
-	Error          string            `json:"error,omitempty"`
-	Version        string            `json:"version,omitempty"`
-	ConnectedAt    time.Time         `json:"connectedAt,omitzero"`
+	Name        string    `json:"name"`
+	Server      string    `json:"server"`
+	Status      Status    `json:"status"`
+	Error       string    `json:"error,omitempty"`
+	Version     string    `json:"version,omitempty"`
+	ConnectedAt time.Time `json:"connectedAt,omitzero"`
+	// GoneSince is set while the context is missing from the kubeconfig: the cluster is still
+	// shown, and still watched, until KeepUntil in case it comes back.
+	GoneSince      time.Time         `json:"goneSince,omitzero"`
+	KeepUntil      time.Time         `json:"keepUntil,omitzero"`
 	ResourceErrors map[string]string `json:"resourceErrors,omitempty"`
 	Stats          *Stats            `json:"stats,omitempty"`
 	Alerts         int               `json:"alerts"`
@@ -97,6 +101,17 @@ type cluster struct {
 	pools       map[string]map[string]map[string]bool
 	stats       *Stats
 	statsAt     time.Time
+	// goneSince is when the context went missing from the kubeconfig. It keeps running, with
+	// the details it was started with, for missingGrace in case the context comes back.
+	goneSince time.Time
+	// uid is the UID of the cluster's kube-system namespace, the same however it's reached.
+	uid       string
+	uidDenied bool // the account may not read kube-system: don't ask again
+
+	// fingerprint is the kubeconfig entry's fingerprint this monitor was started with.
+	fingerprint string
+	// onUID is told the cluster's UID once it is read.
+	onUID func(c *cluster, uid string)
 
 	informers     map[string]cache.SharedIndexInformer
 	pods          corelisters.PodLister
@@ -178,6 +193,7 @@ func (c *cluster) run(ctx context.Context) {
 		return
 	}
 	c.startInformers(ctx, cs)
+	go c.readUID(ctx)
 
 	sweep := time.NewTicker(sweepEvery)
 	defer sweep.Stop()
@@ -206,7 +222,59 @@ func (c *cluster) pollVersion(ctx context.Context) {
 	default:
 		c.onVersion(v)
 		c.ensureCRDWatchers()
+		c.readUID(ctx)
 	}
+}
+
+// readUID reads the UID of the cluster's kube-system namespace, the usual stable id of a cluster:
+// it stays the same whatever context, server address or credentials lead to it. Read once; an
+// account that may not read it is not asked again.
+func (c *cluster) readUID(ctx context.Context) {
+	c.mu.Lock()
+	cs, done := c.cs, c.uid != "" || c.uidDenied
+	c.mu.Unlock()
+	if done || cs == nil {
+		return
+	}
+	rctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	ns, err := cs.CoreV1().Namespaces().Get(rctx, metav1.NamespaceSystem, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsForbidden(err) || apierrors.IsNotFound(err) {
+			c.mu.Lock()
+			c.uidDenied = true
+			c.mu.Unlock()
+		}
+		return
+	}
+	uid := string(ns.UID)
+	c.mu.Lock()
+	c.uid = uid
+	on := c.onUID
+	c.mu.Unlock()
+	if on != nil && uid != "" {
+		on(c, uid)
+	}
+}
+
+// setGone records since when the context is missing from the kubeconfig (zero: it's back) and
+// returns it: the first time set, it stays.
+func (c *cluster) setGone(missing bool, now time.Time) time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch {
+	case !missing:
+		c.goneSince = time.Time{}
+	case c.goneSince.IsZero():
+		c.goneSince = now
+	}
+	return c.goneSince
+}
+
+func (c *cluster) clusterUID() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.uid
 }
 
 func (c *cluster) serverVersion() (string, error) {
@@ -555,6 +623,9 @@ func (c *cluster) info() ClusterInfo {
 	ci := ClusterInfo{Name: c.name, Server: c.server}
 	c.mu.Lock()
 	ci.Status, ci.Error, ci.Version, ci.ConnectedAt = c.status, c.lastErr, c.version, c.connectedAt
+	if !c.goneSince.IsZero() {
+		ci.GoneSince, ci.KeepUntil = c.goneSince, c.goneSince.Add(missingGrace)
+	}
 	cutoff := time.Now().Add(-3 * time.Minute)
 	for r, e := range c.resErrs {
 		if e.at.After(cutoff) {

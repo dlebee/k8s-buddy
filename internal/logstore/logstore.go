@@ -366,3 +366,23 @@ func (s *Store) Stats() (bytes int64, oldest time.Time, err error) {
 	}
 	return pages * size, oldest, err
 }
+
+// RenameCluster moves the collected logs of cluster from to cluster to: the same cluster, now
+// under another kubeconfig context name. A stream to already has keeps its own lines, and from's
+// copy is left to age out.
+func (s *Store) RenameCluster(from, to string) error {
+	if from == to {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.db.Exec(`UPDATE OR IGNORE streams SET cluster = ? WHERE cluster = ?`, to, from); err != nil {
+		return err
+	}
+	for k := range s.ids {
+		if k.cluster == from {
+			delete(s.ids, k)
+		}
+	}
+	return nil
+}

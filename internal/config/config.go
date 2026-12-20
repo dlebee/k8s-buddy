@@ -49,6 +49,10 @@ type Settings struct {
 	// kept so a workload can scale back up fast): ignored for good, or snoozed for some days.
 	// Keyed by DoctorAckKey. Changed from the Doctor, not by saving the Settings page.
 	DoctorAcks map[string]DoctorAck `json:"doctorAcks,omitempty"`
+	// Contexts is what k8s-buddy remembers about each kubeconfig context it has seen: which
+	// cluster it leads to and since when it is missing from the kubeconfig. Kept by k8s-buddy
+	// itself, not by saving the Settings page. See contexts.go.
+	Contexts map[string]ContextRecord `json:"contexts,omitempty"`
 	// UpdateCheck is "on" (default) to ask GitHub twice a day whether a newer release is out, or "off".
 	UpdateCheck string `json:"updateCheck"`
 	// AppSwitcher is where the app shows on macOS: "menubar" (default: the menu bar only),
@@ -224,6 +228,7 @@ func (s *Settings) normalize() {
 		delete(s.MutedOOMs, k)
 	}
 	s.DoctorAcks = normalizeDoctorAcks(s.DoctorAcks, time.Now())
+	s.Contexts = normalizeContexts(s.Contexts)
 	if s.MCP.Port < 1024 || s.MCP.Port > 65535 {
 		s.MCP.Port = DefaultMCPPort
 	}
@@ -330,7 +335,21 @@ func (s Settings) clone() Settings {
 	s.MutedKeys = slices.Clone(s.MutedKeys)
 	s.MutedOOMs = maps.Clone(s.MutedOOMs)
 	s.DoctorAcks = maps.Clone(s.DoctorAcks)
-	s.LogCollection.Namespaces = maps.Clone(s.LogCollection.Namespaces)
+	s.Contexts = cloneContexts(s.Contexts)
+	if s.ClusterTags != nil {
+		tags := make(map[string][]string, len(s.ClusterTags))
+		for k, v := range s.ClusterTags {
+			tags[k] = slices.Clone(v)
+		}
+		s.ClusterTags = tags
+	}
+	if s.LogCollection.Namespaces != nil {
+		ns := make(map[string][]string, len(s.LogCollection.Namespaces))
+		for k, v := range s.LogCollection.Namespaces {
+			ns[k] = slices.Clone(v)
+		}
+		s.LogCollection.Namespaces = ns
+	}
 	return s
 }
 
