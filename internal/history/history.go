@@ -779,3 +779,38 @@ func (s *Store) OOMs(cluster string, since time.Time) (map[string]OOMStat, error
 	}
 	return out, nil
 }
+
+// RenameCluster moves the recorded usage and OOM kills of cluster from to cluster to: the same
+// cluster, now under another kubeconfig context name. A series to already has keeps its own
+// readings, and from's copy is left to age out.
+func (s *Store) RenameCluster(from, to string) error {
+	if from == to {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		`UPDATE OR IGNORE series SET cluster = ? WHERE cluster = ?`,
+		`UPDATE OR IGNORE ooms SET cluster = ? WHERE cluster = ?`,
+	} {
+		if _, err := tx.Exec(q, to, from); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	// Series keep their ids, so the buffered readings stay with them; only the name → id cache
+	// is out of date.
+	for k := range s.ids {
+		if strings.HasPrefix(k, from+"\x00") {
+			delete(s.ids, k)
+		}
+	}
+	return nil
+}

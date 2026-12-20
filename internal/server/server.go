@@ -530,11 +530,13 @@ func (s *Server) Handler() http.Handler {
 			http.Error(w, "The MCP port must be between 1024 and 65535.", http.StatusBadRequest)
 			return
 		}
-		// OOM mutes are changed from Quotas, Doctor acknowledgements from the Doctor, and paired apps by pairing and Unpair, not by saving the
-		// Settings page: keep the current ones.
+		// OOM mutes are changed from Quotas, Doctor acknowledgements from the Doctor, paired apps by
+		// pairing and Unpair, and what's remembered about contexts by k8s-buddy itself, not by
+		// saving the Settings page: keep the current ones.
 		if err := s.settings.Update(func(st *config.Settings) {
 			in.MutedOOMs = st.MutedOOMs
 			in.DoctorAcks = st.DoctorAcks
+			in.Contexts = st.Contexts
 			in.MCP.Pairs = st.MCP.Pairs
 			*st = in
 		}); err != nil {

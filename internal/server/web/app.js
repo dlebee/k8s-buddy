@@ -243,6 +243,7 @@ function ClusterCard({ c }) {
   };
   return html`<div class=${`card cluster h-${h}`} data-name=${c.name} data-status=${c.status} onClick=${open}>
     <div class="top"><span class=${`dot ${c.status === 'connected' ? h : c.status}`}></span><span class="name" title=${c.name}>${c.name}</span>${ver(c.version)}</div>
+    ${c.goneSince && html`<div class="gone" title="The context is no longer in your kubeconfig. k8s-buddy keeps watching it with the details it had, in case it comes back, then lets it go. Its settings are kept for 90 days.">Not in your kubeconfig · shown until ${new Date(c.keepUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>`}
     <div class="ctags">${(c.tags || []).map((t) => html`<span class="ms-chip">#${t}</span>`)}<button class="ctag-add" data-tag-edit=${c.name} title="Tag this cluster">${c.tags?.length ? '✎' : '+ tag'}</button></div>
     ${s ? html`<div class="metrics">
         <div><b class=${s.nodesReady < s.nodes ? 'bad' : ''}>${s.nodesReady}/${s.nodes}</b>nodes</div>
@@ -1273,13 +1274,17 @@ const newMCPKey = () => [...crypto.getRandomValues(new Uint8Array(32))].map((b) 
 const shortDate = (d) => new Date(d).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const MAX_LOG_NS = 50;
 
+// listedContexts are the contexts Settings lists: the ones in the kubeconfig now.
+const listedContexts = (ov) => ov.clusters.filter((c) => !c.goneSince).map((c) => c.name);
+
 // Settings holds every field in state, so a re-render never puts back a value the user changed;
 // Save sends it all at once. Leaving with unsaved changes asks Save, Discard or Cancel.
 function Settings({ s, ov, startTab }) {
   const [tab, setTab] = useState(startTab);
   const [form, setForm] = useState(() => ({
     excluded: new Set(s.excludedContexts),
-    tags: Object.fromEntries(ov.clusters.map((c) => [c.name, (s.clusterTags?.[c.name] || []).join(', ')])),
+    // Tags of contexts not in the kubeconfig right now are carried through unchanged.
+    tags: Object.fromEntries([...new Set([...Object.keys(s.clusterTags || {}), ...ov.clusters.map((c) => c.name)])].map((n) => [n, (s.clusterTags?.[n] || []).join(', ')])),
     kubeconfig: s.kubeconfig || '',
     doctorEvery: s.doctorEvery || '6h',
     updateCheck: s.updateCheck !== 'off',
@@ -1317,7 +1322,8 @@ function Settings({ s, ov, startTab }) {
     const logCollection = { enabled: f.logOn, retentionDays: +f.logDays, namespaces: Object.fromEntries(Object.entries(f.logNs).filter(([, v]) => v.length)) };
     const next = {
       ...s, nudgeLevel: f.nudgeLevel, mutedKeys: f.muted,
-      excludedContexts: ov.clusters.map((c) => c.name).filter((n) => f.excluded.has(n)),
+      // Contexts not listed (missing from the kubeconfig for now) keep their exclusion.
+      excludedContexts: [...new Set([...listedContexts(ov).filter((n) => f.excluded.has(n)), ...(s.excludedContexts || []).filter((n) => !listedContexts(ov).includes(n))])],
       kubeconfig: f.kubeconfig.trim(),
       showBubble: f.showBubble, showCharacter: f.showCharacter, buddySize: f.buddySize,
       appSwitcher: f.appSwitcher,
@@ -1416,10 +1422,10 @@ function Settings({ s, ov, startTab }) {
     <${Head} title="Settings" sub="Saved to your user config directory." />
     <div class="tabs set-tabs" role="tablist">${SETTINGS_TABS.map(([k, l]) => html`<button role="tab" data-settab=${k} aria-selected=${String(k === tab)} class=${k === tab ? 'on' : ''} onClick=${() => pickTab(k)}>${l}</button>`)}</div>
     <div class="card form">
-      ${row('clusters', 'Clusters to watch', "Uncheck contexts you don't care about. Contexts you delete from your kubeconfig disappear here automatically.", html`
+      ${row('clusters', 'Clusters to watch', "Uncheck contexts you don't care about. Contexts you delete from your kubeconfig disappear here; what you set for them is kept for 90 days in case they come back.", html`
         <div>
           <div class="toolbar"><button class="btn sm" id="selNone" onClick=${() => setAll(() => true)}>Uncheck all</button><button class="btn sm" id="selAll" onClick=${() => setAll(() => false)}>Check all</button><button class="btn sm danger" id="selBad" onClick=${() => setAll((n, ex) => ex || byName[n]?.status === 'error')}>Uncheck unreachable</button></div>
-          <div class="ctx-list">${ov.clusters.map((c) => html`<label key=${c.name}><input type="checkbox" data-ctx=${c.name} checked=${!form.excluded.has(c.name)} onChange=${(e) => set((f) => { const ex = new Set(f.excluded); e.target.checked ? ex.delete(c.name) : ex.add(c.name); return { excluded: ex }; })} />
+          <div class="ctx-list">${ov.clusters.filter((c) => listedContexts(ov).includes(c.name)).map((c) => html`<label key=${c.name}><input type="checkbox" data-ctx=${c.name} checked=${!form.excluded.has(c.name)} onChange=${(e) => set((f) => { const ex = new Set(f.excluded); e.target.checked ? ex.delete(c.name) : ex.add(c.name); return { excluded: ex }; })} />
             <span class=${`dot ${c.status === 'connected' ? clusterHealth(c) : c.status}`}></span><span class="n">${c.name}</span>${c.version && ver(c.version, 'ctx-ver')}<span class="muted" style="font-size:12px">${statusLabel[c.status] || c.status}</span>
             <input class="input tag-in" data-tags=${c.name} value=${form.tags[c.name]} onInput=${(e) => set((f) => ({ tags: { ...f.tags, [c.name]: e.target.value } }))} placeholder="tags: prod, eastus" title="Your own tags for this cluster, comma-separated. Stored only in k8s-buddy's settings, never in your kubeconfig." spellcheck="false" autocomplete="off" /></label>`)}</div>
           <button class="btn sm" data-tag-edit="" style="margin-top:8px">Edit cluster tags…</button>

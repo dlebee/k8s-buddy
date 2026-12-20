@@ -245,3 +245,38 @@ func TestOOMStatOfAfterMute(t *testing.T) {
 		t.Fatalf("none since: %+v", st)
 	}
 }
+
+func TestRenameClusterMovesReadingsAndOOMs(t *testing.T) {
+	s := open(t)
+	t0 := time.Now().Add(-30 * time.Minute).Truncate(time.Minute)
+	for i := range 3 {
+		if err := s.Add(t0.Add(time.Duration(i)*time.Minute), map[Series]Sample{web1: {CPU: 10, Mem: 100 << 10}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.AddOOMs([]OOM{{Cluster: "c", Namespace: "ns", Owner: "Deployment/web", Container: "app", Pod: "web-1", At: t0}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RenameCluster("c", "c2"); err != nil {
+		t.Fatal(err)
+	}
+	// A reading after the move, under the new name, joins the same series.
+	moved := web1
+	moved.Cluster = "c2"
+	if err := s.Add(t0.Add(3*time.Minute), map[Series]Sample{moved: {CPU: 20, Mem: 100 << 10}}); err != nil {
+		t.Fatal(err)
+	}
+	pts, _, err := s.Query("c2", "pod", "ns", "web-1", t0.Add(-time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pts) != 4 {
+		t.Fatalf("points under the new name: %d", len(pts))
+	}
+	if old, _, _ := s.Query("c", "pod", "ns", "web-1", t0.Add(-time.Minute)); len(old) != 0 {
+		t.Fatalf("points left under the old name: %d", len(old))
+	}
+	if ooms, err := s.OOMs("c2", t0.Add(-time.Hour)); err != nil || len(ooms) != 1 {
+		t.Fatalf("OOMs under the new name: %v %v", ooms, err)
+	}
+}

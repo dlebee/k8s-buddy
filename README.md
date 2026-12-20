@@ -71,7 +71,14 @@ Flags: `--kubeconfig PATH`, `--data-dir DIR`, `--headless`, `-v`.
 
 A kubeconfig path, from the flag or from **Settings**, may start with `~` or use `$HOME` and other environment variables: k8s-buddy expands them when it saves the path, and Settings shows the file it reads.
 
-Settings and history live in `~/Library/Application Support/k8s-buddy/`. Contexts you delete from your kubeconfig are forgotten automatically; stale ones you want to keep can be unchecked in **Settings**.
+Settings and history live in `~/Library/Application Support/k8s-buddy/`. Stale contexts you want to keep in your kubeconfig can be unchecked in **Settings**.
+
+Kubeconfigs change: you pick another file, a tool rewrites it with fresh credentials, a context is renamed. k8s-buddy reads it again every 30 seconds and keeps up:
+
+- **A context that leaves the kubeconfig** stays on the overview for 30 minutes, marked "Not in your kubeconfig", still watched with the details it had and with its alerts. If it comes back in that time, nothing restarts and nothing notifies again. After that it's let go.
+- **What you set for a context** (unchecked, muted alerts and OOM kills, ignored Doctor findings, tags, log namespaces) is kept for 90 days after it leaves, so switching to another kubeconfig and back loses nothing.
+- **The same context with a new server address or credentials** reconnects with them and keeps its alerts; the ones that are gone clear once it has synced.
+- **The same cluster under another context name** is recognised by the UID of its `kube-system` namespace, which stays the same however you reach the cluster. When a context leaves and another one leads to the same cluster, its settings, alerts, usage history and collected logs move to the new name, and back again if the old name returns. k8s-buddy remembers which kubeconfig entry led to which cluster, so a returning entry is recognised before it connects, and when its account may not read `kube-system`. Two contexts in the kubeconfig at once for one cluster (an admin and a read-only one) stay separate.
 
 Kubeconfig exec plugins (`az`/`kubelogin`, `aws`, `gke-gcloud-auth-plugin`, `doctl`, …) work when launched from Finder too: the app borrows your login shell's `PATH`.
 

@@ -1,6 +1,7 @@
 package alert
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
@@ -87,5 +88,53 @@ func TestListAndAckAllByClusters(t *testing.T) {
 	s.AckAll([]string{"a", "b"})
 	if l := s.List(Query{}); len(l) != 1 || l[0].Cluster != "c" {
 		t.Fatalf("ack-all by clusters: %+v", l)
+	}
+}
+
+func TestRenameClusterMovesAlertsWithoutNotifying(t *testing.T) {
+	s := NewStore()
+	s.Observe(Alert{Key: "pod-crash|buddy-demo/api", Cluster: "shop", Severity: Warning, Title: "api crashes"})
+	s.Observe(Alert{Key: "pvc-pending|buddy-demo/data", Cluster: "shop", Severity: Warning})
+	s.Observe(Alert{Key: "pvc-pending|buddy-demo/data", Cluster: "shop-vault", Severity: Warning})
+	ev, stop := s.Subscribe()
+	defer stop()
+
+	s.RenameCluster("shop", "shop-vault")
+	select {
+	case e := <-ev:
+		if e.Type == EventNew {
+			t.Fatalf("moving announced a new alert: %+v", e)
+		}
+	default:
+	}
+	// The same alert seen again under the new name is the moved one, not a new one.
+	s.Observe(Alert{Key: "pod-crash|buddy-demo/api", Cluster: "shop-vault", Severity: Warning, Title: "api crashes"})
+	for {
+		select {
+		case e := <-ev:
+			if e.Type == EventNew {
+				t.Fatalf("observing a moved alert again announced it as new: %+v", e)
+			}
+			continue
+		default:
+		}
+		break
+	}
+	active := s.List(Query{})
+	if len(active) != 2 {
+		t.Fatalf("active: %+v", active)
+	}
+	for _, a := range active {
+		if a.Cluster != "shop-vault" {
+			t.Fatalf("not moved: %+v", a)
+		}
+	}
+	for _, a := range s.List(Query{Scope: "all"}) {
+		if a.Cluster == "shop" {
+			t.Fatalf("history not moved: %+v", a)
+		}
+	}
+	if !slices.Contains(s.Clusters(), "shop-vault") || slices.Contains(s.Clusters(), "shop") {
+		t.Fatalf("clusters: %v", s.Clusters())
 	}
 }
