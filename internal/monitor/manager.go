@@ -207,6 +207,9 @@ func (m *Manager) forgetRemovedContexts(s config.Settings, contexts []kube.Conte
 	for k := range s.MutedOOMs {
 		stale = stale || gone(strings.SplitN(k, "|", 2)[0])
 	}
+	for _, a := range s.DoctorAcks {
+		stale = stale || gone(a.Cluster)
+	}
 	if !stale {
 		return
 	}
@@ -214,6 +217,7 @@ func (m *Manager) forgetRemovedContexts(s config.Settings, contexts []kube.Conte
 		st.ExcludedContexts = slices.DeleteFunc(st.ExcludedContexts, gone)
 		st.MutedKeys = slices.DeleteFunc(st.MutedKeys, func(k string) bool { return gone(strings.SplitN(k, "|", 2)[0]) })
 		maps.DeleteFunc(st.MutedOOMs, func(k string, _ time.Time) bool { return gone(strings.SplitN(k, "|", 2)[0]) })
+		maps.DeleteFunc(st.DoctorAcks, func(_ string, a config.DoctorAck) bool { return gone(a.Cluster) })
 	})
 	if err != nil {
 		m.log.Warn("prune settings", "err", err)

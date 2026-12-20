@@ -1087,6 +1087,90 @@ async function doctor() {
   if (rep.running) doctorPoll = setTimeout(() => current === 'doctor' && doctor(), 1500);
 }
 
+// ---------- doctor: ignore and snooze ----------
+// A finding someone leaves as it is on purpose (an unused claim kept so a workload scales back up
+// fast) can be ignored for good or snoozed for some days, with a note saying why. It's stored with
+// the app's settings; nothing changes on the cluster.
+const SNOOZE_DAYS = [1, 7, 30, 90];
+const findingRef = (x) => ({ cluster: x.cluster, check: x.check, kind: x.kind, namespace: x.namespace || '', name: x.name });
+
+function AckForm({ x, snooze, done }) {
+  const [days, setDays] = useState(7);
+  const [custom, setCustom] = useState('');
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const n = custom !== '' ? Number(custom) : days;
+  const bad = snooze && !(Number.isInteger(n) && n >= 1 && n <= 365);
+  const submit = async (e) => {
+    e?.preventDefault();
+    if (bad || busy) return;
+    setBusy(true); setErr('');
+    try {
+      await api('/api/doctor/ack', { method: 'POST', body: JSON.stringify({ ...findingRef(x), note: note.trim(), days: snooze ? n : 0 }) });
+      done(true);
+    } catch (e2) { setErr(e2.message.replace(/^\d+ /, '')); setBusy(false); }
+  };
+  return html`<form class="tag-box ask-box ack-box" role="dialog" aria-modal="true" aria-labelledby="ackT" onSubmit=${submit}>
+    <div class="tag-head"><b id="ackT">${snooze ? 'Snooze' : 'Ignore'} ${x.name}</b>
+      <span class="muted">${snooze ? 'Hidden and not counted for a while. When the snooze ends it comes back by itself, if the checkup still finds it.'
+        : 'Hidden and not counted from now on. It is listed under Ignored and snoozed, where you can un-ignore it.'}</span></div>
+    <div class="ack-body">
+      ${snooze && html`<div class="ack-days"><span class="muted">For</span><div class="seg">${SNOOZE_DAYS.map((d) => html`<button type="button" data-days=${d} class=${custom === '' && days === d ? 'on' : ''} onClick=${() => { setDays(d); setCustom(''); }}>${plural(d, 'day')}</button>`)}</div>
+        <input class="input" type="number" min="1" max="365" placeholder="Days" aria-label="Custom number of days" id="ackCustom" value=${custom} onInput=${(e) => setCustom(e.currentTarget.value)} style="width:80px" /></div>`}
+      <input class="input" id="ackNote" maxlength="500" placeholder="Note (optional), e.g. kept for fast scale-up" value=${note} onInput=${(e) => setNote(e.currentTarget.value)} />
+      ${bad && html`<span class="muted" style="color:var(--bad)">Snooze for 1 to 365 days.</span>`}
+      ${err && html`<span style="color:var(--bad)">${err}</span>`}
+    </div>
+    <div class="tag-foot"><span class="spacer"></span><button type="button" class="btn sm" onClick=${() => done(false)}>Cancel</button>
+      <button type="submit" class="btn sm primary" id="ackOk" disabled=${bad || busy}>${snooze ? `Snooze${bad ? '' : ' for ' + plural(n, 'day')}` : 'Ignore'}</button></div>
+  </form>`;
+}
+
+// ackFinding asks for a note (and how long, to snooze) and acknowledges the finding. True when done.
+function ackFinding(x, snooze) {
+  const prev = document.activeElement;
+  const m = document.createElement('div');
+  m.className = 'ask-modal';
+  document.body.appendChild(m);
+  return new Promise((resolve) => {
+    const done = (ok) => { unmount(m); m.remove(); document.removeEventListener('keydown', key, true); prev?.focus?.(); resolve(ok); };
+    const key = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(false); } };
+    document.addEventListener('keydown', key, true);
+    mount(m, html`<div class="tag-scrim" onClick=${() => done(false)}></div><${AckForm} x=${x} snooze=${snooze} done=${done} />`);
+    m.querySelector('#ackNote')?.focus();
+  });
+}
+
+async function ackAndRefresh(x, snooze) {
+  if (!(await ackFinding(x, snooze))) return false;
+  toast(snooze ? 'Snoozed' : 'Ignored');
+  refreshBadges();
+  if (current === 'doctor') doctor();
+  return true;
+}
+
+async function unackFinding(x) {
+  try {
+    await api('/api/doctor/unack', { method: 'POST', body: JSON.stringify(findingRef(x)) });
+  } catch (e) { toast(e.message); return; }
+  toast(x.ack.until ? 'Snooze ended' : 'Un-ignored');
+  refreshBadges();
+  if (current === 'doctor') doctor();
+}
+
+// timeLeft: "3 days", "5 hours", "20 minutes" until t, rounded up.
+function timeLeft(t) {
+  const m = Math.max(1, Math.ceil((t - Date.now()) / 60000));
+  return m >= 1440 ? plural(Math.ceil(m / 1440), 'day') : m >= 60 ? plural(Math.ceil(m / 60), 'hour') : plural(m, 'minute');
+}
+
+// ackLine: "Ignored by Sam 3d ago · kept for fast scale-up" or "Snoozed … · back Mar 4, 10:00 AM (in 3 days)".
+function ackLine(a) {
+  const until = a.until && new Date(a.until);
+  return html`${until ? 'Snoozed' : 'Ignored'}${a.by && ` by ${a.by}`} ${ago(a.at)} ago${until && html` · back <b>${until.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</b> (in ${timeLeft(until)})`}${a.note && html` · <i>${a.note}</i>`}`;
+}
+
 const DOCTOR_ORDERS = [['check', 'By check'], ['newest', 'Newest first'], ['oldest', 'Oldest first']];
 
 function Doctor({ rep }) {
@@ -1095,6 +1179,7 @@ function Doctor({ rep }) {
   findings.forEach((x) => (byCheck[x.check] ||= []).push(x));
   const ran = !!rep.finishedAt;
   const resolved = (rep.resolved || []).filter((x) => inScope('clusters', x.cluster) && inScope('namespaces', x.namespace));
+  const acked = (rep.acknowledged || []).filter((x) => inScope('clusters', x.cluster) && inScope('namespaces', x.namespace));
   // "new": found by the latest checkup and not before. Not on a first checkup, where everything would be.
   const fresh = (x) => x.firstSeen && new Date(x.firstSeen) >= new Date(rep.startedAt);
   const isNew = rep.findings.some((x) => !fresh(x)) || (rep.resolved || []).length ? fresh : () => false;
@@ -1106,7 +1191,10 @@ function Doctor({ rep }) {
   const openFinding = (x) => {
     const check = rep.checks.find((c) => c.id === x.check);
     objectDrawer({
-      eyebrow: eyebrow(SEV_PILL[x.severity], check?.title || x.check, x.cluster, x.namespace),
+      // Ignore and Snooze sit in the header, so they're at hand on every tab.
+      eyebrow: html`${eyebrow(SEV_PILL[x.severity], check?.title || x.check, x.cluster, x.namespace)}
+        <span class="ack-acts"><button class="btn sm" data-ack="ignore" title="Leave it as it is: stop showing and counting it" onClick=${async () => { if (await ackAndRefresh(x, false)) closeDrawer(); }}>Ignore</button>
+          <button class="btn sm" data-ack="snooze" title="Hide it for some days" onClick=${async () => { if (await ackAndRefresh(x, true)) closeDrawer(); }}>Snooze…</button></span>`,
       title: x.name, cluster: x.cluster, namespace: x.namespace, kind: x.kind, name: x.check === 'leftover-pods' ? '' : x.name,
       details: html`<p>${x.message}</p>${check && html`<p class="muted">${check.description}</p>`}`,
       commands: [x.hint || ''],
@@ -1120,12 +1208,15 @@ function Doctor({ rep }) {
   const toggled = (id) => (e) => { e.currentTarget.open ? doctorOpen.add(id) : doctorOpen.delete(id); };
   const row = (x, withCheck) => html`<div class="finding" key=${rep.findings.indexOf(x)}><div class="what">${isNew(x) && html`<span class="pill notice">new</span> `}${x.name} <span class="muted" style="font-weight:400">· ${x.cluster}${x.namespace && ' / ' + x.namespace}${x.firstSeen && ` · since ${ago(x.firstSeen)} ago`}</span></div>
           <div class="msg">${withCheck && html`<b>${checkTitle(x.check)}</b> · `}${x.message}</div>
-          <div class="act"><button class="btn sm primary" data-finding=${rep.findings.indexOf(x)} onClick=${() => openFinding(x)}>Open</button></div></div>`;
+          <div class="act"><button class="btn sm" data-ignore=${rep.findings.indexOf(x)} title="Leave it as it is: stop showing and counting it" onClick=${() => ackAndRefresh(x, false)}>Ignore</button>
+            <button class="btn sm" data-snooze=${rep.findings.indexOf(x)} title="Hide it for some days" onClick=${() => ackAndRefresh(x, true)}>Snooze…</button>
+            <button class="btn sm primary" data-finding=${rep.findings.indexOf(x)} onClick=${() => openFinding(x)}>Open</button></div></div>`;
   const errors = Object.entries(rep.errors || {});
   return html`
     <${Head} title="Doctor" sub="A checkup for things that are quietly wrong: runs on its own a few times a day (Settings), or whenever you like." />
     <div class="card hero">
       <div><h2>${rep.running ? 'Examining your clusters…' : ran ? `${plural(rep.findings.length, 'finding')} across ${plural(rep.clusters.length, 'cluster')}${newCount ? ` · ${newCount} new` : ''}` : 'Give your clusters a checkup'}</h2>
+        ${(rep.acknowledged || []).length > 0 && html`<p class="muted">${plural(rep.acknowledged.length, 'finding')} ignored or snoozed, not counted. <a href="#" onClick=${(e) => { e.preventDefault(); doctorOpen.add('acknowledged'); doctor(); setTimeout(() => document.querySelector('[data-check="acknowledged"]')?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 50); }}>See them</a></p>`}
         <p>${rep.running ? 'Looking for dangling services, broken ingresses, blocking PDBs, orphaned volumes and more.'
           : ran ? `Last run ${ago(rep.finishedAt)} ago${rep.scheduled ? ' (automatic)' : ''}, took ${Math.max(1, Math.round((new Date(rep.finishedAt) - new Date(rep.startedAt)) / 1000))}s.${doctorNext(rep)}`
           : 'Looks for dangling services and ingresses, PDBs that will block upgrades, orphaned disks, unused claims and leftover pods. Read-only.'}</p></div>
@@ -1146,6 +1237,14 @@ function Doctor({ rep }) {
         ${list.map((x) => row(x))}
       </details>`;
     })}
+    ${acked.length > 0 && html`<details class="card check" data-check="acknowledged" open=${doctorOpen.has('acknowledged')} onToggle=${toggled('acknowledged')}>
+      <summary><span class="pill">${acked.length}</span>
+        <div><div class="t">Ignored and snoozed</div><div class="d">Findings you're leaving as they are: not shown above and not counted. Snoozed ones come back when the snooze ends.</div></div><span class="chev">›</span></summary>
+      ${acked.map((x) => html`<div class="finding" key=${[x.cluster, x.check, x.kind, x.namespace, x.name].join('|')}><div class="what">${x.name} <span class="muted" style="font-weight:400">· ${x.cluster}${x.namespace && ' / ' + x.namespace}</span></div>
+        <div class="msg"><b>${checkTitle(x.check)}</b> · ${x.found ? x.message : html`not found by the latest checkup${x.message && ` (was: ${x.message})`}`}</div>
+        <div class="msg">${ackLine(x.ack)}</div>
+        <div class="act"><button class="btn sm" data-unack=${x.name} onClick=${() => unackFinding(x)}>${x.ack.until ? 'End snooze' : 'Un-ignore'}</button></div></div>`)}
+    </details>`}
     ${ran && resolved.length > 0 && html`<details class="card check" data-check="resolved" open=${doctorOpen.has('resolved')} onToggle=${toggled('resolved')}>
       <summary><span class="pill ok">${resolved.length}</span>
         <div><div class="t">Resolved recently</div><div class="d">Findings a later checkup no longer found, kept for a week.</div></div><span class="chev">›</span></summary>
@@ -1234,8 +1333,14 @@ function Settings({ s, ov, startTab }) {
       mcp: { enabled: f.mcpOn, port: +f.mcpPort || 7411, key: f.mcpKey.trim() },
       ignoredNamespaces: f.ignoredNamespaces.split('\n').map((x) => x.trim()).filter(Boolean),
     };
-    try { await api('/api/settings', { method: 'PUT', body: JSON.stringify(next) }); } catch (e) { toast(e.message.replace(/^\d+ /, '')); return false; }
+    let saved;
+    try { saved = await api('/api/settings', { method: 'PUT', body: JSON.stringify(next) }); } catch (e) { toast(e.message.replace(/^\d+ /, '')); return false; }
     toast('Settings saved');
+    // The server expands ~ and $HOME: show the file it actually reads.
+    if (saved && typeof saved.kubeconfig === 'string') {
+      s.kubeconfig = saved.kubeconfig;
+      if (live.current.form.kubeconfig.trim() === next.kubeconfig) setForm((g) => ({ ...g, kubeconfig: saved.kubeconfig }));
+    }
     setDirty(false);
     applyDisplaySize(+f.displaySize); // a browser zooms the page itself; the app's windows are zoomed for it
     s.logCollection = logCollection;
@@ -1320,7 +1425,7 @@ function Settings({ s, ov, startTab }) {
           <button class="btn sm" data-tag-edit="" style="margin-top:8px">Edit cluster tags…</button>
           <p class="muted" style="font-size:12px;margin:6px 0 0">Tags are yours: kept only in k8s-buddy's settings on this computer (never written to your kubeconfig). Use them to filter clusters, and in Cost optimization to group clusters that could share capacity.</p>
         </div>`)}
-      ${row('clusters', 'Kubeconfig', 'Empty uses $KUBECONFIG or ~/.kube/config. New and removed contexts are picked up every 30 seconds, or right away with Reload.', html`
+      ${row('clusters', 'Kubeconfig', 'Empty uses $KUBECONFIG or ~/.kube/config. ~ and $HOME are expanded when you save, so this shows the file that is read. New and removed contexts are picked up every 30 seconds, or right away with Reload.', html`
         <div><div style="display:flex;gap:8px"><input class="input" id="kubeconfig" style="flex:1" value=${form.kubeconfig} onInput=${field('kubeconfig')} placeholder="~/.kube/config" /><button class="btn sm" id="reloadKube" title="Read the kubeconfig again now" disabled=${reload.busy} onClick=${reloadKube}>↻ Reload now</button></div>
           <p class="muted" id="reloadMsg" style="font-size:12px;margin:6px 0 0" aria-live="polite">${reload.msg}</p></div>`)}
       ${row('doctor', 'Doctor checkups', 'The Doctor checks every cluster on its own this often. The buddy shows what it found and says "psst" when there\'s more than last time.', html`
