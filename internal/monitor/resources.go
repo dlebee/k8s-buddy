@@ -31,7 +31,9 @@ type Resource struct {
 	Status    string    `json:"status"`
 	Health    Health    `json:"health"`
 	Created   time.Time `json:"created"`
-	Cols      []string  `json:"cols"`
+	// Started is when a pod's containers last started (pods only; zero when none has yet).
+	Started time.Time `json:"started,omitzero"`
+	Cols    []string  `json:"cols"`
 	// Usage is set on pods (summed container requests/limits and live usage) and nodes (live usage,
 	// requests of the pods on it, and allocatable in the Lim fields); -1 = unknown/unset.
 	Usage *RowUsage `json:"usage,omitempty"`
@@ -172,9 +174,18 @@ type Unavailable struct {
 	Detail  string `json:"detail,omitempty"`
 }
 
+// unavailable says why a cluster has nothing to list for a resource. One that never answered has no
+// error for the resource itself, only for the connection: without that it would "load" forever.
 func unavailable(c *cluster, resource string) Unavailable {
 	msg := c.resourceError(resource)
+	c.mu.Lock()
+	status, lastErr := c.status, c.lastErr
+	c.mu.Unlock()
 	switch {
+	case status == StatusSignIn:
+		return Unavailable{Cluster: c.name, Reason: "sign-in", Detail: lastErr}
+	case status == StatusError:
+		return Unavailable{Cluster: c.name, Reason: "unreachable", Detail: lastErr}
 	case msg == "":
 		return Unavailable{Cluster: c.name, Reason: "loading"}
 	case strings.Contains(msg, "forbidden"):
@@ -419,12 +430,30 @@ func listPods(c *cluster) []Resource {
 			restarts += cs.RestartCount
 		}
 		out = append(out, Resource{
-			Namespace: p.Namespace, Name: p.Name, Status: status, Health: h, Created: p.CreationTimestamp.Time,
+			Namespace: p.Namespace, Name: p.Name, Status: status, Health: h, Created: p.CreationTimestamp.Time, Started: lastStart(p),
 			Cols:  []string{fmt.Sprintf("%d/%d", ready, len(p.Spec.Containers)), fmt.Sprint(restarts), p.Spec.NodeName, p.Status.PodIP},
 			Usage: podRequests(p),
 		})
 	}
 	return out
+}
+
+// lastStart is when the most recently started container of a pod started. A crash, an OOM kill or a
+// node reboot starts containers again in the same pod, so its age says nothing about that. While a
+// container waits to be started again, its previous run counts.
+func lastStart(p *corev1.Pod) time.Time {
+	var last time.Time
+	for _, cs := range p.Status.ContainerStatuses {
+		for _, s := range []corev1.ContainerState{cs.State, cs.LastTerminationState} {
+			if s.Running != nil && s.Running.StartedAt.After(last) {
+				last = s.Running.StartedAt.Time
+			}
+			if s.Terminated != nil && s.Terminated.StartedAt.After(last) {
+				last = s.Terminated.StartedAt.Time
+			}
+		}
+	}
+	return last
 }
 
 // podStatus mirrors the STATUS column logic of `kubectl get pods`.

@@ -27,10 +27,9 @@ var appIcon []byte
 
 const (
 	postMessage = "window.chrome.webview.postMessage"
-	// pageBase is how much larger Windows shows the pages at Display size 100%: they are sized for
-	// macOS, where a Retina screen draws every point with two pixels. At Windows' 96 dpi the same
-	// page drew at half that size, so 100% here is twice the CSS size to look like 100% on a Mac.
-	pageBase = 2.0
+	// pageBase is 1, as on macOS: WebView2 already draws the pages at the scale set in Windows, so
+	// enlarging them here as well made everything twice as large as in other apps.
+	pageBase = 1.0
 	// The overview is made at the start and later only shown: making a web view waits on WebView2 in
 	// a message loop, and doing that on a click raced with the clicks that followed.
 	overviewAtStart = true

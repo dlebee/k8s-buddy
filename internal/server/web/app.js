@@ -408,6 +408,9 @@ const resourcesHash = (f) => '#resources?' + new URLSearchParams(Object.entries(
 function columnsFor(f, list) {
   const usage = list.items.some((r) => r.usage);
   const nodes = f.kind === 'nodes' || f.kind === 'clusters'; // a cluster row sums its nodes
+  // After Restarts, which it belongs with: next to Age it was past the edge of most windows.
+  const started = { id: 'started', label: 'Last start', tip: 'When its containers last started: a crash, an OOM kill or a node reboot restarts them without changing the age. Click to sort newest first',
+    td: (r) => html`<td class="muted" title=${r.started ? new Date(r.started).toLocaleString() : ''}>${ago(r.started)}</td>` };
   const cols = [
     { id: 'health', label: '', fixed: true, td: (r) => html`<td style="width:18px"><span class=${`dot ${r.health}`}></span></td>` },
     { id: 'name', label: 'Name', fixed: true, td: (r) => html`<td class="name" title=${r.name}>${r.name}</td>` },
@@ -418,7 +421,7 @@ function columnsFor(f, list) {
       { id: 'cpu', label: 'CPU', usage: true, td: (r) => (nodes ? nodeUsageCells : usageCells)(r.usage, 'cpu') },
       { id: 'memory', label: 'Memory', usage: true, td: (r) => (nodes ? nodeUsageCells : usageCells)(r.usage, 'mem') },
     ] : []),
-    ...list.columns.map((label, ci) => ({
+    ...list.columns.flatMap((label, ci) => [{
       id: 'c:' + label, label,
       td: (r) => {
         const v = r.cols[ci] ?? '';
@@ -426,7 +429,7 @@ function columnsFor(f, list) {
         if (nodes && label === 'Disks') return diskCell(v);
         return html`<td title=${v}>${v}</td>`;
       },
-    })),
+    }, ...(f.kind === 'pods' && label === 'Restarts' ? [started] : [])]),
     { id: 'age', label: 'Age', td: (r) => html`<td class="muted">${ago(r.created)}</td>` },
   ];
   const hidden = hiddenColumns(f.kind);
@@ -450,7 +453,7 @@ function Resources({ f, list, crd, clusterNames, load, draw, latest }) {
       if (!latest()) return;
       history.replaceState(null, '', resourcesHash(f));
       await load();
-      if (latest()) document.getElementById('resTable')?.scrollTo({ top: 0 }); // other rows: from the first one
+      if (latest()) listToTop();
     }, 250);
     return (v) => { f.q = v; send(); };
   }, [f]);
@@ -475,15 +478,24 @@ function Resources({ f, list, crd, clusterNames, load, draw, latest }) {
       <${ResourceFoot} list=${list} cols=${cols} /></div>`;
 }
 
-// Dropdown is a toolbar button with a menu that closes on a click elsewhere.
+// Dropdown is a toolbar button with a menu that closes on a click elsewhere or with Escape.
 function Dropdown({ id, label, title, children }) {
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
   useEffect(() => {
     if (!open) return;
     const close = (e) => { if (!ref.current?.contains(e.target)) setOpen(false); };
+    // Before the page's own Escape, which would close an open drawer as well.
+    const key = (e) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      setOpen(false);
+      ref.current?.firstElementChild.focus();
+    };
     document.addEventListener('click', close, true);
-    return () => document.removeEventListener('click', close, true);
+    document.addEventListener('keydown', key, true);
+    return () => { document.removeEventListener('click', close, true); document.removeEventListener('keydown', key, true); };
   }, [open]);
   // The menu opens to the left of its button's right edge, unless it would leave the page there.
   useLayoutEffect(() => {
@@ -495,6 +507,8 @@ function Dropdown({ id, label, title, children }) {
     <div class="colpick-menu" id=${id + 'Menu'} hidden=${!open}>${children}</div></span>`;
 }
 
+// The rows are about to come in another order: start at the first one again.
+const listToTop = () => document.getElementById('resTable')?.scrollTo({ top: 0 });
 const reload = (load) => load().catch((e) => toast(e.message.replace(/^\d+ /, '').slice(0, 140)));
 
 // StatusPicker leaves rows out by status (finished CronJob pods); the choice is kept per kind.
@@ -519,9 +533,14 @@ function ColumnPicker({ f, cols, load, draw }) {
     draw();
     if (unsort) reload(load);
   };
-  const defaults = () => { setListView(f.kind, { hidden: undefined, order: undefined, widths: undefined }); draw(); };
+  const defaults = () => {
+    setListView(f.kind, { hidden: undefined, order: undefined, widths: undefined, sort: undefined, reverse: undefined, hideStatus: undefined });
+    draw();
+    listToTop();
+    reload(load);
+  };
   return html`<${Dropdown} id="fCols" title="Choose columns" label="Columns">
-    <div class="colpick-head">Columns<button class="btn sm" data-reset title="The usual columns, in their usual order and widths" onClick=${defaults}>Defaults</button></div>
+    <div class="colpick-head">Columns<button class="btn sm" data-reset title="This list as it was at first: its columns, their order and widths, the sort, and every status shown" onClick=${defaults}>Defaults</button></div>
     ${cols?.all.filter((c) => !c.fixed).map((c) => html`<label key=${c.id}><input type="checkbox" data-col=${c.id} checked=${!hidden.has(c.id)} onChange=${(e) => toggle(c.id, e.target.checked)} /> ${c.label}</label>`)}
     <div class="colpick-note">Drag a column's title to move it, its right edge to resize it.</div>
   <//>`;
@@ -551,9 +570,10 @@ function ResourceTable({ f, list, cols, load, draw }) {
   if (!items.length) {
     const waiting = list.unavailable.some((u) => u.reason === 'loading');
     const denied = list.unavailable.length && list.unavailable.every((u) => u.reason === 'no access');
+    const away = list.unavailable.length && list.unavailable.every((u) => u.reason === 'unreachable' || u.reason === 'sign-in');
     const showAll = () => { setListView(f.kind, { hideStatus: undefined }); draw(); reload(load); };
     if (!waiting && list.hidden) return html`<div class="empty"><span class="big">🔍</span>${list.hidden === 1 ? 'The only match is' : `All ${list.hidden.toLocaleString()} matches are`} hidden by status. <button class="btn sm" onClick=${showAll}>Show all statuses</button></div>`;
-    return html`<div class="empty"><span class="big">${waiting ? '⏳' : denied ? '🔒' : f.problems ? '✨' : '🔍'}</span>${waiting ? 'Loading…' : denied ? "You don't have access to list these on any cluster." : f.problems ? 'No problems here.' : 'Nothing here.'}</div>`;
+    return html`<div class="empty"><span class="big">${waiting ? '⏳' : denied ? '🔒' : away ? '🔌' : f.problems ? '✨' : '🔍'}</span>${waiting ? 'Loading…' : denied ? "You don't have access to list these on any cluster." : away ? 'Nothing here from the clusters that can be reached.' : f.problems ? 'No problems here.' : 'Nothing here.'}</div>`;
   }
   // First click sorts, the second turns it around, the third goes back to the usual order. The
   // server sorts, so it covers every row and not only the ones shown.
@@ -561,6 +581,7 @@ function ResourceTable({ f, list, cols, load, draw }) {
     if (dragged.current) { dragged.current = false; return; }
     setListView(f.kind, lv.sort !== c.id ? { sort: c.id, reverse: undefined } : !lv.reverse ? { reverse: true } : { sort: undefined, reverse: undefined });
     draw();
+    listToTop();
     reload(load);
   };
   // track follows the pointer until it's let go. done(false) means it was interrupted.
@@ -615,6 +636,9 @@ function ResourceTable({ f, list, cols, load, draw }) {
     if (e.button !== 0) return;
     const x0 = e.clientX;
     let next = null;
+    // Laying out a thousand rows takes longer than the mouse needs for its next move. One update per
+    // frame, with the latest width, keeps the moves from queueing up behind each other.
+    let frame = 0;
     const from = { ...lv.widths };
     for (const th of table.current.querySelectorAll('th[data-id]')) if (th.dataset.id !== 'health') from[th.dataset.id] ??= th.offsetWidth + 1;
     track(e, (ev) => {
@@ -622,8 +646,9 @@ function ResourceTable({ f, list, cols, load, draw }) {
       if (!next && Math.abs(dx) < 3) return;
       document.body.classList.add('resizing');
       next = { ...from, [c.id]: Math.max(MIN_COL_WIDTH, Math.round(from[c.id] + dx)) };
-      setLive(next);
+      frame ||= requestAnimationFrame(() => { frame = 0; setLive(next); });
     }, (ok) => {
+      cancelAnimationFrame(frame);
       document.body.classList.remove('resizing');
       if (ok && next) setListView(f.kind, { widths: next });
       setLive(null);
@@ -633,7 +658,7 @@ function ResourceTable({ f, list, cols, load, draw }) {
     : f.kind === 'clusters' ? 'Live usage of all nodes against their allocatable; the tick marks what pods request. Click to sort heaviest first' : 'Click to sort heaviest first';
   return html`<table ref=${table} class=${widths ? 'sized' : ''} style=${widths ? `width:max(100%, ${shown.reduce((n, c) => n + width(c), 0)}px)` : ''}>
     ${widths && html`<colgroup>${shown.map((c) => html`<col key=${c.id} style=${`width:${width(c)}px`} />`)}<col /></colgroup>`}
-    <thead><tr>${shown.map((c) => html`<th key=${c.id} data-id=${c.id} class=${lv.sort === c.id ? 'sorted' + (lv.reverse ? ' asc' : '') : ''} title=${c.usage ? usageTip : undefined} onPointerDown=${(e) => startMove(e, c)} onClick=${() => sortBy(c)}>${c.label}${c.id !== 'health' && html`<span class="col-grip" title="Drag to resize · double-click for automatic widths" onPointerDown=${(e) => startResize(e, c)} onClick=${(e) => e.stopPropagation()} onDblClick=${(e) => { e.stopPropagation(); setListView(f.kind, { widths: undefined }); draw(); }}></span>`}</th>`)}${widths && html`<th class="fill"></th>`}</tr></thead>
+    <thead><tr>${shown.map((c) => html`<th key=${c.id} data-id=${c.id} class=${lv.sort === c.id ? 'sorted' + (lv.reverse ? ' asc' : '') : ''} title=${c.usage ? usageTip : c.tip} onPointerDown=${(e) => startMove(e, c)} onClick=${() => sortBy(c)}>${c.label}${c.id !== 'health' && html`<span class="col-grip" title="Drag to resize · double-click for automatic widths" onPointerDown=${(e) => startResize(e, c)} onClick=${(e) => e.stopPropagation()} onDblClick=${(e) => { e.stopPropagation(); setListView(f.kind, { widths: undefined }); draw(); }}></span>`}</th>`)}${widths && html`<th class="fill"></th>`}</tr></thead>
     <tbody>${rows}</tbody></table>`;
 }
 
@@ -644,6 +669,8 @@ function ResourceFoot({ list, cols }) {
   if (list.total > list.items.length) notes.push(`Showing first ${list.items.length.toLocaleString()} of ${list.total.toLocaleString()} — narrow it down with filters.`);
   const by = (r) => list.unavailable.filter((u) => u.reason === r).map((u) => u.cluster);
   if (by('loading').length) notes.push(`Loading from ${plural(by('loading').length, 'cluster')}… (first look at this kind takes a few seconds)`);
+  if (by('unreachable').length) notes.push(`Can't reach ${by('unreachable').join(', ')}`);
+  if (by('sign-in').length) notes.push(`Waiting for you to sign in: ${by('sign-in').join(', ')}`);
   if (by('no access').length) notes.push(`No access on ${by('no access').join(', ')}`);
   if (by('error').length) notes.push(`Errors on ${by('error').join(', ')}`);
   if (usage && list.noMetrics?.length) notes.push(`No live usage from ${list.noMetrics.join(', ')} (metrics API unavailable) — showing requests only`);
@@ -1064,7 +1091,8 @@ function objectDrawer({ eyebrow, title, details, cluster, namespace, kind, name,
 async function resourceDrawer(kind, r, columns) {
   const d = await api('/api/resource?' + objectQuery(kind, r));
   const kv = [...(r.status ? [['Status', html`<${HealthPill} h=${r.health} text=${r.status} />`]] : []), ['Cluster', r.cluster], ...(r.namespace ? [['Namespace', r.namespace]] : []),
-    ...columns.map((c, i) => [c, r.cols[i] || '–']), ...(r.created ? [['Created', `${new Date(r.created).toLocaleString()} (${ago(r.created)} ago)`]] : [])];
+    ...columns.map((c, i) => [c, r.cols[i] || '–']), ...(r.created ? [['Created', `${new Date(r.created).toLocaleString()} (${ago(r.created)} ago)`]] : []),
+    ...(r.started ? [['Last start', `${new Date(r.started).toLocaleString()} (${ago(r.started)} ago)`]] : [])];
   const generic = html`<dl class="kv">${kv.map(([k, v]) => html`<dt>${k}</dt><dd>${v}</dd>`)}</dl>
     <div class="section-title" style="margin-top:6px">Recent warnings</div>
     ${d.events.length ? html`<div class="card alerts">${d.events.map((e) => html`<div class="alert warning"><div class="stripe"></div><div><div class="meta"><b>${e.status}</b><span>${ago(e.created)} ago</span><span>×${e.cols[2]}</span></div><div class="detail">${e.cols[1]}</div></div><div></div></div>`)}</div>`

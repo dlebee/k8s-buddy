@@ -144,7 +144,9 @@ main.fill > * { flex: none; }
 main.fill > #view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 main.fill > #view > .ui-screen > * { flex: none; }
 main.fill > #view > .ui-screen > .list-card { flex: 0 1 auto; min-height: 260px; display: flex; flex-direction: column; overflow: hidden; }
-.list-card .table-wrap { flex: 0 1 auto; min-height: 0; }
+/* Always with room for the lower scroll bar: WebKit (Mac, Linux) doesn't make the list taller when the
+   bar shows up, and it covered the last row. */
+.list-card .table-wrap { flex: 0 1 auto; min-height: 0; overflow-x: scroll; }
 .list-card .table-foot { flex: none; }
 .list-card .table-wrap::-webkit-scrollbar { width: 12px; height: 12px; }
 .list-card .table-wrap::-webkit-scrollbar-thumb { background: var(--faint); border: 3px solid var(--surface); border-radius: 6px; min-height: 40px; }
@@ -255,6 +257,7 @@ mark.cs-hit.on { background: var(--warn); color: #fff; }
   .sidebar { width: auto; flex-direction: row; overflow-x: auto; padding: 8px; border-right: 0; border-bottom: 1px solid var(--border); }
   .subnav { display: none !important; }
   .brand { display: none; } nav { flex-direction: row; } nav.bottom { margin: 0; }
+  .sidebar nav#nav { flex-wrap: wrap; } .sidebar nav a { min-width: max-content; }
   main { padding: 18px 16px 40px; }
   .form .row { grid-template-columns: 1fr; gap: 8px; }
 }
@@ -618,7 +621,7 @@ td.dkc.bad { color: var(--bad); font-weight: 600; }
 .mcp-cmd { display: flex; gap: 8px; align-items: center; margin-top: 6px; } .mcp-cmd code { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 
 /* settings tabs */
-.set-tabs { padding: 0; margin: -4px 0 12px; overflow-x: auto; scrollbar-width: none; }
+.set-tabs { padding: 0; margin: -4px 0 12px; flex-wrap: wrap; }
 .set-tabs button { white-space: nowrap; }
 .form .row[hidden] { display: none; }
 
