@@ -28,6 +28,16 @@ jobs:
             node --check --input-type=module < "$f" || { echo "::error file=$f::syntax error"; exit 1; }
           done
       - run: go build -o k8s-buddy-bin ./cmd/k8s-buddy
+      - name: The build with windows of its own, as released
+        env: {CGO_ENABLED: '0'}
+        run: |
+          go vet -tags purego,production ./internal/ui ./cmd/k8s-buddy
+          go test -tags purego,production ./internal/ui
+          for arch in amd64 arm64; do
+            GOARCH=$arch go build -tags purego,production -o "k8s-buddy-linux-$arch" ./cmd/k8s-buddy
+          done
+          # The Windows windows are plain Go too: catch what doesn't compile without a Windows runner.
+          for arch in amd64 arm64; do GOOS=windows GOARCH=$arch go vet -tags production ./internal/ui ./cmd/k8s-buddy; done
 
   build:
     # On a pull request: only with the full-ci label (and when a label is added, only for that one).
@@ -47,7 +57,7 @@ jobs:
         with: {go-version-file: go.mod}
       - run: go vet ./...
       - run: go test ./...
-      - run: go build -o k8s-buddy-bin ./cmd/k8s-buddy
+      - run: go build -tags production -o k8s-buddy-bin ./cmd/k8s-buddy
 
   windows-msi:
     if: >-
@@ -65,7 +75,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $env:CGO_ENABLED = '0'
-          go build -ldflags "-H=windowsgui -X main.version=0.0.0-ci" -o build/amd64/k8s-buddy.exe ./cmd/k8s-buddy
+          go build -tags production -ldflags "-H=windowsgui -X main.version=0.0.0-ci" -o build/amd64/k8s-buddy.exe ./cmd/k8s-buddy
           & ./packaging/windows/build-msi.ps1 -Version 0.0.0-ci -Arch x64 -BinDir build/amd64 -Out dist/k8s-buddy-ci-x64.msi
       - name: Install, check and uninstall the MSI
         shell: pwsh

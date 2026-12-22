@@ -1,0 +1,41 @@
+# Starts the Linux build on a small XFCE desktop (a virtual screen) and checks its native windows:
+# the buddy, a click that opens the panel, a second one that opens the overview. The screenshots are
+# kept to look at. On a pull request it runs only with the `full-ci` label (see ci.yml).
+name: Linux UI smoke test
+
+on:
+  push:
+    branches: [main]
+    paths: ['internal/ui/**', 'go.mod', '.github/workflows/linux-ui.yml']
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (contains(github.event.pull_request.labels.*.name, 'full-ci') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'full-ci'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod, cache: false}
+      - name: Build
+        run: CGO_ENABLED=0 go build -tags purego,production -o k8s-buddy ./cmd/k8s-buddy
+      - name: Install a desktop
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends libgtk-4-1 libwebkitgtk-6.0-4 \
+            xvfb xauth xfwm4 xfce4-panel dbus-x11 wmctrl xdotool imagemagick fonts-dejavu-core
+      - name: Start it and click the buddy
+        run: dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24' bash .github/linux-ui.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: {name: linux-ui, path: out/, if-no-files-found: warn}

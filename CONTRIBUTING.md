@@ -57,8 +57,8 @@ workloads that trigger the detectors and doctor checks. See *Testing against a t
 - **Monitoring stays read-only.** Detectors and doctor checks only list and watch. Anything that changes
   a cluster goes through the console, which asks the user to confirm.
 - **Never retain secret values.** Secrets are redacted as they're received; keep it that way.
-- **Keep the core portable.** Only `internal/ui/ui_darwin.m` is macOS-specific; CI builds and tests on
-  macOS, Windows and Linux.
+- **Keep the core portable.** Only the `internal/ui/wails_<system>` files are specific to one
+  system; CI builds and tests on macOS, Windows and Linux.
 - **Alerts should say why.** Prefer a specific cause and a next step over a generic symptom, and dedupe
   per workload rather than per pod.
 - Add a unit test for new detectors and checks (see `internal/monitor/*_test.go` for fake listers).
@@ -70,7 +70,7 @@ workloads that trigger the detectors and doctor checks. See *Testing against a t
 3. Describe what you changed and how you tested it; screenshots help for UI changes.
 
 Each push to a pull request runs the quick checks on Linux only (vet, tests, the web UI's scripts,
-build). The macOS and Windows builds, the Windows installer and the Windows UI smoke test run once
-the pull request has the `full-ci` label, or when a maintainer runs the `ci` and
-`Windows UI smoke test` workflows by hand on the branch. They must pass before it merges, and they
+build). The macOS and Windows builds, the Windows installer and the Windows and Linux UI smoke tests
+run once the pull request has the `full-ci` label, or when a maintainer runs the `ci`,
+`Windows UI smoke test` and `Linux UI smoke test` workflows by hand on the branch. They must pass before it merges, and they
 run again on `main`.

@@ -20,7 +20,7 @@ for arch in arm64 amd64; do
 	(cd "$ROOT" && CGO_ENABLED=1 GOOS=darwin GOARCH="$arch" \
 		CGO_CFLAGS="-arch $clang_arch -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" \
 		CGO_LDFLAGS="-arch $clang_arch -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" \
-		go build -trimpath -ldflags "$LDFLAGS" -o "$BUILD/k8s-buddy-$arch" ./cmd/k8s-buddy)
+		go build -tags production -trimpath -ldflags "$LDFLAGS" -o "$BUILD/k8s-buddy-$arch" ./cmd/k8s-buddy)
 done
 
 rm -rf "$APP"

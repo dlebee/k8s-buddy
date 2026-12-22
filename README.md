@@ -93,6 +93,20 @@ overview keeps k8s-buddy running in the tray; quit from the tray icon's menu. Se
 live in `%AppData%\k8s-buddy\`, with the app's log, `k8s-buddy.log`: it starts over past 5 MB, keeps
 the previous one as `k8s-buddy.log.1`, and never records the app's access token.
 
+### Linux
+
+The tarball from the releases (or `make run`) shows the floating buddy, the alert panel, the overview
+window and a tray icon with the same menu. It needs GTK 4 and WebKitGTK 6.0, which current desktops have
+or can install: `libgtk-4-1 libwebkitgtk-6.0-4` on Debian and Ubuntu, `gtk4 webkitgtk6.0` on Fedora,
+`gtk4 webkitgtk-6.0` on Arch. The buddy uses X11, also on a Wayland desktop (through XWayland): Wayland
+doesn't let an app place its own windows. Without XWayland there is no buddy, only the panel, the
+overview and the tray icon; GNOME shows tray icons with its AppIndicator extension.
+
+Without a desktop session or those libraries k8s-buddy runs as with `--headless`: it logs the address to
+open in a browser. The released binary needs glibc; on Alpine, build it yourself with a plain
+`CGO_ENABLED=0 go build ./cmd/k8s-buddy` (no windows of its own). Settings and history live in
+`~/.config/k8s-buddy/`.
+
 ## Releases
 
 Push a version tag and the [release workflow](.github/workflows/release.yml) does the rest:
@@ -131,18 +145,17 @@ kubeconfig ─▶ manager ─▶ one monitor per context (client-go informers + 
                               │
             127.0.0.1 HTTP API + SSE (random port, per-launch token)
                               │
-  native shell (Cocoa + WKWebView, or Win32 + WebView2): buddy · alert panel · overview · menu bar/tray
+  native shell (Wails: WKWebView, WebView2 or WebKitGTK): buddy · alert panel · overview · menu bar/tray
 ```
 
 - `internal/monitor` — informers, detectors, resources, doctor
 - `internal/alert` — store and the `Filter` interface
 - `internal/server` — local API and the embedded web UI
-- `internal/ui` — the macOS shell (`ui_darwin.m`), the Windows shell (`native_windows.go`) and a headless fallback
+- `internal/ui` — the native shell on [Wails](https://wails.io) (`native_wails.go`), what each system needs beyond it (`wails_darwin.*`, `wails_windows.go`, `wails_linux.go`) and a headless fallback
 
 ## Roadmap
 
 - **Bring your own model**: the `alert.Filter` interface is where an LLM can review deterministic alerts and drop noisy false alarms before they nudge you.
-- A Linux shell. Everything outside `internal/ui` is portable; CI builds and tests on macOS, Windows and Linux, and `--headless` already works everywhere.
 - Launch at login, notifications, more doctor checks, custom rules.
 
 ## Contributing

@@ -1,5 +1,6 @@
 # Starts the Windows build on a real Windows desktop and checks its native window (WebView2):
-# the app must stay up, open its windows, and the screenshot is kept to look at.
+# the app must stay up, open its windows, take a click on the buddy and survive its WebView2 processes
+# ending. The screenshots are kept to look at.
 # On a pull request it runs only with the `full-ci` label (see ci.yml).
 name: Windows UI smoke test
 
@@ -32,7 +33,7 @@ jobs:
         shell: pwsh
         run: |
           $env:CGO_ENABLED = '0'
-          go build -o k8s-buddy.exe ./cmd/k8s-buddy
+          go build -tags production -o k8s-buddy.exe ./cmd/k8s-buddy
           if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 
       - name: Start it and look at its windows
@@ -59,7 +60,23 @@ jobs:
             [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
             [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
             [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+            [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+            [DllImport("user32.dll")] static extern void mouse_event(uint f, uint x, uint y, uint d, IntPtr e);
+            [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string c, string t);
             public struct RECT { public int L, T, R, B; }
+            // Real mouse input, as from a person. x and y count from the window's bottom-right corner.
+            public static bool Click(uint pid, int w, int x, int y) {
+              bool done = false;
+              EnumWindows((h, l) => {
+                uint p; GetWindowThreadProcessId(h, out p); RECT r; GetWindowRect(h, out r);
+                if (done || p != pid || !IsWindowVisible(h) || r.R - r.L != w) return true;
+                SetCursorPos(r.R - x, r.B - y); System.Threading.Thread.Sleep(200);
+                mouse_event(2, 0, 0, 0, IntPtr.Zero); System.Threading.Thread.Sleep(60); mouse_event(4, 0, 0, 0, IntPtr.Zero);
+                return done = true;
+              }, IntPtr.Zero);
+              return done;
+            }
+            public static bool Shown(string title) { return IsWindowVisible(FindWindow("K8sBuddy", title)); }
             // Asks every window of the app to close (WM_CLOSE), as taskkill without /F or an
             // installer does to a windowed app. (taskkill itself reaches no window of this test's
             // console build on the runner.)
@@ -96,12 +113,27 @@ jobs:
           }
           $wins = ([Wins]::Of([uint32]$p.Id)) -split "`r?`n" | Where-Object { $_ }
           $wins | ForEach-Object { Write-Host $_ }
-          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-          $g = [System.Drawing.Graphics]::FromImage($bmp)
-          $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
           New-Item -ItemType Directory -Force out | Out-Null
-          $bmp.Save("out\desktop.png", [System.Drawing.Imaging.ImageFormat]::Png)
+          function Save-Screen($name) {
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $bmp.Save("out\$name.png", [System.Drawing.Imaging.ImageFormat]::Png)
+          }
+          Save-Screen 'desktop'
+          # One click on the buddy (its middle) opens the panel.
+          $clicked = [Wins]::Click([uint32]$p.Id, 280, 66, 70)
+          Start-Sleep -Seconds 4
+          $panel = [Wins]::Shown('k8s-buddy alerts')
+          Save-Screen 'panel'
+          # WebView2's processes end: every page must come back by itself.
+          Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" |
+            Where-Object { $_.ParentProcessId -eq $p.Id } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+          Start-Sleep -Seconds 20
+          Save-Screen 'after-webview2-ended'
+          $loads = @(Select-String -Path "$env:RUNNER_TEMP\kb.err" -Pattern 'msg="page loaded" window=overview').Count
+          $alive = -not $p.HasExited
           # Asked to close (not forced): it must quit, not linger without its windows.
           Write-Host "asked $([Wins]::CloseAll([uint32]$p.Id)) windows to close"
           $closed = $p.WaitForExit(20000)
@@ -109,9 +141,13 @@ jobs:
           Start-Sleep -Seconds 2
           Copy-Item "$env:RUNNER_TEMP\kb.err" out\k8s-buddy.log
           Get-Content out\k8s-buddy.log | Select-Object -Last 40
-          foreach ($c in 'K8sBuddyOverview', 'K8sBuddyPopup') {
-            if (-not ($wins | Where-Object { $_ -like "$c *" -and $_ -notlike '*children=0' })) { throw "no $c window with a web view in it" }
-          }
+          $withPage = @($wins | Where-Object { $_ -like "K8sBuddy *" -and $_ -notlike '*children=0' })
+          if ($withPage.Count -lt 3) { throw "only $($withPage.Count) windows with a web view in them, want the buddy, the panel and the overview" }
+          if (-not ($wins | Where-Object { $_ -like "K8sBuddy 'k8s-buddy' visible=True*" })) { throw 'nothing is shown' }
+          if (-not $clicked) { throw 'the buddy is not on screen' }
+          if (-not $panel) { throw 'a click on the buddy did not open the panel' }
+          if (-not $alive) { throw 'k8s-buddy ended with its WebView2 processes' }
+          if ($loads -lt 2) { throw 'the overview did not come back after its WebView2 processes ended' }
           if (-not $closed) { throw 'k8s-buddy was asked to close and kept running' }
           # Pages talk to the window through chrome.webview.postMessage (wrapped to send strings only).
           if (-not (Select-String -Path out\k8s-buddy.log -Pattern 'page answers' -Quiet)) { throw 'no page message arrived: the pages cannot reach their window' }
