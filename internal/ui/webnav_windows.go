@@ -41,6 +41,9 @@ var pCoTaskMemFree = windows.NewLazySystemDLL("ole32.dll").NewProc("CoTaskMemFre
 //
 //go:uintptrescapes
 func comCall(obj uintptr, slot int, args ...uintptr) uintptr {
+	if obj == 0 { // its WebView2 has ended
+		return uintptr(windows.E_POINTER)
+	}
 	vtbl := *(*uintptr)(unsafe.Add(nil, obj))
 	fn := *(*uintptr)(unsafe.Add(unsafe.Add(nil, vtbl), slot*int(unsafe.Sizeof(uintptr(0)))))
 	r, _, _ := syscall.SyscallN(fn, append([]uintptr{obj}, args...)...)

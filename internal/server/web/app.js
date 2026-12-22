@@ -310,7 +310,7 @@ function Subnav({ active, kinds, crds }) {
     ${sections.map((sec) => html`<div class="sub-section">${sec}</div>
       ${kinds.filter((k) => k.section === sec).map((k) => html`<a key=${k.id} data-kind=${k.id} class=${k.id === active ? 'on' : ''} onClick=${() => pick(k.id)}>${k.label}</a>`)}`)}
     <div class="sub-section">Custom resources ${crds.length > 0 && html`<span class="muted">${crds.length}</span>`}</div>
-    ${crds.length ? html`<${SearchInput} class="sub-filter" id="crdFilter" placeholder="Filter CRDs…" value="" spellcheck="false" onInput=${onFilter} />` : html`<div class="sub-empty">None found</div>`}
+    ${crds.length ? html`<${SearchInput} class="sub-filter" id="crdFilter" placeholder="Filter CRDs…" value="" spellcheck=${false} onInput=${onFilter} />` : html`<div class="sub-empty">None found</div>`}
     ${groupNames.map((g) => {
       const items = groups[g].filter((c) => !filter || g.includes(filter) || c.kind.toLowerCase().includes(filter));
       const open = !!filter || items.some((c) => crKind(c) === active);
@@ -362,10 +362,16 @@ const HealthPill = ({ h, text }) => html`<span class=${`pill ${h === 'ok' ? 'ok'
 const DEFAULT_HIDDEN = { pods: ['c:IP'], nodes: ['c:OS image'] };
 const hiddenColumns = (kind) => new Set(listView(kind).hidden || DEFAULT_HIDDEN[kind] || []);
 
+// Which render of the list is the latest: a search still waiting to go out, or a slow answer, from an
+// older one (another kind, before "Only problems") is dropped.
+let listRender = 0;
+
 async function resources(params) {
+  const mine = ++listRender;
+  const latest = () => mine === listRender && current === 'resources';
   await Promise.all([loadKinds(), loadReleases(), loadListViews()]);
   const ov = clustersCache || await loadClusters();
-  if (current !== 'resources') return;
+  if (!latest()) return;
   const kind = params.get('kind') || 'pods';
   const f = { kind, q: params.get('q') || '', problems: params.get('problems') === '1' };
   const clusterNames = ov.clusters.filter((c) => c.stats).map((c) => c.name);
@@ -373,8 +379,8 @@ async function resources(params) {
   const crd = crds.find((c) => crKind(c) === kind);
   let list = null;
   const draw = () => {
-    if (current !== 'resources' || route().params.get('kind') && route().params.get('kind') !== f.kind) return;
-    mountScreen(view, html`<${Resources} key=${kind} f=${f} list=${list} crd=${crd} clusterNames=${clusterNames} load=${load} draw=${draw} />`);
+    if (!latest() || route().params.get('kind') && route().params.get('kind') !== f.kind) return;
+    mountScreen(view, html`<${Resources} key=${kind} f=${f} list=${list} crd=${crd} clusterNames=${clusterNames} load=${load} draw=${draw} latest=${latest} />`);
   };
   let asked = 0;
   async function load() {
@@ -383,17 +389,17 @@ async function resources(params) {
     const qs = new URLSearchParams({ kind: f.kind, cluster: scopeParam('clusters'), namespace: scopeParam('namespaces'), q: f.q, problems: f.problems ? '1' : '', sort: lv.sort || '', reverse: lv.reverse ? '1' : '' });
     for (const s of lv.hideStatus || []) qs.append('hideStatus', s);
     const got = await api('/api/resources?' + qs);
-    if (n !== asked) return; // a newer search or sort is on its way
+    if (n !== asked || !latest()) return; // a newer search or sort is on its way
     // A kind with nothing listed yet (a custom resource with no objects) can come back with null lists.
     for (const k of ['items', 'columns', 'namespaces', 'unavailable']) got[k] ||= [];
-    if (current !== 'resources' || route().params.get('kind') && route().params.get('kind') !== f.kind) return;
+    if (route().params.get('kind') && route().params.get('kind') !== f.kind) return;
     list = got;
     draw();
     if (list.unavailable.some((u) => u.reason === 'loading')) setTimeout(() => current === 'resources' && resources.refresh?.(), 2500);
   }
   draw();
   await load();
-  resources.refresh = load;
+  if (latest()) resources.refresh = load;
 }
 
 const resourcesHash = (f) => '#resources?' + new URLSearchParams(Object.entries({ ...f, problems: f.problems ? '1' : '' }).filter(([, v]) => v));
@@ -437,9 +443,17 @@ name:web  looks only at the name; also ns:, cluster:, status: and any column, li
 -status:completed  leaves matches out
 A cluster's name only counts with cluster:`;
 
-function Resources({ f, list, crd, clusterNames, load, draw }) {
+function Resources({ f, list, crd, clusterNames, load, draw, latest }) {
   const [refreshing, setRefreshing] = useState(false);
-  const search = useMemo(() => debounce((v) => { f.q = v; history.replaceState(null, '', resourcesHash(f)); load(); }, 250), [f]);
+  const search = useMemo(() => {
+    const send = debounce(async () => {
+      if (!latest()) return;
+      history.replaceState(null, '', resourcesHash(f));
+      await load();
+      if (latest()) document.getElementById('resTable')?.scrollTo({ top: 0 }); // other rows: from the first one
+    }, 250);
+    return (v) => { f.q = v; send(); };
+  }, [f]);
   const refresh = async () => {
     setRefreshing(true);
     try { await load(); } catch (e) { toast(e.message.replace(/^\d+ /, '').slice(0, 140)); }
@@ -450,7 +464,7 @@ function Resources({ f, list, crd, clusterNames, load, draw }) {
     <${Head} title=${kindLabel(f.kind)} sub=${crd ? html`<code>${crd.group}/${crd.version}</code> · custom resource on ${plural(crd.clusters.length, 'cluster')}` : 'Across all your clusters.'} />
     <div class="toolbar">
       <span id="fPickers"><${Pickers} clusters=${clusterNames} namespaces=${list?.namespaces || []} namespaced=${list ? list.namespaced : true} /></span>
-      <${SearchInput} class="input search" id="fQ" placeholder="Search, web*, name:web…" title=${SEARCH_TIP} value=${f.q} autocomplete="off" spellcheck="false" onInput=${search} />
+      <${SearchInput} class="input search" id="fQ" placeholder="Search, web*, name:web…" title=${SEARCH_TIP} value=${f.q} autocomplete="off" spellcheck=${false} onInput=${search} />
       <label class="toggle"><input type="checkbox" id="fProblems" checked=${f.problems} onChange=${(e) => go('resources', { ...f, problems: e.target.checked ? '1' : '' })} /> Only problems</label>
       <${StatusPicker} f=${f} list=${list} load=${load} draw=${draw} />
       <${ColumnPicker} f=${f} cols=${cols} load=${load} draw=${draw} />
@@ -558,7 +572,7 @@ function ResourceTable({ f, list, cols, load, draw }) {
       el.removeEventListener('pointermove', move);
       el.removeEventListener('pointerup', up);
       el.removeEventListener('pointercancel', cancel);
-      el.removeEventListener('lostpointercapture', cancel);
+      document.removeEventListener('lostpointercapture', cancel);
       done(ok);
     };
     const up = () => end(true), cancel = () => end(false);
@@ -566,7 +580,8 @@ function ResourceTable({ f, list, cols, load, draw }) {
     el.addEventListener('pointermove', move);
     el.addEventListener('pointerup', up);
     el.addEventListener('pointercancel', cancel);
-    el.addEventListener('lostpointercapture', cancel); // the title is gone: a refresh emptied the list
+    // On the document: when a refresh took the title away, the event can't reach the title itself.
+    document.addEventListener('lostpointercapture', cancel);
   };
   const startMove = (e, c) => {
     dragged.current = false;
@@ -601,7 +616,7 @@ function ResourceTable({ f, list, cols, load, draw }) {
     const x0 = e.clientX;
     let next = null;
     const from = { ...lv.widths };
-    for (const th of table.current.querySelectorAll('th[data-id]')) if (th.dataset.id !== 'health') from[th.dataset.id] = th.offsetWidth + 1;
+    for (const th of table.current.querySelectorAll('th[data-id]')) if (th.dataset.id !== 'health') from[th.dataset.id] ??= th.offsetWidth + 1;
     track(e, (ev) => {
       const dx = (ev.clientX - x0) / cssZoom();
       if (!next && Math.abs(dx) < 3) return;
@@ -835,7 +850,7 @@ function Console({ lines, prefill }) {
               <span class="console-confirm"><button class="btn sm danger" data-yes onClick=${() => b.answer(true)}>Run it</button><button class="btn sm" data-no onClick=${() => b.answer(false)}>Cancel</button></span></pre>`
           : html`<pre class=${`console-out ${b.state === 'cancelled' ? 'muted' : b.bad ? 'bad' : ''}`}>${b.state === 'running' ? 'running…' : b.state === 'cancelled' ? 'cancelled' : b.out}</pre>`}
       </div>`)}</div>
-      <form class="console-prompt" id="cForm" onSubmit=${(e) => { e.preventDefault(); const c = input.current.value.trim(); if (c) run(c); }}><span>$</span><input id="cIn" ref=${input} spellcheck="false" autocomplete="off" onKeyDown=${onKey} /><button class="btn sm primary">Run</button></form>
+      <form class="console-prompt" id="cForm" onSubmit=${(e) => { e.preventDefault(); const c = input.current.value.trim(); if (c) run(c); }}><span>$</span><input id="cIn" ref=${input} spellcheck=${false} autocomplete="off" onKeyDown=${onKey} /><button class="btn sm primary">Run</button></form>
     </div>`;
 }
 
@@ -1548,7 +1563,7 @@ function Settings({ s, ov, startTab }) {
           <div class="toolbar"><button class="btn sm" id="selNone" onClick=${() => setAll(() => true)}>Uncheck all</button><button class="btn sm" id="selAll" onClick=${() => setAll(() => false)}>Check all</button><button class="btn sm danger" id="selBad" onClick=${() => setAll((n, ex) => ex || byName[n]?.status === 'error')}>Uncheck unreachable</button></div>
           <div class="ctx-list">${ov.clusters.filter((c) => listedContexts(ov).includes(c.name)).map((c) => html`<label key=${c.name}><input type="checkbox" data-ctx=${c.name} checked=${!form.excluded.has(c.name)} onChange=${(e) => set((f) => { const ex = new Set(f.excluded); e.target.checked ? ex.delete(c.name) : ex.add(c.name); return { excluded: ex }; })} />
             <span class=${`dot ${c.status === 'connected' ? clusterHealth(c) : c.status}`}></span><span class="n">${c.name}</span>${c.version && ver(c.version, 'ctx-ver')}<span class="muted" style="font-size:12px">${statusLabel[c.status] || c.status}</span>
-            <input class="input tag-in" data-tags=${c.name} value=${form.tags[c.name]} onInput=${(e) => set((f) => ({ tags: { ...f.tags, [c.name]: e.target.value } }))} placeholder="tags: prod, eastus" title="Your own tags for this cluster, comma-separated. Stored only in k8s-buddy's settings, never in your kubeconfig." spellcheck="false" autocomplete="off" /></label>`)}</div>
+            <input class="input tag-in" data-tags=${c.name} value=${form.tags[c.name]} onInput=${(e) => set((f) => ({ tags: { ...f.tags, [c.name]: e.target.value } }))} placeholder="tags: prod, eastus" title="Your own tags for this cluster, comma-separated. Stored only in k8s-buddy's settings, never in your kubeconfig." spellcheck=${false} autocomplete="off" /></label>`)}</div>
           <button class="btn sm" data-tag-edit="" style="margin-top:8px">Edit cluster tags…</button>
           <p class="muted" style="font-size:12px;margin:6px 0 0">Tags are yours: kept only in k8s-buddy's settings on this computer (never written to your kubeconfig). Use them to filter clusters, and in Cost optimization to group clusters that could share capacity.</p>
         </div>`)}
@@ -1565,7 +1580,7 @@ function Settings({ s, ov, startTab }) {
           <label class="toggle" style="color:var(--text)"><input type="checkbox" id="mcpOn" checked=${form.mcpOn} onChange=${(e) => set((f) => ({ mcpOn: e.target.checked, mcpKey: e.target.checked && !f.mcpKey ? newMCPKey() : f.mcpKey }))} /> Run a local MCP server</label>
           <div class="mcp-fields">
             <label class="toggle" style="color:var(--text)">Port <input class="input" type="number" id="mcpPort" min="1024" max="65535" value=${form.mcpPort} onInput=${field('mcpPort')} style="width:100px" /></label>
-            <label class="toggle mcp-key" style="color:var(--text)">Key <input class="input" type=${showKey ? 'text' : 'password'} id="mcpKey" value=${form.mcpKey} onInput=${field('mcpKey')} placeholder="at least 16 characters" spellcheck="false" autocomplete="off" /></label>
+            <label class="toggle mcp-key" style="color:var(--text)">Key <input class="input" type=${showKey ? 'text' : 'password'} id="mcpKey" value=${form.mcpKey} onInput=${field('mcpKey')} placeholder="at least 16 characters" spellcheck=${false} autocomplete="off" /></label>
             <button class="btn sm" id="mcpShow" type="button" onClick=${() => setShowKey(!showKey)}>${showKey ? 'Hide' : 'Show'}</button><button class="btn sm" id="mcpNew" type="button" onClick=${() => { set({ mcpKey: newMCPKey() }); setShowKey(true); }}>Regenerate</button><button class="btn sm" id="mcpCopy" type="button" onClick=${() => copyCmd(form.mcpKey)}>Copy key</button>
           </div>
           <${MCPStatus} tick=${mcpTick} keyNow=${() => live.current.form.mcpKey.trim()} />
@@ -1683,7 +1698,7 @@ function LogNamespaces({ watched, logNs, setLogNs }) {
     return html`<div key=${c.name} class=${`lc-row ${isOpen ? 'open' : ''}`}>
       <button class="lc-head" type="button" data-lc=${c.name} aria-expanded=${String(isOpen)} onClick=${() => { setOpen(isOpen ? null : c.name); setFilter(''); }}><span class="lc-car">${isOpen ? '▾' : '▸'}</span><span class=${`dot ${c.status === 'connected' ? clusterHealth(c) : c.status}`}></span><span class="n">${c.name}</span><span class=${`count ${chosen.length ? '' : 'neutral'}`}>${chosen.length}</span></button>
       <div class="lc-chips">${chosen.length ? chosen.map((n) => html`<span class="tag-chip" key=${n}>${n}<button type="button" data-rm=${c.name} data-rmns=${n} title=${`Stop collecting ${n}`} aria-label=${`Remove ${n}`} onClick=${() => pick(c.name, n, false)}>×</button></span>`) : html`<span class="muted lc-none">${isOpen ? 'Tick namespaces below' : 'none · click to pick'}</span>`}</div>
-      ${isOpen && html`<div class="lc-pick"><input class="input lc-find" placeholder="Filter namespaces…" value=${filter} onInput=${(e) => setFilter(e.target.value.trim())} spellcheck="false" autocomplete="off" /><div class="lc-ns">${nsList(c.name)}</div></div>`}
+      ${isOpen && html`<div class="lc-pick"><input class="input lc-find" placeholder="Filter namespaces…" value=${filter} onInput=${(e) => setFilter(e.target.value.trim())} spellcheck=${false} autocomplete="off" /><div class="lc-ns">${nsList(c.name)}</div></div>`}
     </div>`;
   })}</div>`;
 }

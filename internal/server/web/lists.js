@@ -10,11 +10,12 @@ export async function loadListViews() { views ||= await api('/api/lists').catch(
 export const listView = (kind) => views?.[kind] || {};
 
 // setListView changes part of a list's setup; undefined puts that part back to its default.
-// Saves go out one after the other, so an older one can't land last. Resolves when stored.
+// Only the change is sent, so another window's changes to the same list are kept. Saves go out one
+// after the other, so an older one can't land last. Resolves when stored.
 export function setListView(kind, patch) {
   views ||= {};
   views[kind] = JSON.parse(JSON.stringify({ ...listView(kind), ...patch }));
-  const body = JSON.stringify({ kind, view: views[kind] });
+  const body = JSON.stringify({ kind, patch }, (_, v) => (v === undefined ? null : v));
   const sent = saving.then(() => api('/api/lists', { method: 'PUT', body }));
   saving = sent.catch(() => {});
   return sent.catch(() => window.buddyToast?.("Couldn't save this list's layout"));

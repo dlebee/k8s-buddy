@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -169,25 +170,42 @@ func columnCompare(id string, columns []string) func(a, b Resource) int {
 	return nil
 }
 
-// compareValues orders numbers by size ("2" before "10", also "2/3" before "10/10"), before text.
+// compareValues orders amounts by size: numbers ("2" before "10", also "2/3" before "10/10"), then
+// times ("45s" before "10m"), then sizes ("20Gi" before "100Gi"), and all of them before text.
 func compareValues(a, b string) int {
-	x, xok := leadingNumber(a)
-	y, yok := leadingNumber(b)
-	switch {
-	case xok && yok:
-		if d := cmp.Compare(x, y); d != 0 {
-			return d
-		}
-	case xok:
-		return -1
-	case yok:
-		return 1
-	}
-	return strings.Compare(a, b)
+	ka, x := amount(a)
+	kb, y := amount(b)
+	return cmp.Or(cmp.Compare(ka, kb), cmp.Compare(x, y), strings.Compare(a, b))
 }
 
-func leadingNumber(s string) (float64, bool) {
+const (
+	kindNumber = iota
+	kindTime
+	kindSize
+	kindText
+)
+
+var sizeUnits = map[string]float64{"Ki": 1 << 10, "Mi": 1 << 20, "Gi": 1 << 30, "Ti": 1 << 40, "Pi": 1 << 50,
+	"k": 1e3, "M": 1e6, "G": 1e9, "T": 1e12, "P": 1e15}
+
+func amount(s string) (kind int, v float64) {
 	n, _, _ := strings.Cut(s, "/")
-	f, err := strconv.ParseFloat(n, 64)
-	return f, err == nil && f == f // not "NaN"
+	if f, err := strconv.ParseFloat(n, 64); err == nil && f == f { // not "NaN"
+		return kindNumber, f
+	}
+	days, rest := 0, s
+	if d, after, ok := strings.Cut(s, "d"); ok {
+		if n, err := strconv.Atoi(d); err == nil {
+			days, rest = n, cmp.Or(after, "0")
+		}
+	}
+	if d, err := time.ParseDuration(rest); err == nil {
+		return kindTime, float64(days)*86400 + d.Seconds()
+	}
+	if i := strings.LastIndexAny(s, "0123456789"); i >= 0 {
+		if f, err := strconv.ParseFloat(s[:i+1], 64); err == nil && sizeUnits[s[i+1:]] > 0 {
+			return kindSize, f * sizeUnits[s[i+1:]]
+		}
+	}
+	return kindText, 0
 }

@@ -37,7 +37,10 @@ type listViews struct {
 
 const maxListViews = 500 // custom resource kinds count too
 
-var errTooManyLists = errors.New("too many lists have their own layout")
+var (
+	errTooManyLists = errors.New("too many lists have their own layout")
+	errBadList      = errors.New("not a list layout")
+)
 
 // load reads the file once. One that can't be parsed is started over: it only holds layouts.
 func (l *listViews) load() error {
@@ -56,13 +59,18 @@ func (l *listViews) load() error {
 	return nil
 }
 
-func (l *listViews) set(kind string, v ListView) error {
+// change applies a patch to one list's layout: a null puts that part back to its default.
+func (l *listViews) change(kind string, patch map[string]json.RawMessage) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if err := l.load(); err != nil {
 		return err
 	}
 	old, had := l.m[kind]
+	v, err := old.patched(patch)
+	if err != nil {
+		return err
+	}
 	if v.empty() {
 		delete(l.m, kind)
 	} else if !had && len(l.m) >= maxListViews {
@@ -70,7 +78,7 @@ func (l *listViews) set(kind string, v ListView) error {
 	} else {
 		l.m[kind] = v
 	}
-	err := l.save()
+	err = l.save()
 	if err != nil { // what's in memory stays what's on disk
 		if had {
 			l.m[kind] = old
@@ -79,6 +87,29 @@ func (l *listViews) set(kind string, v ListView) error {
 		}
 	}
 	return err
+}
+
+// patched is v with the parts in patch replaced, or cleared where patch has null.
+func (v ListView) patched(patch map[string]json.RawMessage) (ListView, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return v, err
+	}
+	parts := map[string]json.RawMessage{}
+	if err := json.Unmarshal(b, &parts); err != nil {
+		return v, err
+	}
+	for k, p := range patch {
+		parts[k] = p
+	}
+	if b, err = json.Marshal(parts); err != nil {
+		return v, err
+	}
+	var out ListView
+	if err := json.Unmarshal(b, &out); err != nil {
+		return v, errBadList
+	}
+	return out, nil
 }
 
 func (l *listViews) save() error {
@@ -103,11 +134,11 @@ func (l *listViews) handleGet(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, l.m)
 }
 
-// handlePut replaces one list's layout; an empty one goes back to the defaults.
+// handlePut changes parts of one list's layout, and leaves the rest as another window may have set it.
 func (l *listViews) handlePut(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Kind string   `json:"kind"`
-		View ListView `json:"view"`
+		Kind  string                     `json:"kind"`
+		Patch map[string]json.RawMessage `json:"patch"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -117,10 +148,12 @@ func (l *listViews) handlePut(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "kind is missing or too long", http.StatusBadRequest)
 		return
 	}
-	if err := l.set(in.Kind, in.View); err != nil {
+	if err := l.change(in.Kind, in.Patch); err != nil {
 		code := http.StatusInternalServerError
 		if errors.Is(err, errTooManyLists) {
 			code = http.StatusConflict
+		} else if errors.Is(err, errBadList) {
+			code = http.StatusBadRequest
 		}
 		http.Error(w, err.Error(), code)
 		return

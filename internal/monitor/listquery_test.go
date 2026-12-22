@@ -100,3 +100,13 @@ func TestListSort(t *testing.T) {
 		}
 	}
 }
+
+func TestCompareValues(t *testing.T) {
+	want := []string{"1", "2/3", "10/10", "45s", "10m", "1h", "47h", "3d", "3d4h", "500Mi", "20Gi", "100Gi", "1Ti", "", "default", "web-1"}
+	got := slices.Clone(want)
+	slices.Reverse(got)
+	slices.SortFunc(got, compareValues)
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
