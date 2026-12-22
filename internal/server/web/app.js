@@ -427,6 +427,8 @@ function columnsFor(f, list) {
         return html`<td title=${v}>${v}</td>`;
       },
     })),
+    ...(f.kind === 'pods' ? [{ id: 'started', label: 'Last start', tip: 'When its containers last started: a crash, an OOM kill or a node reboot restarts them without changing the age. Click to sort newest first',
+      td: (r) => html`<td class="muted" title=${r.started ? new Date(r.started).toLocaleString() : ''}>${ago(r.started)}</td>` }] : []),
     { id: 'age', label: 'Age', td: (r) => html`<td class="muted">${ago(r.created)}</td>` },
   ];
   const hidden = hiddenColumns(f.kind);
@@ -633,7 +635,7 @@ function ResourceTable({ f, list, cols, load, draw }) {
     : f.kind === 'clusters' ? 'Live usage of all nodes against their allocatable; the tick marks what pods request. Click to sort heaviest first' : 'Click to sort heaviest first';
   return html`<table ref=${table} class=${widths ? 'sized' : ''} style=${widths ? `width:max(100%, ${shown.reduce((n, c) => n + width(c), 0)}px)` : ''}>
     ${widths && html`<colgroup>${shown.map((c) => html`<col key=${c.id} style=${`width:${width(c)}px`} />`)}<col /></colgroup>`}
-    <thead><tr>${shown.map((c) => html`<th key=${c.id} data-id=${c.id} class=${lv.sort === c.id ? 'sorted' + (lv.reverse ? ' asc' : '') : ''} title=${c.usage ? usageTip : undefined} onPointerDown=${(e) => startMove(e, c)} onClick=${() => sortBy(c)}>${c.label}${c.id !== 'health' && html`<span class="col-grip" title="Drag to resize · double-click for automatic widths" onPointerDown=${(e) => startResize(e, c)} onClick=${(e) => e.stopPropagation()} onDblClick=${(e) => { e.stopPropagation(); setListView(f.kind, { widths: undefined }); draw(); }}></span>`}</th>`)}${widths && html`<th class="fill"></th>`}</tr></thead>
+    <thead><tr>${shown.map((c) => html`<th key=${c.id} data-id=${c.id} class=${lv.sort === c.id ? 'sorted' + (lv.reverse ? ' asc' : '') : ''} title=${c.usage ? usageTip : c.tip} onPointerDown=${(e) => startMove(e, c)} onClick=${() => sortBy(c)}>${c.label}${c.id !== 'health' && html`<span class="col-grip" title="Drag to resize · double-click for automatic widths" onPointerDown=${(e) => startResize(e, c)} onClick=${(e) => e.stopPropagation()} onDblClick=${(e) => { e.stopPropagation(); setListView(f.kind, { widths: undefined }); draw(); }}></span>`}</th>`)}${widths && html`<th class="fill"></th>`}</tr></thead>
     <tbody>${rows}</tbody></table>`;
 }
 
@@ -1064,7 +1066,8 @@ function objectDrawer({ eyebrow, title, details, cluster, namespace, kind, name,
 async function resourceDrawer(kind, r, columns) {
   const d = await api('/api/resource?' + objectQuery(kind, r));
   const kv = [...(r.status ? [['Status', html`<${HealthPill} h=${r.health} text=${r.status} />`]] : []), ['Cluster', r.cluster], ...(r.namespace ? [['Namespace', r.namespace]] : []),
-    ...columns.map((c, i) => [c, r.cols[i] || '–']), ...(r.created ? [['Created', `${new Date(r.created).toLocaleString()} (${ago(r.created)} ago)`]] : [])];
+    ...columns.map((c, i) => [c, r.cols[i] || '–']), ...(r.created ? [['Created', `${new Date(r.created).toLocaleString()} (${ago(r.created)} ago)`]] : []),
+    ...(r.started ? [['Last start', `${new Date(r.started).toLocaleString()} (${ago(r.started)} ago)`]] : [])];
   const generic = html`<dl class="kv">${kv.map(([k, v]) => html`<dt>${k}</dt><dd>${v}</dd>`)}</dl>
     <div class="section-title" style="margin-top:6px">Recent warnings</div>
     ${d.events.length ? html`<div class="card alerts">${d.events.map((e) => html`<div class="alert warning"><div class="stripe"></div><div><div class="meta"><b>${e.status}</b><span>${ago(e.created)} ago</span><span>×${e.cols[2]}</span></div><div class="detail">${e.cols[1]}</div></div><div></div></div>`)}</div>`

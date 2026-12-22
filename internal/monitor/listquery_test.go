@@ -79,8 +79,8 @@ func TestListSort(t *testing.T) {
 	now := time.Now()
 	cols := []string{"Restarts", "Ready"}
 	rows := []Resource{
-		{Name: "a", Created: now.Add(-3 * time.Hour), Cols: []string{"10", "1/1"}, Usage: &RowUsage{CPU: 5}},
-		{Name: "b", Created: now.Add(-1 * time.Hour), Cols: []string{"2", "10/10"}, Usage: &RowUsage{CPU: 50}},
+		{Name: "a", Created: now.Add(-3 * time.Hour), Started: now.Add(-time.Minute), Cols: []string{"10", "1/1"}, Usage: &RowUsage{CPU: 5}},
+		{Name: "b", Created: now.Add(-1 * time.Hour), Started: now.Add(-time.Hour), Cols: []string{"2", "10/10"}, Usage: &RowUsage{CPU: 50}},
 		{Name: "c", Created: now.Add(-2 * time.Hour), Cols: []string{"", "2/3"}},
 	}
 	for _, c := range []struct {
@@ -90,6 +90,8 @@ func TestListSort(t *testing.T) {
 		{ResourceQuery{}, []string{"a", "b", "c"}},
 		{ResourceQuery{Sort: "age", Limit: 1}, []string{"b"}},
 		{ResourceQuery{Sort: "age", Reverse: true}, []string{"a", "c", "b"}},
+		{ResourceQuery{Sort: "started"}, []string{"a", "b", "c"}}, // restarted a minute ago; c never started
+		{ResourceQuery{Sort: "started", Reverse: true}, []string{"c", "b", "a"}},
 		{ResourceQuery{Sort: "c:Restarts"}, []string{"b", "a", "c"}},
 		{ResourceQuery{Sort: "c:Ready"}, []string{"a", "c", "b"}},
 		{ResourceQuery{Sort: "cpu"}, []string{"b", "a", "c"}},
