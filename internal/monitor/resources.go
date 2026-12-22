@@ -174,9 +174,18 @@ type Unavailable struct {
 	Detail  string `json:"detail,omitempty"`
 }
 
+// unavailable says why a cluster has nothing to list for a resource. One that never answered has no
+// error for the resource itself, only for the connection: without that it would "load" forever.
 func unavailable(c *cluster, resource string) Unavailable {
 	msg := c.resourceError(resource)
+	c.mu.Lock()
+	status, lastErr := c.status, c.lastErr
+	c.mu.Unlock()
 	switch {
+	case status == StatusSignIn:
+		return Unavailable{Cluster: c.name, Reason: "sign-in", Detail: lastErr}
+	case status == StatusError:
+		return Unavailable{Cluster: c.name, Reason: "unreachable", Detail: lastErr}
 	case msg == "":
 		return Unavailable{Cluster: c.name, Reason: "loading"}
 	case strings.Contains(msg, "forbidden"):

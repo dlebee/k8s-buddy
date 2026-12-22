@@ -255,6 +255,7 @@ mark.cs-hit.on { background: var(--warn); color: #fff; }
   .sidebar { width: auto; flex-direction: row; overflow-x: auto; padding: 8px; border-right: 0; border-bottom: 1px solid var(--border); }
   .subnav { display: none !important; }
   .brand { display: none; } nav { flex-direction: row; } nav.bottom { margin: 0; }
+  .sidebar nav#nav { flex-wrap: wrap; } .sidebar nav a { min-width: max-content; }
   main { padding: 18px 16px 40px; }
   .form .row { grid-template-columns: 1fr; gap: 8px; }
 }
@@ -618,7 +619,7 @@ td.dkc.bad { color: var(--bad); font-weight: 600; }
 .mcp-cmd { display: flex; gap: 8px; align-items: center; margin-top: 6px; } .mcp-cmd code { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 
 /* settings tabs */
-.set-tabs { padding: 0; margin: -4px 0 12px; overflow-x: auto; scrollbar-width: none; }
+.set-tabs { padding: 0; margin: -4px 0 12px; flex-wrap: wrap; }
 .set-tabs button { white-space: nowrap; }
 .form .row[hidden] { display: none; }
 

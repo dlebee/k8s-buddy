@@ -219,3 +219,27 @@ func TestCmpUsageSortsByLiveUsage(t *testing.T) {
 		t.Fatal("live usage must rank above requests, and sampled pods above unsampled ones")
 	}
 }
+
+func TestUnavailableReason(t *testing.T) {
+	for name, c := range map[string]struct {
+		status Status
+		resErr string
+		want   string
+	}{
+		"first connection":               {StatusConnecting, "", "loading"},
+		"connected, list on its way":     {StatusConnected, "", "loading"},
+		"never answered":                 {StatusError, "", "unreachable"},
+		"lost before the list came":      {StatusError, "connection refused", "unreachable"},
+		"waiting for a sign-in":          {StatusSignIn, "", "sign-in"},
+		"account may not list this":      {StatusConnected, "pods is forbidden", "no access"},
+		"connected, but the list failed": {StatusConnected, "etcd timed out", "error"},
+	} {
+		cl := &cluster{name: "a", status: c.status, lastErr: "dial tcp 192.0.2.1:443: i/o timeout", resErrs: map[string]resourceErr{}}
+		if c.resErr != "" {
+			cl.resErrs["pods"] = resourceErr{msg: c.resErr}
+		}
+		if got := unavailable(cl, "pods"); got.Reason != c.want {
+			t.Errorf("%s: got %q, want %q", name, got.Reason, c.want)
+		}
+	}
+}
