@@ -408,6 +408,9 @@ const resourcesHash = (f) => '#resources?' + new URLSearchParams(Object.entries(
 function columnsFor(f, list) {
   const usage = list.items.some((r) => r.usage);
   const nodes = f.kind === 'nodes' || f.kind === 'clusters'; // a cluster row sums its nodes
+  // After Restarts, which it belongs with: next to Age it was past the edge of most windows.
+  const started = { id: 'started', label: 'Last start', tip: 'When its containers last started: a crash, an OOM kill or a node reboot restarts them without changing the age. Click to sort newest first',
+    td: (r) => html`<td class="muted" title=${r.started ? new Date(r.started).toLocaleString() : ''}>${ago(r.started)}</td>` };
   const cols = [
     { id: 'health', label: '', fixed: true, td: (r) => html`<td style="width:18px"><span class=${`dot ${r.health}`}></span></td>` },
     { id: 'name', label: 'Name', fixed: true, td: (r) => html`<td class="name" title=${r.name}>${r.name}</td>` },
@@ -418,7 +421,7 @@ function columnsFor(f, list) {
       { id: 'cpu', label: 'CPU', usage: true, td: (r) => (nodes ? nodeUsageCells : usageCells)(r.usage, 'cpu') },
       { id: 'memory', label: 'Memory', usage: true, td: (r) => (nodes ? nodeUsageCells : usageCells)(r.usage, 'mem') },
     ] : []),
-    ...list.columns.map((label, ci) => ({
+    ...list.columns.flatMap((label, ci) => [{
       id: 'c:' + label, label,
       td: (r) => {
         const v = r.cols[ci] ?? '';
@@ -426,17 +429,12 @@ function columnsFor(f, list) {
         if (nodes && label === 'Disks') return diskCell(v);
         return html`<td title=${v}>${v}</td>`;
       },
-    })),
-    ...(f.kind === 'pods' ? [{ id: 'started', label: 'Last start', tip: 'When its containers last started: a crash, an OOM kill or a node reboot restarts them without changing the age. Click to sort newest first',
-      td: (r) => html`<td class="muted" title=${r.started ? new Date(r.started).toLocaleString() : ''}>${ago(r.started)}</td>` }] : []),
+    }, ...(f.kind === 'pods' && label === 'Restarts' ? [started] : [])]),
     { id: 'age', label: 'Age', td: (r) => html`<td class="muted">${ago(r.created)}</td>` },
   ];
   const hidden = hiddenColumns(f.kind);
   const [dot, ...rest] = cols; // the health dot stays in front
-  // An order saved before Last start existed: next to Age, also when Age was moved.
-  let saved = listView(f.kind).order;
-  if (f.kind === 'pods' && saved?.includes('age') && !saved.includes('started')) saved = saved.toSpliced(saved.indexOf('age'), 0, 'started');
-  const order = columnOrder(saved, rest.map((c) => c.id));
+  const order = columnOrder(listView(f.kind).order, rest.map((c) => c.id));
   rest.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
   cols.splice(0, cols.length, dot, ...rest);
   return { order, all: cols, shown: cols.filter((c) => c.fixed || !hidden.has(c.id)) };

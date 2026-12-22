@@ -144,7 +144,9 @@ main.fill > * { flex: none; }
 main.fill > #view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 main.fill > #view > .ui-screen > * { flex: none; }
 main.fill > #view > .ui-screen > .list-card { flex: 0 1 auto; min-height: 260px; display: flex; flex-direction: column; overflow: hidden; }
-.list-card .table-wrap { flex: 0 1 auto; min-height: 0; }
+/* Always with room for the lower scroll bar: WebKit (Mac, Linux) doesn't make the list taller when the
+   bar shows up, and it covered the last row. */
+.list-card .table-wrap { flex: 0 1 auto; min-height: 0; overflow-x: scroll; }
 .list-card .table-foot { flex: none; }
 .list-card .table-wrap::-webkit-scrollbar { width: 12px; height: 12px; }
 .list-card .table-wrap::-webkit-scrollbar-thumb { background: var(--faint); border: 3px solid var(--surface); border-radius: 6px; min-height: 40px; }
