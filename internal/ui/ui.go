@@ -24,7 +24,7 @@ type Options struct {
 	OnQuit func()
 	// OnCharacterVisible reports visibility changes made from native UI (tray / context menu).
 	OnCharacterVisible func(bool)
-	// DataDir is the app's data directory (window positions are kept there on Windows).
+	// DataDir is the app's data directory (window positions are kept there).
 	DataDir string
 	Log     *slog.Logger
 }

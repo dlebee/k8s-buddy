@@ -46,7 +46,7 @@ jobs:
         with: {persist-credentials: false}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version-file: go.mod, cache: false}
-      - run: go vet ./... && go test ./...
+      - run: go vet ./... && go test ./... && CGO_ENABLED=0 go test -tags purego,production ./internal/ui
 
   macos:
     name: macOS (sign + notarize)
@@ -179,7 +179,7 @@ jobs:
           foreach ($arch in 'amd64', 'arm64') {
             $env:GOOS = 'windows'; $env:GOARCH = $arch; $env:CGO_ENABLED = '0'
             # windowsgui: no console window pops up when launched from the Start menu or at login.
-            go build -trimpath -ldflags "-s -w -H=windowsgui -X main.version=$env:VERSION" -o "build/$arch/k8s-buddy.exe" ./cmd/k8s-buddy
+            go build -tags production -trimpath -ldflags "-s -w -H=windowsgui -X main.version=$env:VERSION" -o "build/$arch/k8s-buddy.exe" ./cmd/k8s-buddy
             if ($LASTEXITCODE -ne 0) { throw "build failed for $arch" }
           }
 
@@ -265,7 +265,7 @@ jobs:
           for arch in amd64 arm64; do
             dir="build/k8s-buddy-$VERSION-linux-$arch"
             mkdir -p "$dir"
-            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$dir/k8s-buddy" ./cmd/k8s-buddy
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -tags purego,production -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$dir/k8s-buddy" ./cmd/k8s-buddy
             if [ "$arch" = amd64 ]; then
               got="$("$dir/k8s-buddy" -version)"
               [ "$got" = "k8s-buddy $VERSION" ] || { echo "::error::the binary says '$got', want 'k8s-buddy $VERSION'"; exit 1; }
