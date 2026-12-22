@@ -151,14 +151,16 @@ main.fill > #view > .ui-screen > .list-card { flex: 0 1 auto; min-height: 260px;
 .list-card .table-wrap::-webkit-scrollbar-thumb:hover { background: var(--muted); }
 .list-card .table-wrap::-webkit-scrollbar-corner { background: transparent; }
 .list-card table { border-collapse: separate; border-spacing: 0; }
-.list-card th { z-index: 2; touch-action: none; }
+.list-card th { z-index: 2; touch-action: none; -webkit-user-select: none; padding-right: 24px; }
+/* The arrow has its own room, so sorting a narrow column doesn't cut its title. */
+.list-card th.sorted::after { position: absolute; right: 11px; }
 .col-grip { position: absolute; top: 0; right: 0; bottom: 0; width: 9px; cursor: col-resize; }
 .col-grip::after { content: ""; position: absolute; right: 0; top: 25%; bottom: 25%; width: 1px; background: var(--border); }
 .col-grip:hover::after, body.resizing .col-grip:active::after { top: 0; bottom: 0; width: 2px; background: var(--accent); }
 table.sized { table-layout: fixed; }
 table.sized td, table.sized th { max-width: none; overflow: hidden; text-overflow: ellipsis; }
 table.sized .fill { padding: 0; cursor: default; }
-body.col-moving, body.col-moving th { cursor: grabbing; user-select: none; }
+body.col-moving, body.col-moving th { cursor: grabbing; -webkit-user-select: none; user-select: none; }
 th[data-moving] { opacity: .5; }
 th[data-drop=before] { box-shadow: inset 3px 0 0 var(--accent); }
 th[data-drop=after] { box-shadow: inset -3px 0 0 var(--accent); }
@@ -275,7 +277,7 @@ mark.cs-hit.on { background: var(--warn); color: #fff; }
 
 .sidebar-resize { position: absolute; top: 0; right: -3px; bottom: 0; width: 6px; cursor: col-resize; z-index: 5; }
 .sidebar-resize:hover, body.resizing .sidebar-resize { background: var(--accent); opacity: .5; }
-body.resizing { cursor: col-resize; user-select: none; }
+body.resizing { cursor: col-resize; -webkit-user-select: none; user-select: none; }
 .subnav a, nav a { min-width: 0; }
 .subnav a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
