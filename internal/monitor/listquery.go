@@ -125,8 +125,9 @@ func textMatches(value, pattern string) bool {
 var healthOrder = map[Health]int{HealthBad: 0, HealthWarn: 1, HealthNeutral: 2, HealthOK: 3}
 
 // columnCompare orders rows by the column with this id, as the overview names them: health, name,
-// namespace, cluster, status, cpu, memory, age, or "c:" and the label of one of the list's own
-// columns. CPU and memory put the heaviest first and age the newest. Nil for an unknown column.
+// namespace, cluster, status, cpu, memory, started, age, or "c:" and the label of one of the list's
+// own columns. CPU and memory put the heaviest first, started and age the newest. Nil for an unknown
+// column.
 func columnCompare(id string, columns []string) func(a, b Resource) int {
 	text := func(get func(Resource) string) func(a, b Resource) int {
 		return func(a, b Resource) int { return compareValues(get(a), get(b)) }
@@ -142,6 +143,8 @@ func columnCompare(id string, columns []string) func(a, b Resource) int {
 		return func(a, b Resource) int { return strings.Compare(a.Cluster, b.Cluster) }
 	case "status":
 		return func(a, b Resource) int { return strings.Compare(a.Status, b.Status) }
+	case "started":
+		return func(a, b Resource) int { return b.Started.Compare(a.Started) }
 	case "age":
 		return func(a, b Resource) int { return b.Created.Compare(a.Created) }
 	case "cpu", "memory":

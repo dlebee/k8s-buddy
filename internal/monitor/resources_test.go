@@ -49,6 +49,33 @@ func TestPodStatusCompletedJobIsNeutral(t *testing.T) {
 	}
 }
 
+func TestLastStart(t *testing.T) {
+	at := func(h int) metav1.Time { return metav1.NewTime(time.Date(2026, 1, 1, h, 0, 0, 0, time.UTC)) }
+	running := func(h int) corev1.ContainerState {
+		return corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: at(h)}}
+	}
+	ended := func(h int) corev1.ContainerState {
+		return corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{StartedAt: at(h), FinishedAt: at(h + 1)}}
+	}
+	waiting := corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}}
+	for name, c := range map[string]struct {
+		statuses []corev1.ContainerStatus
+		want     time.Time
+	}{
+		"not started yet":            {nil, time.Time{}},
+		"waiting for its first run":  {[]corev1.ContainerStatus{{State: waiting}}, time.Time{}},
+		"never restarted":            {[]corev1.ContainerStatus{{State: running(1)}}, at(1).Time},
+		"restarted after an OOM":     {[]corev1.ContainerStatus{{State: running(5), LastTerminationState: ended(1)}}, at(5).Time},
+		"between two crashes":        {[]corev1.ContainerStatus{{State: waiting, LastTerminationState: ended(3)}}, at(3).Time},
+		"finished job":               {[]corev1.ContainerStatus{{State: ended(2)}}, at(2).Time},
+		"only the sidecar restarted": {[]corev1.ContainerStatus{{State: running(1)}, {State: running(6), LastTerminationState: ended(1)}}, at(6).Time},
+	} {
+		if got := lastStart(&corev1.Pod{Status: corev1.PodStatus{ContainerStatuses: c.statuses}}); !got.Equal(c.want) {
+			t.Errorf("%s: got %v, want %v", name, got, c.want)
+		}
+	}
+}
+
 func TestPodStatusCrashLoopIsBad(t *testing.T) {
 	p := &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{
 		State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
