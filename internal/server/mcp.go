@@ -83,7 +83,7 @@ var mcpTools = []mcpTool{
 		Desc: "Resources of one kind across clusters, with status and health as k8s-buddy sees them. Secrets list names only.",
 		Params: []mcpParam{pKind, pClusters,
 			{Name: "namespace", Desc: "Namespaces, comma-separated. Empty: all.", Type: "string"},
-			{Name: "q", Desc: "Only rows whose name or text contains this.", Type: "string"},
+			{Name: "q", Desc: `Only rows matching every word: name, namespace, status or a column contains it. * stands for any text ("web-*"), name:, ns:, cluster:, status: or a column name looks only there, and a leading - leaves matches out ("-status:completed").`, Type: "string"},
 			{Name: "problems", Desc: "Only resources with a problem.", Type: "boolean"},
 			{Name: "limit", Desc: "Most rows to return (default 200, at most 5000).", Type: "integer"}},
 		Defaults: map[string]string{"limit": "200"}},

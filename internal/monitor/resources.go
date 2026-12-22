@@ -142,10 +142,12 @@ type ResourceQuery struct {
 	Kind       string
 	Clusters   []string // empty means all
 	Namespaces []string // empty means all; cluster-scoped kinds ignore it
-	Search     string
+	Search     string   // see parseSearch
 	Problems   bool
+	HideStatus []string // rows with one of these statuses are left out
 	Limit      int
-	Sort       string // "cpu" or "memory": heaviest first (pods, nodes)
+	Sort       string // a column, see columnCompare; "" keeps the list's own order
+	Reverse    bool
 }
 
 type ResourceList struct {
@@ -155,10 +157,13 @@ type ResourceList struct {
 	Items      []Resource `json:"items"`
 	Total      int        `json:"total"`
 	// NoMetrics lists clusters whose metrics API didn't answer (pods and nodes).
-	NoMetrics   []string      `json:"noMetrics,omitempty"`
-	Problems    int           `json:"problems"`
-	Namespaces  []string      `json:"namespaces"`
-	Unavailable []Unavailable `json:"unavailable"`
+	NoMetrics []string `json:"noMetrics,omitempty"`
+	Problems  int      `json:"problems"`
+	// Statuses counts the rows per status before HideStatus leaves any out; Hidden is how many it did.
+	Statuses    map[string]int `json:"statuses"`
+	Hidden      int            `json:"hidden"`
+	Namespaces  []string       `json:"namespaces"`
+	Unavailable []Unavailable  `json:"unavailable"`
 }
 
 type Unavailable struct {
@@ -261,13 +266,13 @@ func inScope(set []string, v string) bool {
 }
 
 func newResourceList(kind string, columns []string, namespaced bool) ResourceList {
-	return ResourceList{Kind: kind, Columns: columns, Namespaced: namespaced, Items: []Resource{}, Namespaces: []string{}, Unavailable: []Unavailable{}}
+	return ResourceList{Kind: kind, Columns: columns, Namespaced: namespaced, Items: []Resource{}, Statuses: map[string]int{}, Namespaces: []string{}, Unavailable: []Unavailable{}}
 }
 
 // apply filters, counts, sorts and truncates rows according to q.
 func (out *ResourceList) apply(rows []Resource, q ResourceQuery) {
 	nsSet := map[string]bool{}
-	needle := strings.ToLower(q.Search)
+	terms := parseSearch(q.Search, out.Columns)
 	for _, r := range rows {
 		if r.Namespace != "" {
 			nsSet[r.Namespace] = true
@@ -279,7 +284,12 @@ func (out *ResourceList) apply(rows []Resource, q ResourceQuery) {
 		if q.Problems && !bad {
 			continue
 		}
-		if needle != "" && !strings.Contains(strings.ToLower(strings.Join(append([]string{r.Cluster, r.Namespace, r.Name, r.Status}, r.Cols...), " ")), needle) {
+		if slices.ContainsFunc(terms, func(t searchTerm) bool { return !t.matches(r, out.Columns) }) {
+			continue
+		}
+		out.Statuses[r.Status]++
+		if slices.Contains(q.HideStatus, r.Status) {
+			out.Hidden++
 			continue
 		}
 		out.Total++
@@ -288,14 +298,18 @@ func (out *ResourceList) apply(rows []Resource, q ResourceQuery) {
 		}
 		out.Items = append(out.Items, r)
 	}
+	byColumn := columnCompare(q.Sort, out.Columns)
 	slices.SortStableFunc(out.Items, func(a, b Resource) int {
-		if q.Kind == "events" {
-			return b.Created.Compare(a.Created)
-		}
-		if (q.Sort == "cpu" || q.Sort == "memory") && a.Usage != nil && b.Usage != nil {
-			if d := cmpUsage(b.Usage, a.Usage, q.Sort); d != 0 {
+		if byColumn != nil {
+			d := byColumn(a, b)
+			if q.Reverse {
+				d = -d
+			}
+			if d != 0 {
 				return d
 			}
+		} else if q.Kind == "events" {
+			return b.Created.Compare(a.Created)
 		}
 		return strings.Compare(a.Cluster+"/"+a.Namespace+"/"+a.Name, b.Cluster+"/"+b.Namespace+"/"+b.Name)
 	})

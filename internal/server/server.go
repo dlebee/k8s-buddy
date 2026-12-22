@@ -50,6 +50,7 @@ type Server struct {
 	updates  *update.Checker
 	api      http.Handler // the routes without the token guard, for the MCP server's in-process reads
 	mcp      *mcpServer
+	lists    *listViews
 	pairs    pairRequests    // an app's request for the MCP key, see keyrequest.go
 	logs     *logstore.Store // tests only: otherwise the manager's
 
@@ -64,6 +65,9 @@ func New(store *alert.Store, settings *config.Store, mgr *monitor.Manager) *Serv
 	var b [24]byte
 	_, _ = rand.Read(b[:])
 	s := &Server{token: hex.EncodeToString(b[:]), store: store, settings: settings, mgr: mgr}
+	if settings != nil { // nil in tests
+		s.lists = newListViews(settings.Dir())
+	}
 	s.forwards = &forwarder{env: s.kubectlEnv}
 	return s
 }
@@ -188,6 +192,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/clusters", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.mgr.Overview()) })
 	mux.HandleFunc("GET /api/exposure", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.mgr.Exposure(listParam(r, "cluster"))) })
 	mux.HandleFunc("GET /api/kinds", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, monitor.Kinds()) })
+	mux.HandleFunc("GET /api/lists", s.lists.handleGet)
+	mux.HandleFunc("PUT /api/lists", s.lists.handlePut)
 	mux.HandleFunc("GET /api/resources", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		limit, _ := strconv.Atoi(q.Get("limit"))
@@ -196,7 +202,8 @@ func (s *Server) Handler() http.Handler {
 		}
 		list, err := s.mgr.Resources(monitor.ResourceQuery{
 			Kind: q.Get("kind"), Clusters: listParam(r, "cluster"), Namespaces: listParam(r, "namespace"),
-			Search: q.Get("q"), Problems: q.Get("problems") == "1", Limit: limit, Sort: q.Get("sort"),
+			Search: q.Get("q"), Problems: q.Get("problems") == "1", Limit: limit,
+			Sort: q.Get("sort"), Reverse: q.Get("reverse") == "1", HideStatus: q["hideStatus"],
 		})
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
