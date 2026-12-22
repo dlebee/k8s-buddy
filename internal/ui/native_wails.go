@@ -449,13 +449,16 @@ func (d *wailsDriver) makePanel() {
 	d.panel.setZoom(d.zoom)
 	d.neverClose(d.panel)
 	d.panel.win.OnWindowEvent(events.Common.WindowLostFocus, func(*application.WindowEvent) {
-		d.post(func() {
-			if d.panel.visible() && !d.panel.focused() {
-				d.hidePanel()
-				d.panelHiddenAt = time.Now()
-			}
-		})
+		d.post(d.panelLostFocus)
 	})
+}
+
+// panelLostFocus hides the panel when something else is used, unless it has the focus again by now.
+func (d *wailsDriver) panelLostFocus() {
+	if d.panel.visible() && !d.panel.focused() {
+		d.hidePanel()
+		d.panelHiddenAt = time.Now()
+	}
 }
 
 // neverClose keeps a window that something asks to close (an installer, the task list): it only

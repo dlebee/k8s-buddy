@@ -185,9 +185,10 @@ func (d *wailsDriver) onWindowMessage(hwnd uintptr, m uint32, wp, lp uintptr) (u
 		}
 		return 0, true // not when the sign-out was called off
 	case wmActivate:
-		if d.panel.is(hwnd) && wp&0xFFFF == waInactive && d.panel.visible() {
-			d.hidePanel()
-			d.panelHiddenAt = time.Now()
+		if d.panel.is(hwnd) && wp&0xFFFF == waInactive {
+			// Hide it once the focus has moved. Hidden in the middle of that, Windows gives the focus
+			// to the app behind, and the click on the buddy that took it is lost.
+			d.post(d.panelLostFocus)
 		}
 	case wmSize:
 		// Wails would hide a minimized window's web view, and only show it again in a window it
