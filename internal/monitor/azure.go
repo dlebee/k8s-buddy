@@ -224,12 +224,13 @@ func (m *Manager) StartAzureLogin() AzureStatus {
 				errMsg = "signed in, but tokens still fail: " + reason
 			}
 		}
-		m.az.mu.Lock()
-		m.az.login.Running, m.az.login.Error = false, truncate(errMsg, 300)
-		m.az.mu.Unlock()
+		// Before the sign-in counts as finished, or it would show as finished and still needed.
 		if errMsg == "" {
 			m.azureRestored()
 		}
+		m.az.mu.Lock()
+		m.az.login.Running, m.az.login.Error = false, truncate(errMsg, 300)
+		m.az.mu.Unlock()
 		m.store.Touch()
 	}()
 	return m.AzureStatus()
