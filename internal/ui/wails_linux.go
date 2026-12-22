@@ -34,6 +34,9 @@ const (
 
 // withoutDesktop: a server, or a desktop without the libraries. k8s-buddy works in the browser.
 func withoutDesktop(o Options, why error) Driver {
+	if isSandboxBlocked(why) {
+		return withoutSandbox(o, why)
+	}
 	o.Log.Info("no window of its own: k8s-buddy runs in the browser", "why", why)
 	return newHeadless(o)
 }
@@ -180,6 +183,9 @@ func prepareDesktop() (err error) {
 	}
 	if gtk.webkitMajor() < 2 || gtk.webkitMajor() == 2 && gtk.webkitMinor() < 40 {
 		return fmt.Errorf("WebKitGTK is older than 2.40; %s", installHint)
+	}
+	if err := checkSandbox(); err != nil {
+		return err
 	}
 	// XWayland rather than Wayland where there is a choice: on Wayland an app can't place its
 	// windows or keep one on top, which is all the buddy does. (GDK_BACKEND still wins.)

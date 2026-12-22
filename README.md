@@ -102,6 +102,12 @@ or can install: `libgtk-4-1 libwebkitgtk-6.0-4` on Debian and Ubuntu, `gtk4 webk
 doesn't let an app place its own windows. Without XWayland there is no buddy, only the panel, the
 overview and the tray icon; GNOME shows tray icons with its AppIndicator extension.
 
+Ubuntu 23.10 and later let a program start the sandbox its windows run in only when it has an AppArmor
+profile. Without one k8s-buddy offers to add it when it starts: Ubuntu asks for an administrator's
+password, and k8s-buddy starts over with its windows. Until then it opens in the browser and prints the
+command (with `sudo`) that does the same. The profile (`/etc/apparmor.d/k8s-buddy`) names the program's
+location, so k8s-buddy asks again after you move it.
+
 Without a desktop session or those libraries k8s-buddy runs as with `--headless`: it logs the address to
 open in a browser. The released binary needs glibc; on Alpine, build it yourself with a plain
 `CGO_ENABLED=0 go build ./cmd/k8s-buddy` (no windows of its own). Settings and history live in
