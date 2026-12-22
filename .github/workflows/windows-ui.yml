@@ -122,6 +122,20 @@ jobs:
             $bmp.Save("out\$name.png", [System.Drawing.Imaging.ImageFormat]::Png)
           }
           Save-Screen 'desktop'
+          # A page can load and answer while its window stays empty: look at the picture too.
+          function Test-Painted($name) {
+            $bmp = [System.Drawing.Bitmap]::FromFile((Resolve-Path "out\$name.png")); $light = 0; $blue = 0
+            for ($x = 10; $x -lt 1000; $x += 10) { for ($y = 50; $y -lt 700; $y += 10) {
+              $c = $bmp.GetPixel($x, $y)
+              if ($c.R -gt 200 -and $c.G -gt 200 -and $c.B -gt 200) { $light++ }
+              if ($x -gt 880 -and $y -gt 560 -and $c.B -gt 150 -and $c.B -gt $c.R + 80) { $blue++ }
+            } }
+            $bmp.Dispose()
+            Write-Host "$name`: $light light points (the overview), $blue blue ones (the buddy)"
+            return $light -gt 2000 -and $blue -gt 10
+          }
+          $painted = Test-Painted 'desktop'
+          $answers = @('buddy', 'panel', 'overview' | Where-Object { Select-String -Path "$env:RUNNER_TEMP\kb.err" -Pattern "msg=`"page answers`" page=$_ " -Quiet })
           # One click on the buddy (its middle) opens the panel.
           $clicked = [Wins]::Click([uint32]$p.Id, 280, 66, 70)
           Start-Sleep -Seconds 4
@@ -132,6 +146,7 @@ jobs:
             Where-Object { $_.ParentProcessId -eq $p.Id } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
           Start-Sleep -Seconds 20
           Save-Screen 'after-webview2-ended'
+          $repainted = Test-Painted 'after-webview2-ended'
           $loads = @(Select-String -Path "$env:RUNNER_TEMP\kb.err" -Pattern 'msg="page loaded" window=overview').Count
           $alive = -not $p.HasExited
           # Asked to close (not forced): it must quit, not linger without its windows.
@@ -144,6 +159,9 @@ jobs:
           $withPage = @($wins | Where-Object { $_ -like "K8sBuddy *" -and $_ -notlike '*children=0' })
           if ($withPage.Count -lt 3) { throw "only $($withPage.Count) windows with a web view in them, want the buddy, the panel and the overview" }
           if (-not ($wins | Where-Object { $_ -like "K8sBuddy 'k8s-buddy' visible=True*" })) { throw 'nothing is shown' }
+          if ($answers.Count -lt 3) { throw "only these pages answered: $answers" }
+          if (-not $painted) { throw 'the overview or the buddy is not drawn (see desktop.png)' }
+          if (-not $repainted) { throw 'the overview or the buddy is not drawn after its WebView2 processes ended (see after-webview2-ended.png)' }
           if (-not $clicked) { throw 'the buddy is not on screen' }
           if (-not $panel) { throw 'a click on the buddy did not open the panel' }
           if (-not $alive) { throw 'k8s-buddy ended with its WebView2 processes' }

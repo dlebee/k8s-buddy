@@ -368,6 +368,8 @@ func (v *view) adopt() error {
 			}
 			if !blank {
 				v.navigated(ok != 0, status)
+			} else if v.page.url != "" {
+				v.loadPage()
 			}
 		})
 	})
@@ -439,9 +441,17 @@ func (v *view) register(js string) {
 	comCall(v.web, slotAddScript, uintptr(unsafe.Pointer(p)), 0)
 }
 
+// load shows u. The first time it waits for the empty page Wails starts every web view with: Wails
+// opens that one a moment after making the window, and it would replace a page loaded before it.
+// adopt loads u once the empty page is there, now and after Wails has made the web view again.
 func (v *view) load(u string) {
+	first := v.page.url == ""
 	v.page.url = u
-	v.loadPage()
+	if first {
+		v.expectPage()
+	} else {
+		v.loadPage()
+	}
 }
 
 func (v *view) loading() bool { return !v.page.loaded }
@@ -687,14 +697,19 @@ const pageLoadWait = 20 * time.Second
 
 // loadPage (re)loads the page and checks that it finishes loading.
 func (v *view) loadPage() {
-	at := time.Now()
-	v.page.loaded, v.page.navAt = false, at
+	v.expectPage()
 	p, err := windows.UTF16PtrFromString(v.page.url)
 	if err == nil {
 		if hr := comCall(v.web, slotNavigate, uintptr(unsafe.Pointer(p))); int32(hr) < 0 {
 			winApp.o.Log.Warn("a window's page couldn't be loaded", "window", v.win.Name(), "result", fmt.Sprintf("%#x", uint32(hr)))
 		}
 	}
+}
+
+// expectPage starts waiting for the page: when it hasn't loaded in time, it is loaded again.
+func (v *view) expectPage() {
+	at := time.Now()
+	v.page.loaded, v.page.navAt = false, at
 	time.AfterFunc(pageLoadWait, func() {
 		winApp.post(func() {
 			if !v.page.loaded && v.page.navAt.Equal(at) {
