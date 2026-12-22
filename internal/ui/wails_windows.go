@@ -188,7 +188,7 @@ func (d *wailsDriver) onWindowMessage(hwnd uintptr, m uint32, wp, lp uintptr) (u
 		if d.panel.is(hwnd) && wp&0xFFFF == waInactive {
 			// Hide it once the focus has moved. Hidden in the middle of that, Windows gives the focus
 			// to the app behind, and the click on the buddy that took it is lost.
-			d.post(d.panelLostFocus)
+			later(d.panelLostFocus)
 		}
 	case wmSize:
 		// Wails would hide a minimized window's web view, and only show it again in a window it
@@ -378,6 +378,10 @@ func (v *view) adopt() error {
 		var kind int32
 		comCall(args, 3, uintptr(unsafe.Pointer(&kind))) // get_ProcessFailedKind
 		winApp.o.Log.Warn("a WebView2 process failed", "window", v.win.Name(), "kind", processFailedKind(int(kind)))
+		if kind == failedBrowser && current() {
+			// Wails lets go of this web view now. Until adopt has the next one there is none to call.
+			v.web, v.ctl = 0, 0
+		}
 		if kind <= failedFrameRender || kind == failedGPU {
 			// Wails makes the web view again, or shows the empty page it started with. Then ours.
 			time.AfterFunc(recoverAfter, func() { winApp.post(v.recover) })
@@ -399,6 +403,7 @@ func (v *view) adopt() error {
 func later(f func()) { go winApp.post(f) }
 
 const (
+	failedBrowser     = 0
 	failedFrameRender = 3 // COREWEBVIEW2_PROCESS_FAILED_KIND: 0 browser, 1 render, 2 unresponsive, 3 frame
 	failedGPU         = 6
 	recoverAfter      = time.Second

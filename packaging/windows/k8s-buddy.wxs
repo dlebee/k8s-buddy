@@ -5,7 +5,8 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package Name="k8s-buddy" Manufacturer="David Lebee" Version="$(var.Version)"
            UpgradeCode="07AB1409-7B7A-4443-A752-061DDA6A3C68" Scope="perMachine" Compressed="yes">
-    <MajorUpgrade DowngradeErrorMessage="A newer version of k8s-buddy is already installed." />
+    <!-- 1.2.3-rc.1 and 1.2.3 have the same version for Windows Installer: the later one replaces it. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of k8s-buddy is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
     <!-- The buddy: in Settings → Apps and on the Start menu shortcut. -->

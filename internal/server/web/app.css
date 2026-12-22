@@ -136,6 +136,34 @@ tbody tr { cursor: pointer; }
 tbody tr:hover td { background: var(--surface-2); }
 td.name { font-weight: 550; }
 td .sub { color: var(--muted); font-size: 12px; }
+/* A resource list scrolls inside its card, so the column titles and both scroll bars stay in view
+   however long or wide it is. A very low window scrolls the page instead. */
+main.fill { display: flex; flex-direction: column; padding-bottom: 20px; }
+body.has-forwards main.fill { padding-bottom: 70px; }
+main.fill > * { flex: none; }
+main.fill > #view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+main.fill > #view > .ui-screen > * { flex: none; }
+main.fill > #view > .ui-screen > .list-card { flex: 0 1 auto; min-height: 260px; display: flex; flex-direction: column; overflow: hidden; }
+.list-card .table-wrap { flex: 0 1 auto; min-height: 0; }
+.list-card .table-foot { flex: none; }
+.list-card .table-wrap::-webkit-scrollbar { width: 12px; height: 12px; }
+.list-card .table-wrap::-webkit-scrollbar-thumb { background: var(--faint); border: 3px solid var(--surface); border-radius: 6px; min-height: 40px; }
+.list-card .table-wrap::-webkit-scrollbar-thumb:hover { background: var(--muted); }
+.list-card .table-wrap::-webkit-scrollbar-corner { background: transparent; }
+.list-card table { border-collapse: separate; border-spacing: 0; }
+.list-card th { z-index: 2; touch-action: none; -webkit-user-select: none; padding-right: 24px; }
+/* The arrow has its own room, so sorting a narrow column doesn't cut its title. */
+.list-card th.sorted::after { position: absolute; right: 11px; }
+.col-grip { position: absolute; top: 0; right: 0; bottom: 0; width: 9px; cursor: col-resize; }
+.col-grip::after { content: ""; position: absolute; right: 0; top: 25%; bottom: 25%; width: 1px; background: var(--border); }
+.col-grip:hover::after, body.resizing .col-grip:active::after { top: 0; bottom: 0; width: 2px; background: var(--accent); }
+table.sized { table-layout: fixed; }
+table.sized td, table.sized th { max-width: none; overflow: hidden; text-overflow: ellipsis; }
+table.sized .fill { padding: 0; cursor: default; }
+body.col-moving, body.col-moving th { cursor: grabbing; -webkit-user-select: none; user-select: none; }
+th[data-moving] { opacity: .5; }
+th[data-drop=before] { box-shadow: inset 3px 0 0 var(--accent); }
+th[data-drop=after] { box-shadow: inset -3px 0 0 var(--accent); }
 .table-foot { padding: 10px 14px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--border); }
 
 /* alert list */
@@ -249,7 +277,7 @@ mark.cs-hit.on { background: var(--warn); color: #fff; }
 
 .sidebar-resize { position: absolute; top: 0; right: -3px; bottom: 0; width: 6px; cursor: col-resize; z-index: 5; }
 .sidebar-resize:hover, body.resizing .sidebar-resize { background: var(--accent); opacity: .5; }
-body.resizing { cursor: col-resize; user-select: none; }
+body.resizing { cursor: col-resize; -webkit-user-select: none; user-select: none; }
 .subnav a, nav a { min-width: 0; }
 .subnav a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -384,9 +412,12 @@ td.uc.reqonly i b { background: var(--muted); opacity: .5; }
 /* column picker */
 .colpick { position: relative; }
 .colpick-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; min-width: 190px; max-height: 60vh; overflow: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow-lg); padding: 6px; }
+.colpick-menu.to-right { right: auto; left: 0; }
 .colpick-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 6px 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
 .colpick-menu label { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-radius: 6px; font-size: 13px; cursor: pointer; }
 .colpick-menu label:hover { background: var(--surface-2); }
+.colpick-menu label .n { margin-left: auto; padding-left: 12px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.colpick-note { max-width: 220px; padding: 6px; font-size: 11.5px; color: var(--faint); }
 td.dkc { font-variant-numeric: tabular-nums; }
 td.dkc.warn { color: var(--warn); font-weight: 600; }
 td.dkc.bad { color: var(--bad); font-weight: 600; }
