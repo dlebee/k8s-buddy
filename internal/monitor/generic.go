@@ -296,6 +296,10 @@ func tableRows(t *metav1.Table, r APIResource) ([]string, []Resource) {
 		if cd.Priority > 0 || cd.Name == "Name" || cd.Name == "Age" || cd.Name == "Namespace" {
 			continue
 		}
+		// Roles and cluster roles print their creation time as a column of its own: Age says it already.
+		if cd.Name == "Created At" && r.Group == "rbac.authorization.k8s.io" {
+			continue
+		}
 		idx = append(idx, i)
 		cols = append(cols, cd.Name)
 	}

@@ -1,6 +1,11 @@
 package monitor
 
-import "testing"
+import (
+	"slices"
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
 
 // Every kind in the sidebar must resolve to something listable: a dedicated kind or a built-in
 // generic one with a label and an API resource.
@@ -47,6 +52,26 @@ func TestAccessKinds(t *testing.T) {
 		}
 		if g.res.Group != w.group || g.res.Kind != w.kind || g.res.Namespaced != w.namespaced {
 			t.Errorf("%s = %+v, want group %q kind %q namespaced %v", id, g.res, w.group, w.kind, w.namespaced)
+		}
+	}
+}
+
+// A role's creation time is its Age; any other kind keeps a column it calls "Created At".
+func TestRoleTableLeavesOutCreatedAt(t *testing.T) {
+	table := &metav1.Table{
+		ColumnDefinitions: []metav1.TableColumnDefinition{{Name: "Name"}, {Name: "Created At"}, {Name: "Owner"}},
+		Rows:              []metav1.TableRow{{Cells: []any{"web", "2026-01-02T03:04:05Z", "shop"}}},
+	}
+	for _, c := range []struct {
+		res        APIResource
+		cols, vals []string
+	}{
+		{genericBuiltins["roles"].res, []string{"Owner"}, []string{"shop"}},
+		{APIResource{Group: "example.com", Resource: "widgets"}, []string{"Created At", "Owner"}, []string{"2026-01-02T03:04:05Z", "shop"}},
+	} {
+		cols, rows := tableRows(table, c.res)
+		if !slices.Equal(cols, c.cols) || !slices.Equal(rows[0].Cols, c.vals) {
+			t.Errorf("%s: columns %v, values %v, want %v, %v", c.res.Resource, cols, rows[0].Cols, c.cols, c.vals)
 		}
 	}
 }
