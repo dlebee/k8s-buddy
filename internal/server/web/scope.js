@@ -26,7 +26,7 @@ export function setScope(kind, values, { notify = true } = {}) {
 }
 
 // clearScope drops the tag and cluster filters, and the namespace filter too unless keepNamespaces
-// (a screen without a namespace picker leaves the one it can't show alone). One save, one redraw.
+// (a screen where the namespace pick doesn't apply leaves it alone). One save, one redraw.
 export function clearScope({ keepNamespaces = false } = {}) {
   scope.tags = new Set();
   scope.clusters = new Set();

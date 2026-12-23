@@ -38,7 +38,7 @@ export function Pickers({ clusters, namespaces = null, namespaced = true, filter
     // clicked button), so let go of it first.
     document.activeElement?.blur?.();
     onClear?.();
-    clearScope({ keepNamespaces: !namespaces });
+    clearScope({ keepNamespaces: !nsShown });
   };
   return html`<${TagPicker} tagMap=${byTag} onManage=${manage} />
     <${Picker} kind="clusters" options=${clusters.map((value) => ({ value, tags: byCluster[value] }))} />
