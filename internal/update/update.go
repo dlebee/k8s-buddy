@@ -22,11 +22,15 @@ import (
 
 const (
 	repo       = "dlebee/k8s-buddy"
-	latestURL  = "https://api.github.com/repos/" + repo + "/releases/latest"
 	releaseURL = "https://github.com/" + repo + "/releases/"
 	checkEvery = 12 * time.Hour
 	firstCheck = time.Minute // after start, so it doesn't compete with connecting to clusters
 )
+
+// latestURL is where GitHub says what the latest release is. The "Update now" workflow builds with one of
+// its own (-X), because GitHub limits how often its shared machines may ask. Whatever answers, only
+// links to this repository's release files are used.
+var latestURL = "https://api.github.com/repos/dlebee/k8s-buddy/releases/latest"
 
 // Status is what the UI shows.
 type Status struct {

@@ -31,6 +31,8 @@ jobs:
     name: ${{ matrix.how }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    env:
+      LATEST: -X github.com/dlebee/k8s-buddy/internal/update.latestURL=http://127.0.0.1:8765/latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
@@ -44,7 +46,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $env:CGO_ENABLED = '0'
           $bin = if ('${{ matrix.how }}' -eq 'zip') { 'my tools' } else { 'build/amd64' }
-          go build -tags production -trimpath -ldflags '-s -w -H=windowsgui -X main.version=0.0.1' -o "$bin/k8s-buddy.exe" ./cmd/k8s-buddy
+          go build -tags production -trimpath -ldflags "-s -w -H=windowsgui -X main.version=0.0.1 $env:LATEST" -o "$bin/k8s-buddy.exe" ./cmd/k8s-buddy
           if ($LASTEXITCODE -ne 0) { throw 'build failed' }
           $exe = (Resolve-Path "$bin/k8s-buddy.exe").Path
           if ('${{ matrix.how }}' -eq 'installer') {
@@ -57,16 +59,18 @@ jobs:
       - name: Install 0.0.1 (macOS)
         if: runner.os == 'macOS'
         run: |
-          packaging/macos/build-app.sh 0.0.1 "$RUNNER_TEMP/my apps"
+          LDFLAGS_EXTRA="$LATEST" packaging/macos/build-app.sh 0.0.1 "$RUNNER_TEMP/my apps"
           echo "EXE=$RUNNER_TEMP/my apps/k8s-buddy.app/Contents/MacOS/k8s-buddy" >> "$GITHUB_ENV"
       - name: Install 0.0.1 (Linux)
         if: runner.os == 'Linux'
         run: |
-          CGO_ENABLED=0 go build -tags purego,production -trimpath -ldflags '-s -w -X main.version=0.0.1' -o "$RUNNER_TEMP/my apps/k8s-buddy" ./cmd/k8s-buddy
+          CGO_ENABLED=0 go build -tags purego,production -trimpath -ldflags "-s -w -X main.version=0.0.1 $LATEST" -o "$RUNNER_TEMP/my apps/k8s-buddy" ./cmd/k8s-buddy
           echo "EXE=$RUNNER_TEMP/my apps/k8s-buddy" >> "$GITHUB_ENV"
 
       - name: Update now
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: bash .github/update-now.sh "$EXE"
 
       - name: Windows lists only the new version

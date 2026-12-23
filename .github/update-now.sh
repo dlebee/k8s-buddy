@@ -8,9 +8,16 @@ mkdir -p "$data"
 # No clusters: an empty kubeconfig, so the runner's own (if any) is never read.
 printf 'apiVersion: v1\nkind: Config\nclusters: []\ncontexts: []\nusers: []\n' > "$data/kubeconfig"
 
+# GitHub's own answer, asked for with the workflow's token and handed out from here.
+mkdir -p "$data/www"
+gh api repos/dlebee/k8s-buddy/releases/latest > "$data/www/latest"
+py="$(command -v python3 || command -v python)"
+(cd "$data/www" && exec "$py" -m http.server 8765 --bind 127.0.0.1 > /dev/null 2>&1) &
+
 "$exe" --headless --data-dir "$data" --kubeconfig "$data/kubeconfig" > "$data/out.log" 2>&1 &
 
-field() { jq -r ".$1 // empty" "$instance" 2>/dev/null | tr -d '\r'; }
+# Empty while there is none: it's gone between the old version and the new one.
+field() { { jq -r ".$1 // empty" "$instance" 2>/dev/null || true; } | tr -d '\r'; }
 buddy() { # buddy METHOD PATH: asks the k8s-buddy that is running now
   local url; url="$(field url)"
   curl -sS -X "$1" -H "X-Buddy-Token: ${url##*t=}" "${url%%/overview*}$2"
@@ -21,14 +28,12 @@ for _ in $(seq 60); do [ -n "$(field pid)" ] && break; sleep 1; done
 old="$(field pid)"
 [ -n "$old" ] || stop "it didn't start"
 
-# GitHub may turn a runner's shared address away for a while.
 for try in 1 2 3 4 5 6; do
   buddy POST /api/update/check
-  sleep 5
+  sleep 3
   st="$(buddy GET /api/update)"
   [ "$(jq -r .canInstall <<<"$st" | tr -d '\r')" = true ] && break
   [ "$try" = 6 ] && stop "no update was offered"
-  sleep 25
 done
 latest="$(jq -r .latest <<<"$st" | tr -d '\r')"
 echo "updating 0.0.1 to $latest"
