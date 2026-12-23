@@ -34,21 +34,29 @@ const (
 
 // withoutDesktop: a server, or a desktop without the libraries. k8s-buddy works in the browser.
 func withoutDesktop(o Options, why error) Driver {
+	if isSandboxBlocked(why) {
+		return withoutSandbox(o, why)
+	}
 	o.Log.Info("no window of its own: k8s-buddy runs in the browser", "why", why)
 	return newHeadless(o)
 }
 
 func (d *wailsDriver) platformOptions(a *application.Options) {
 	a.Icon = appIcon
-	// GTK hands a second app with the same ID over to the first one. Two k8s-buddys with their own
-	// --data-dir are two apps.
-	h := fnv.New32a()
-	_, _ = h.Write([]byte(d.o.DataDir))
 	a.Linux = application.LinuxOptions{
 		DisableQuitOnLastWindowClosed: true,
 		ProgramName:                   "k8s-buddy",
-		ApplicationID:                 fmt.Sprintf("io.github.dlebee.k8s-buddy.d%08x", h.Sum32()),
+		ApplicationID:                 applicationID(d.o.DataDir),
 	}
+}
+
+// applicationID: GTK hands a second app with the same ID over to the first one, and two k8s-buddys with
+// their own --data-dir are two apps. The desktop's portal service takes a dash only in the last part of
+// an ID; on Ubuntu 26.04 it crashes on one anywhere else, so it's k8s_buddy here.
+func applicationID(dataDir string) string {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(dataDir))
+	return fmt.Sprintf("io.github.dlebee.k8s_buddy.d%08x", h.Sum32())
 }
 
 func floatingOptions(name, title string, w, h int) application.WebviewWindowOptions {
@@ -180,6 +188,9 @@ func prepareDesktop() (err error) {
 	}
 	if gtk.webkitMajor() < 2 || gtk.webkitMajor() == 2 && gtk.webkitMinor() < 40 {
 		return fmt.Errorf("WebKitGTK is older than 2.40; %s", installHint)
+	}
+	if err := checkSandbox(); err != nil {
+		return err
 	}
 	// XWayland rather than Wayland where there is a choice: on Wayland an app can't place its
 	// windows or keep one on top, which is all the buddy does. (GDK_BACKEND still wins.)
