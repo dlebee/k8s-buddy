@@ -3,9 +3,9 @@
 package ui
 
 // WebKitGTK runs its pages in a sandbox (bubblewrap) and ends the whole app when that can't start.
-// Ubuntu 23.10 and later let a program use one only when AppArmor has a profile for it, so a
-// k8s-buddy unpacked from the tarball would crash there. It looks first and offers to add the
-// profile; until that is done it runs in the browser.
+// Ubuntu 24.04 lets a program use one only when AppArmor has a profile for it, so a k8s-buddy unpacked
+// from the tarball would crash there. (26.04 comes with a profile for bubblewrap itself.) It looks first
+// and offers to add the profile; until that is done it runs in the browser.
 
 import (
 	"context"
