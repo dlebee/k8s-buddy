@@ -43,15 +43,20 @@ func withoutDesktop(o Options, why error) Driver {
 
 func (d *wailsDriver) platformOptions(a *application.Options) {
 	a.Icon = appIcon
-	// GTK hands a second app with the same ID over to the first one. Two k8s-buddys with their own
-	// --data-dir are two apps.
-	h := fnv.New32a()
-	_, _ = h.Write([]byte(d.o.DataDir))
 	a.Linux = application.LinuxOptions{
 		DisableQuitOnLastWindowClosed: true,
 		ProgramName:                   "k8s-buddy",
-		ApplicationID:                 fmt.Sprintf("io.github.dlebee.k8s-buddy.d%08x", h.Sum32()),
+		ApplicationID:                 applicationID(d.o.DataDir),
 	}
+}
+
+// applicationID: GTK hands a second app with the same ID over to the first one, and two k8s-buddys with
+// their own --data-dir are two apps. The desktop's portal service takes a dash only in the last part of
+// an ID; on Ubuntu 26.04 it crashes on one anywhere else, so it's k8s_buddy here.
+func applicationID(dataDir string) string {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(dataDir))
+	return fmt.Sprintf("io.github.dlebee.k8s_buddy.d%08x", h.Sum32())
 }
 
 func floatingOptions(name, title string, w, h int) application.WebviewWindowOptions {
