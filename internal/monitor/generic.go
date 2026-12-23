@@ -94,6 +94,13 @@ var genericBuiltins = map[string]genericKind{
 	"pvs":             {"Persistent volumes", APIResource{Version: "v1", Resource: "persistentvolumes", Kind: "PersistentVolume"}},
 	"storageclasses":  {"Storage classes", APIResource{Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses", Kind: "StorageClass"}},
 	"namespaces":      {"Namespaces", APIResource{Version: "v1", Resource: "namespaces", Kind: "Namespace"}},
+	// Who can do what: service accounts and RBAC. A ServiceAccount names its image pull secrets but holds
+	// no secret values, and describing one never reads a Secret.
+	"serviceaccounts":     {"Service accounts", APIResource{Version: "v1", Resource: "serviceaccounts", Kind: "ServiceAccount", Namespaced: true}},
+	"roles":               {"Roles", APIResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles", Kind: "Role", Namespaced: true}},
+	"rolebindings":        {"Role bindings", APIResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "rolebindings", Kind: "RoleBinding", Namespaced: true}},
+	"clusterroles":        {"Cluster roles", APIResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterroles", Kind: "ClusterRole"}},
+	"clusterrolebindings": {"Cluster role bindings", APIResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterrolebindings", Kind: "ClusterRoleBinding"}},
 	// Secrets are listed as a table with metadata only (no values ever leave the API server) and
 	// fetched one at a time, redacted, when someone opens one.
 	"secrets": {"Secrets", APIResource{Version: "v1", Resource: "secrets", Kind: "Secret", Namespaced: true}},
@@ -287,6 +294,10 @@ func tableRows(t *metav1.Table, r APIResource) ([]string, []Resource) {
 	var cols []string
 	for i, cd := range t.ColumnDefinitions {
 		if cd.Priority > 0 || cd.Name == "Name" || cd.Name == "Age" || cd.Name == "Namespace" {
+			continue
+		}
+		// Roles and cluster roles print their creation time as a column of its own: Age says it already.
+		if cd.Name == "Created At" && r.Group == "rbac.authorization.k8s.io" {
 			continue
 		}
 		idx = append(idx, i)

@@ -123,6 +123,7 @@ var kindSections = []struct {
 	{"Storage", []string{"pvcs", "pvs", "storageclasses"}},
 	{"Config", []string{"configmaps", "secrets"}},
 	{"Cluster", []string{"clusters", "nodes", "namespaces", "pdbs", "events"}},
+	{"Access", []string{"serviceaccounts", "roles", "rolebindings", "clusterroles", "clusterrolebindings"}},
 	{"Helm", []string{"helm"}},
 }
 
