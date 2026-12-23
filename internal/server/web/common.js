@@ -76,9 +76,12 @@ export async function copy(text) {
   }
 }
 
+// The returned function has cancel(), which drops a call still waiting.
 export function debounce(fn, ms) {
   let t;
-  return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
+  const d = (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
+  d.cancel = () => clearTimeout(t);
+  return d;
 }
 
 // askDialog shows an in-page question (the Mac app's web view doesn't show window.confirm) and

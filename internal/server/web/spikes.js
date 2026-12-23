@@ -81,7 +81,7 @@ function Spikes({ first, days: firstDays, limits: firstLimits, clusters, monitor
   const resetLimits = () => { const lim = { ...DEF }; setLimits(lim); store('buddy.spikes.limits', lim); setDrag({}); reload(daysWin, lim); };
 
   const shell = (body, nsNames) => html`
-    <${Head} title=${TITLE} sub=${SUB}><${Pickers} clusters=${monitored} namespaces=${nsNames} /><//>
+    <${Head} title=${TITLE} sub=${SUB}><${Pickers} clusters=${monitored} namespaces=${nsNames} filtered=${!!q} onClear=${() => setQ('')} /><//>
     <${ScopeChip} total=${monitored.length} />${body}`;
   if (!r.available) {
     return shell(html`<div class="card empty"><span class="big">📈</span>Usage history is off, so there are no spikes to show.<br /><a class="btn sm" style="margin-top:10px" href="#settings">Open Settings</a></div>`, []);
