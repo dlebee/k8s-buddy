@@ -1,7 +1,7 @@
 // Shared Preact pieces for the screens: the page head, the scope chip and the pickers.
 import { html, useRef, useLayoutEffect, useState, useEffect } from '/static/ui.js';
 import { api } from '/static/common.js';
-import { scope, Picker, TagPicker } from '/static/scope.js';
+import { scope, Picker, TagPicker, clearScope } from '/static/scope.js';
 
 export function Head({ title, sub, children }) {
   return html`<div class="page-head"><div><h1>${title}</h1>${sub && html`<p>${sub}</p>`}</div><div class="spacer"></div>${children}</div>`;
@@ -27,12 +27,24 @@ export function Island({ build, deps = [], tag = 'span', class: cls = '' }) {
 let tagInfo = () => ({ byCluster: {}, byTag: {}, manage: () => {} });
 export function registerPickers(info) { tagInfo = info; }
 
-export function Pickers({ clusters, namespaces = null, namespaced = true }) {
+// Clear filters shows while any filter is on: a tag, cluster or namespace pick, or one of the screen's
+// own (filtered), which onClear resets. It runs before the scope is cleared, whose redraw shows both.
+export function Pickers({ clusters, namespaces = null, namespaced = true, filtered = false, onClear = null }) {
   const { byCluster, byTag, manage } = tagInfo();
+  const nsShown = !!namespaces && namespaced;
+  const on = filtered || scope.tags.size > 0 || scope.clusters.size > 0 || (nsShown && scope.namespaces.size > 0);
+  const clear = () => {
+    // A search box still focused keeps its text through the redraw (WebKit doesn't move focus to a
+    // clicked button), so let go of it first.
+    document.activeElement?.blur?.();
+    onClear?.();
+    clearScope({ keepNamespaces: !nsShown });
+  };
   return html`<${TagPicker} tagMap=${byTag} onManage=${manage} />
     <${Picker} kind="clusters" options=${clusters.map((value) => ({ value, tags: byCluster[value] }))} />
     ${namespaces && html`<${Picker} kind="namespaces" options=${namespaces.map((value) => ({ value }))} disabled=${!namespaced}
-      note="This kind is cluster-wide, so the namespace filter doesn't apply" />`}`;
+      note="This kind is cluster-wide, so the namespace filter doesn't apply" />`}
+    ${on && html`<button type="button" class="btn sm clear-filters" data-clear-filters title="Show everything again: no tag, cluster or namespace picked, and this screen's own filters off" onClick=${clear}>✕ Clear filters</button>`}`;
 }
 
 // The app waiting to pair, from the latest summary: shown with the other notifications ("Needs a

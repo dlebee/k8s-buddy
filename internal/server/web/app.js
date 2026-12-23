@@ -463,10 +463,17 @@ function Resources({ f, list, crd, clusterNames, load, draw, latest }) {
     setRefreshing(false);
   };
   const cols = list && columnsFor(f, list);
+  const hiddenStatuses = (listView(f.kind).hideStatus || []).length;
+  // The scope change Clear filters makes next redraws the screen from this address.
+  const clearOwn = () => {
+    if (hiddenStatuses) setListView(f.kind, { hideStatus: undefined });
+    history.replaceState(null, '', resourcesHash({ kind: f.kind }));
+  };
   return html`
     <${Head} title=${kindLabel(f.kind)} sub=${crd ? html`<code>${crd.group}/${crd.version}</code> · custom resource on ${plural(crd.clusters.length, 'cluster')}` : 'Across all your clusters.'} />
     <div class="toolbar">
-      <span id="fPickers"><${Pickers} clusters=${clusterNames} namespaces=${list?.namespaces || []} namespaced=${list ? list.namespaced : true} /></span>
+      <span id="fPickers"><${Pickers} clusters=${clusterNames} namespaces=${list?.namespaces || []} namespaced=${list ? list.namespaced : true}
+        filtered=${!!f.q || f.problems || hiddenStatuses > 0} onClear=${clearOwn} /></span>
       <${SearchInput} class="input search" id="fQ" placeholder="Search, web*, name:web…" title=${SEARCH_TIP} value=${f.q} autocomplete="off" spellcheck=${false} onInput=${search} />
       <label class="toggle"><input type="checkbox" id="fProblems" checked=${f.problems} onChange=${(e) => go('resources', { ...f, problems: e.target.checked ? '1' : '' })} /> Only problems</label>
       <${StatusPicker} f=${f} list=${list} load=${load} draw=${draw} />
@@ -1184,7 +1191,8 @@ function AlertsScreen({ name, all, f, ov }) {
       ${!history && html`<button class="btn" id="ackAll" onClick=${ackAll}>Snooze all</button>`}
     <//>
     <div class="toolbar">
-      <${Pickers} clusters=${ov.clusters.filter((c) => c.status !== 'excluded').map((c) => c.name)} namespaces=${namespaces} />
+      <${Pickers} clusters=${ov.clusters.filter((c) => c.status !== 'excluded').map((c) => c.name)} namespaces=${namespaces}
+        filtered=${!!f.sev || !!f.q} onClear=${() => { search.cancel(); window.history.replaceState(null, '', '#' + name); }} />
       <div class="seg" id="aSev">${SEVERITIES.map(([v, l]) => html`<button data-v=${v} class=${f.sev === v ? 'on' : ''} onClick=${() => upd({ sev: v })}>${l}</button>`)}</div>
       <${SearchInput} class="input search" id="aQ" placeholder="Search alerts…" value=${f.q} onInput=${search} />
       <span class="spacer" style="flex:1"></span><span class="muted">${plural(items.length, 'alert')}${pairing.request ? ' · 1 pairing request' : ''}</span>

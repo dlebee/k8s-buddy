@@ -120,8 +120,9 @@ function Quotas({ first, clusters, monitored, current, openWorkload }) {
   const alive = useRef(true);
   useEffect(() => () => { alive.current = false; }, []);
 
+  const clearOwn = () => { setFilter('all'); store('buddy.quotas.filter', 'all'); setQ(''); };
   const shell = (body, nsNames) => html`
-    <${Head} title=${TITLE} sub=${SUB}><${Pickers} clusters=${monitored} namespaces=${nsNames} /><//>
+    <${Head} title=${TITLE} sub=${SUB}><${Pickers} clusters=${monitored} namespaces=${nsNames} filtered=${filter !== 'all' || !!q} onClear=${clearOwn} /><//>
     <${ScopeChip} total=${monitored.length} />${body}`;
   if (!r.available) {
     return shell(html`<div class="card empty"><span class="big">📈</span>Usage history is off, so there's nothing to learn from.<br /><span class="muted">Turn on "Usage history" in Settings; suggestions appear once a few days are recorded.</span><br /><a class="btn sm" style="margin-top:10px" href="#settings">Open Settings</a></div>`, []);

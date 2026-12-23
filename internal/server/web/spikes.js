@@ -80,8 +80,11 @@ function Spikes({ first, days: firstDays, limits: firstLimits, clusters, monitor
   };
   const resetLimits = () => { const lim = { ...DEF }; setLimits(lim); store('buddy.spikes.limits', lim); setDrag({}); reload(daysWin, lim); };
 
+  const pickRes = (v) => { setRes(v); store('buddy.spikes.res', v); };
+  const pickWhat = (v) => { setWhat(v); store('buddy.spikes.what', v); };
+  const clearOwn = () => { pickRes('all'); pickWhat('all'); setQ(''); };
   const shell = (body, nsNames) => html`
-    <${Head} title=${TITLE} sub=${SUB}><${Pickers} clusters=${monitored} namespaces=${nsNames} /><//>
+    <${Head} title=${TITLE} sub=${SUB}><${Pickers} clusters=${monitored} namespaces=${nsNames} filtered=${res !== 'all' || what !== 'all' || !!q} onClear=${clearOwn} /><//>
     <${ScopeChip} total=${monitored.length} />${body}`;
   if (!r.available) {
     return shell(html`<div class="card empty"><span class="big">📈</span>Usage history is off, so there are no spikes to show.<br /><a class="btn sm" style="margin-top:10px" href="#settings">Open Settings</a></div>`, []);
@@ -104,9 +107,9 @@ function Spikes({ first, days: firstDays, limits: firstLimits, clusters, monitor
     <div class="q-tools">
       <${Seg} id="days" cur=${daysWin} opts=${dayOpts} onPick=${pickDays} />
       <${Seg} id="res" cur=${res} opts=${[['all', 'All', base.length], ['cpu', 'CPU', count((x) => x.resource === 'cpu')], ['memory', 'Memory', count((x) => x.resource === 'memory')]]}
-        onPick=${(v) => { setRes(v); store('buddy.spikes.res', v); }} />
+        onPick=${pickRes} />
       <${Seg} id="what" cur=${what} opts=${[['all', 'All'], ['workloads', 'Workloads', count((x) => x.kind !== 'Node')], ['nodes', 'Nodes', count((x) => x.kind === 'Node')]]}
-        onPick=${(v) => { setWhat(v); store('buddy.spikes.what', v); }} />
+        onPick=${pickWhat} />
       <label class="toggle"><input type="checkbox" id="sSys" checked=${system} onChange=${(e) => { setSystem(e.target.checked); store('buddy.quotas.system', e.target.checked); }} /> Include system namespaces</label>
       <span class="spacer"></span>
       <input class="input" id="sFind" placeholder="Filter…" value=${q} spellcheck=${false} onInput=${(e) => setQ(e.target.value)} />
