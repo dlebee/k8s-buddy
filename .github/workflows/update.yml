@@ -1,0 +1,86 @@
+# Installs k8s-buddy as version 0.0.1 the way people do, presses "Update now" and checks that it comes
+# back as the latest release on GitHub: the Windows installer and zip, the Mac app, the Linux tarball.
+# On a pull request it runs only with the `full-ci` label (see ci.yml).
+name: Update now
+
+on:
+  push:
+    branches: [main]
+    paths: ['internal/update/**', 'packaging/**', '.github/workflows/update.yml', '.github/update-now.sh']
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (contains(github.event.pull_request.labels.*.name, 'full-ci') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'full-ci'))
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-latest, how: installer}
+          - {os: windows-latest, how: zip}
+          - {os: macos-latest, how: app}
+          - {os: ubuntu-latest, how: tarball}
+    name: ${{ matrix.how }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod, cache: false}
+
+      - name: Install 0.0.1 (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:CGO_ENABLED = '0'
+          $bin = if ('${{ matrix.how }}' -eq 'zip') { 'my tools' } else { 'build/amd64' }
+          go build -tags production -trimpath -ldflags '-s -w -H=windowsgui -X main.version=0.0.1' -o "$bin/k8s-buddy.exe" ./cmd/k8s-buddy
+          if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+          $exe = (Resolve-Path "$bin/k8s-buddy.exe").Path
+          if ('${{ matrix.how }}' -eq 'installer') {
+            ./packaging/windows/build-msi.ps1 -Version 0.0.1 -Arch x64 -BinDir $bin -Out dist/old.msi
+            $p = Start-Process msiexec.exe -ArgumentList '/i', (Resolve-Path dist/old.msi).Path, '/qn', '/norestart' -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "the installer stopped with $($p.ExitCode)" }
+            $exe = Join-Path $env:ProgramFiles 'k8s-buddy\k8s-buddy.exe'
+          }
+          "EXE=$($exe -replace '\\', '/')" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Install 0.0.1 (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          packaging/macos/build-app.sh 0.0.1 "$RUNNER_TEMP/my apps"
+          echo "EXE=$RUNNER_TEMP/my apps/k8s-buddy.app/Contents/MacOS/k8s-buddy" >> "$GITHUB_ENV"
+      - name: Install 0.0.1 (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          CGO_ENABLED=0 go build -tags purego,production -trimpath -ldflags '-s -w -X main.version=0.0.1' -o "$RUNNER_TEMP/my apps/k8s-buddy" ./cmd/k8s-buddy
+          echo "EXE=$RUNNER_TEMP/my apps/k8s-buddy" >> "$GITHUB_ENV"
+
+      - name: Update now
+        shell: bash
+        run: bash .github/update-now.sh "$EXE"
+
+      - name: Windows lists only the new version
+        if: matrix.how == 'installer'
+        shell: pwsh
+        run: |
+          $apps = @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -eq 'k8s-buddy')
+          $apps | Format-Table DisplayName, DisplayVersion
+          if ($apps.Count -ne 1 -or $apps[0].DisplayVersion -eq '0.0.1') { throw 'the old version is still there' }
+      - name: The Mac app is signed and notarized
+        if: runner.os == 'macOS'
+        run: |
+          app="${EXE%/Contents/MacOS/k8s-buddy}"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          spctl --assess --type execute -vv "$app"
+          ls -la "$(dirname "$app")"
+          [ "$(ls -A "$(dirname "$app")")" = k8s-buddy.app ] || { echo "::error::the update left something behind"; exit 1; }

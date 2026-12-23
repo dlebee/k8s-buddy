@@ -565,6 +565,19 @@ func (s *Server) Handler() http.Handler {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+	// "Update now": installs the release the checker found, then k8s-buddy restarts. Which one, and
+	// from where, isn't up to the page.
+	mux.HandleFunc("POST /api/update/install", func(w http.ResponseWriter, r *http.Request) {
+		if s.updates == nil {
+			http.NotFound(w, r)
+			return
+		}
+		if err := s.updates.Install(); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		writeJSON(w, s.updates.Status())
+	})
 	// Opens the download or the release notes in the user's browser. The page only says which:
 	// the link itself is the one the checker found on GitHub.
 	mux.HandleFunc("POST /api/update/open", func(w http.ResponseWriter, r *http.Request) {
@@ -787,6 +800,7 @@ type summary struct {
 type updateSummary struct {
 	Available bool   `json:"available"`
 	Latest    string `json:"latest,omitempty"`
+	State     string `json:"state,omitempty"` // how far an update the user asked for is
 }
 
 // doctorSummary is the latest Doctor checkup, for the buddy's doctor badge and the panel.
@@ -830,7 +844,7 @@ func (s *Server) updateSummary() updateSummary {
 		return updateSummary{}
 	}
 	st := s.updates.Status()
-	return updateSummary{Available: st.Available, Latest: st.Latest}
+	return updateSummary{Available: st.Available, Latest: st.Latest, State: st.Install.State}
 }
 
 func (s *Server) doctorSummary() doctorSummary {

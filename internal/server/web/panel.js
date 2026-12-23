@@ -1,6 +1,7 @@
 import { api, post, stream, ago, copy, debounce, showVersion } from '/static/common.js';
 import { html, mount, useState } from '/static/ui.js';
 import { PairAlertRow } from '/static/components.js';
+import { useUpdate, UPDATE_TIP } from '/static/update.js';
 
 let scope = 'pending';
 const open = new Set();
@@ -89,15 +90,22 @@ function drawDoctor(d) {
     <button id="openDoctor" onClick=${() => post('/api/action/overview?tab=doctor')}>Open Doctor</button>`);
 }
 
-// A newer release on GitHub: a link to the file for this computer and to what's new. Installing is
-// up to the user.
-function drawUpdate(u) {
+// A newer release on GitHub: a button that installs it, or where k8s-buddy can't replace itself, the
+// link to the file for this computer.
+function drawUpdate(sum) {
   const el = document.getElementById('upd');
-  el.hidden = !u?.available;
-  if (el.hidden) return;
-  mount(el, html`<svg viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6.5" fill="#0a84ff"/><path d="M7 10.5V4M4.2 6.6 7 3.8l2.8 2.8" stroke="#fff" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
-    <div><b>k8s-buddy ${u.latest} is out</b><span class="sub">Download it and install it over this one.</span></div>
-    <button id="updNotes" onClick=${() => post('/api/update/open?what=notes')}>What's new</button><button id="updGet" onClick=${() => post('/api/update/open?what=download')}>Download</button>`);
+  el.hidden = !sum?.available && !sum?.state;
+  if (!el.hidden) mount(el, html`<${UpdateRow} sum=${sum} />`);
+}
+
+function UpdateRow({ sum }) {
+  const { u, start, busy, step, failed } = useUpdate(`${sum.latest} ${sum.state || ''}`);
+  const sub = busy ? step : failed ? `It wasn't installed: ${failed}.` : u?.canInstall ? 'k8s-buddy restarts when it\'s installed.' : 'Download it and install it over this one.';
+  return html`<svg viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6.5" fill="#0a84ff"/><path d="M7 10.5V4M4.2 6.6 7 3.8l2.8 2.8" stroke="#fff" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <div><b>${busy ? `Updating to ${sum.latest}` : `k8s-buddy ${sum.latest} is out`}</b><span class="sub" aria-live="polite">${sub}</span></div>
+    ${!busy && u && html`<button id="updNotes" onClick=${() => post('/api/update/open?what=notes')}>What's new</button>
+      ${u.canInstall ? html`<button id="updNow" title=${UPDATE_TIP} onClick=${start}>${failed ? 'Try again' : 'Update now'}</button>`
+        : html`<button id="updGet" title=${u.whyNot || ''} onClick=${() => post('/api/update/open?what=download')}>Download</button>`}`}`;
 }
 
 stream({ summary: refresh });

@@ -101,7 +101,7 @@ function setUpdate(u) {
   try { announced = localStorage.getItem(UPD_KEY) || ''; } catch { /* no storage */ }
   if (announced === u.latest) return;
   try { localStorage.setItem(UPD_KEY, u.latest); } catch { /* no storage */ }
-  setTimeout(() => say('Psst… there\'s a new me', `k8s-buddy ${u.latest} is out · click me for the download`, 9000), bubble.classList.contains('on') ? 9000 : 0);
+  setTimeout(() => say('Psst… there\'s a new me', `k8s-buddy ${u.latest} is out · click me to get it`, 9000), bubble.classList.contains('on') ? 9000 : 0);
 }
 
 function onSummary(s) {
