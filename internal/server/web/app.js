@@ -371,16 +371,17 @@ async function resources(params) {
   const mine = ++listRender;
   const latest = () => mine === listRender && current === 'resources';
   await Promise.all([loadKinds(), loadReleases(), loadListViews()]);
-  const ov = clustersCache || await loadClusters();
+  if (!clustersCache) await loadClusters();
   if (!latest()) return;
   const kind = params.get('kind') || 'pods';
   const f = { kind, q: params.get('q') || '', problems: params.get('problems') === '1' };
-  const clusterNames = ov.clusters.filter((c) => c.stats).map((c) => c.name);
   renderSubnav(kind);
   const crd = crds.find((c) => crKind(c) === kind);
   let list = null;
   const draw = () => {
     if (!latest() || route().params.get('kind') && route().params.get('kind') !== f.kind) return;
+    // Every watched cluster, also one that is still loading or can't be reached.
+    const clusterNames = clustersCache.clusters.filter((c) => c.status !== 'excluded').map((c) => c.name);
     mountScreen(view, html`<${Resources} key=${kind} f=${f} list=${list} crd=${crd} clusterNames=${clusterNames} load=${load} draw=${draw} latest=${latest} />`);
   };
   let asked = 0;
@@ -389,7 +390,8 @@ async function resources(params) {
     const lv = listView(f.kind);
     const qs = new URLSearchParams({ kind: f.kind, cluster: scopeParam('clusters'), namespace: scopeParam('namespaces'), q: f.q, problems: f.problems ? '1' : '', sort: lv.sort || '', reverse: lv.reverse ? '1' : '' });
     for (const s of lv.hideStatus || []) qs.append('hideStatus', s);
-    const got = await api('/api/resources?' + qs);
+    // The clusters again too: right after a start, or a kubeconfig change, more of them turn up.
+    const [got] = await Promise.all([api('/api/resources?' + qs), loadClusters().catch(() => {})]);
     if (n !== asked || !latest()) return; // a newer search or sort is on its way
     // A kind with nothing listed yet (a custom resource with no objects) can come back with null lists.
     for (const k of ['items', 'columns', 'namespaces', 'unavailable']) got[k] ||= [];

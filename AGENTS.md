@@ -95,6 +95,8 @@ The project owner decides when to release. Never push a tag without their OK.
 
 1. Wait for CI and vulncheck to pass on the exact commit you're tagging
    (`gh run list --commit <full sha>`).
+   A Mac job that GitHub cancelled because no machine was free doesn't hold the tag: the release runs the
+   Mac tests itself. A Mac job that failed does.
 2. Versions continue the `v0.1.x` series. The old `v0.2.0` and `v0.2.1` tags are stray tags with no
    releases: ignore them, and never delete or move a tag.
 3. Tag the commit and push the tag (`git tag -a v0.1.N -m "k8s-buddy 0.1.N"`), then watch the

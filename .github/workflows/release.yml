@@ -49,8 +49,11 @@ jobs:
       - run: go vet ./... && go test ./... && CGO_ENABLED=0 go test -tags purego,production ./internal/ui
 
   macos:
-    name: macOS (sign + notarize)
-    runs-on: macos-latest
+    name: macOS (test, sign + notarize)
+    # The project owner's Mac: GitHub's often have no machine free for hours. It accepts nothing but this
+    # job, from a v* tag (it checks that itself), so don't use the label in any other workflow or
+    # rename this file or job.
+    runs-on: k8s-buddy-release
     needs: [version, test]
     environment: release # signing secrets live in this environment, readable only by release jobs
     env:
@@ -65,6 +68,8 @@ jobs:
         with: {persist-credentials: false}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version-file: go.mod, cache: false}
+
+      - run: go test ./...
 
       - name: Build universal app
         run: packaging/macos/build-app.sh "$VERSION" build
