@@ -11,7 +11,7 @@ BUILD="$(mktemp -d)"
 trap 'rm -rf "$BUILD"' EXIT
 
 export MACOSX_DEPLOYMENT_TARGET=13.0
-LDFLAGS="-s -w -X main.version=$VERSION"
+LDFLAGS="-s -w -X main.version=$VERSION ${LDFLAGS_EXTRA:-}"
 
 for arch in arm64 amd64; do
 	clang_arch="$arch"

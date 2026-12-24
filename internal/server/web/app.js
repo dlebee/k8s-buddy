@@ -12,6 +12,7 @@ import { scope, setScope, scopeParam, inScope, pruneClusters, refreshTags } from
 import { openTagEditor } from '/static/tags.js';
 import { mountExposure } from '/static/exposure.js';
 import { collectedView } from '/static/collected.js';
+import { useUpdate, UPDATE_TIP } from '/static/update.js';
 import { loadListViews, listView, setListView, columnOrder, moveColumn } from '/static/lists.js';
 
 const view = document.getElementById('view');
@@ -1609,7 +1610,7 @@ function Settings({ s, ov, startTab }) {
           <p class="muted" id="reloadMsg" style="font-size:12px;margin:6px 0 0" aria-live="polite">${reload.msg}</p></div>`)}
       ${row('doctor', 'Doctor checkups', 'The Doctor checks every cluster on its own this often. The buddy shows what it found and says "psst" when there\'s more than last time.', html`
         <select class="input" id="doctorEvery" style="width:auto" onChange=${field('doctorEvery')}>${opts([['off', 'Off (only when I run it)'], ['3h', 'Every 3 hours'], ['6h', 'Every 6 hours, 4 times a day (default)'], ['12h', 'Every 12 hours'], ['24h', 'Once a day']], form.doctorEvery)}</select>`)}
-      ${row('updates', 'Updates', 'Asks GitHub twice a day whether a newer release is out. Only full releases, never pre-releases. Nothing is installed for you: you download it and install it over this one.', html`
+      ${row('updates', 'Updates', 'Asks GitHub twice a day whether a newer release is out. Only full releases, never pre-releases. Nothing is installed until you press Update now.', html`
         <div>${toggle('updateCheck', 'updateCheck', 'Tell me when a new version is out')}
           <${UpdateStatus} /></div>`)}
       ${row('mcp', 'MCP server', 'Lets AI tools on this computer (Claude Code, Cursor, …) ask what k8s-buddy knows: clusters, alerts, resources, Doctor findings, usage and quotas. Read-only, and Secret values are never included. Off unless you turn it on.', html`
@@ -1758,43 +1759,43 @@ function MCPStatus({ tick, keyNow }) {
   return html`<div id="mcpStatus" class="muted" style="font-size:12px" aria-live="polite">${body}</div>`;
 }
 
-// Settings → Updates: this version, what GitHub said last, and the links.
+// Settings → Updates: this version, what GitHub said last, and the button that installs it.
 function UpdateStatus() {
-  const [u, setU] = useState(null);
-  const [checking, setChecking] = useState(false);
-  const load = useRef(null);
-  useEffect(() => {
-    let live = true, timer;
-    load.current = (again = 0) => api('/api/update').then((x) => {
-      if (!live) return;
-      setU(x);
-      if (x.checking && again < 10) timer = setTimeout(() => load.current(again + 1), 1500);
-      else setChecking(false);
-    }, () => {});
-    load.current();
-    return () => { live = false; clearTimeout(timer); };
-  }, []);
+  const { u, start, check, busy, step, failed } = useUpdate();
   if (!u) return html`<div id="updStatus" class="muted" style="font-size:12px;margin-top:6px" aria-live="polite"></div>`;
   const checked = u.checkedAt ? ` · checked ${ago(u.checkedAt)} ago` : '';
   let line;
   if (!u.release) line = `You're running ${u.current}, a build that isn't a release, so it doesn't check.`;
+  else if (busy) line = html`<b style="color:var(--text)">Updating to ${u.latest}</b> · ${step}`;
   else if (u.checking) line = `You're on ${u.current} · checking…`;
   else if (u.available) line = html`<b style="color:var(--text)">${u.latest} is out</b> · you're on ${u.current}${checked}`;
   else if (u.error) line = `You're on ${u.current} · last check failed: ${u.error}${checked}`;
   else if (u.latest) line = `You're on ${u.current}, the latest${checked}`;
   else line = `You're on ${u.current}${u.enabled ? ' · not checked yet' : ''}`;
+  if (u.updatedFrom && !busy) line = html`${line} · updated from ${u.updatedFrom}`;
   const open = (what) => api(`/api/update/open?what=${what}`, { method: 'POST' }).catch((e) => toast(e.message));
-  const check = async () => {
-    setChecking(true);
-    await api('/api/update/check', { method: 'POST' }).catch(() => {});
-    setTimeout(() => load.current(1), 1500);
-  };
-  const btns = [
-    u.release && html`<button class="btn sm" data-upd="check" disabled=${checking} onClick=${check}>Check now</button>`,
-    u.available && u.download && html`<button class="btn sm primary" data-upd="download" onClick=${() => open('download')}>Download</button>`,
+  const btns = busy ? [] : [
+    u.available && u.canInstall && html`<button class="btn sm primary" data-upd="install" title=${UPDATE_TIP} onClick=${start}>${failed ? 'Try again' : 'Update now'}</button>`,
+    u.available && u.download && html`<button class=${`btn sm ${u.canInstall ? '' : 'primary'}`} data-upd="download" onClick=${() => open('download')}>Download</button>`,
     u.available && html`<button class="btn sm" data-upd="notes" onClick=${() => open('notes')}>What's new</button>`,
+    u.release && html`<button class="btn sm" data-upd="check" disabled=${u.checking} onClick=${check}>Check now</button>`,
   ].filter(Boolean);
-  return html`<div id="updStatus" class="muted" style="font-size:12px;margin-top:6px" aria-live="polite"><div>${line}</div>${btns.length > 0 && html`<div style="display:flex;gap:8px;margin-top:6px">${btns}</div>`}</div>`;
+  return html`<div id="updStatus" class="muted" style="font-size:12px;margin-top:6px" aria-live="polite"><div>${line}</div>
+    ${!busy && failed && html`<div data-upd="error" style="color:var(--bad);margin-top:4px">The update wasn't installed: ${failed}.</div>`}
+    ${!busy && u.available && !u.canInstall && u.whyNot && html`<div data-upd="why" style="margin-top:4px">Install this one yourself: ${u.whyNot}.</div>`}
+    ${btns.length > 0 && html`<div style="display:flex;gap:8px;margin-top:6px">${btns}</div>`}</div>`;
+}
+
+// After an update k8s-buddy starts by itself and opens this page: say how it went.
+async function sayUpdated() {
+  const u = await api('/api/update').catch(() => null);
+  if (!u?.finishedAt || Date.now() - new Date(u.finishedAt) > 5 * 60000) return;
+  try { // once, not each time the overview opens
+    if (sessionStorage.getItem('buddy.updateSaid') === u.finishedAt) return;
+    sessionStorage.setItem('buddy.updateSaid', u.finishedAt);
+  } catch { /* no storage */ }
+  if (u.updatedFrom) toast(`Updated to ${u.current}`);
+  else if (u.install.error) askDialog({ title: "The update wasn't installed", text: `You're still on ${u.current}: ${u.install.error}. Settings → Updates lets you try again.`, buttons: [{ key: 'ok', label: 'OK', kind: 'primary' }] });
 }
 
 // ---------- live updates ----------
@@ -1867,6 +1868,7 @@ refreshBadges();
 refreshAzure();
 mountForwardsDock();
 render();
+sayUpdated();
 
 // Dev mode (K8S_BUDDY_WEB_DIR set): reload the page when a web file changes. Release builds answer 404
 // here, so this stops after one request.

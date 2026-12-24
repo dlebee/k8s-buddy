@@ -33,7 +33,7 @@ This is how changes have been made so far. Follow it unless the project owner sa
   a review before it merges. Only the project owner (dlebee) pushes to `main` directly. Maintainers and
   their agents never do.
 - A push to a pull request runs only the quick Linux checks. Before it merges, add the `full-ci` label
-  (or run the `ci`, `Windows UI smoke test` and `Linux UI smoke test` workflows by hand on the branch) and wait for the
+  (or run the `ci`, `Update now`, `Windows UI smoke test` and `Linux UI smoke test` workflows by hand on the branch) and wait for the
   macOS and Windows jobs too.
 - A user-visible change also updates the README section that describes it.
 

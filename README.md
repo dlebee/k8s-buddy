@@ -51,6 +51,26 @@ Services with no pods · ingresses pointing at missing services/ports or empty s
 
 A finding you're leaving as it is on purpose (say, an unused claim kept so a workload can scale back up quickly) can be **ignored** for good or **snoozed** for 1, 7, 30, 90 or any number of days, each with an optional note saying why — from its row on the Doctor page or from the finding's drawer. It then stops showing and counting: the Doctor page, the sidebar, the menu bar panel and the buddy's badge leave it out. The **Ignored and snoozed** list on the Doctor page shows each one with who acknowledged it and when, the note, and when a snooze ends, with **Un-ignore** / **End snooze**. A snoozed finding comes back by itself when the snooze ends. A finding is known by its cluster, check and object (kind, namespace, name), so it stays acknowledged across checkups and restarts; the same object turning up under another check is a new finding. Acknowledgements are kept with the app's settings on this computer; nothing changes on the cluster. For AI tools, the MCP `get_doctor_report` tool lists them apart from the findings, each with its state (ignored, or snoozed until when), the note, who and when, and `list_acknowledged_findings` lists just them, by cluster and state.
 
+## Updates
+
+k8s-buddy asks GitHub twice a day whether a newer release is out (Settings → Updates turns that off) and
+says so in the alert panel and in Settings. Nothing is downloaded or installed until you press **Update
+now**. It then downloads this computer's file from the release, checks it, installs it and starts again.
+Your settings and history stay.
+
+- **What it checks:** the file's SHA-256 against the one GitHub lists for it and, on macOS and Windows, that
+  k8s-buddy's developer signed it. It also starts the new program once to see that it runs here (not with
+  the Windows installer). If anything is off, the version you have stays.
+- **Windows:** installed with the MSI, the new one is installed the same way, and Windows asks for
+  permission. If you say no, the version you have starts again. Unpacked from the zip, the program is
+  replaced where it is.
+- **macOS:** the app is replaced where it is. Run from the disk image, it asks you to move it to
+  Applications first.
+- **Linux:** the program is replaced where it is.
+
+Where k8s-buddy may not change its own folder (`/usr/local/bin`, say), it tells you and shows only
+**Download**, to install it yourself.
+
 ## Install / run (macOS)
 
 Requires Go 1.27+ and Xcode command line tools.

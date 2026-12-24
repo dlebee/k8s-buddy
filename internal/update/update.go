@@ -1,14 +1,16 @@
-// Package update tells the user when a newer k8s-buddy release is on GitHub. It never downloads
-// or installs anything: it finds the release and the file for this computer, and the user
-// downloads and installs it themselves.
+// Package update tells the user when a newer k8s-buddy release is on GitHub, and installs it when
+// they press "Update now". Nothing is downloaded or installed without that.
 package update
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"runtime"
@@ -20,11 +22,15 @@ import (
 
 const (
 	repo       = "dlebee/k8s-buddy"
-	latestURL  = "https://api.github.com/repos/" + repo + "/releases/latest"
 	releaseURL = "https://github.com/" + repo + "/releases/"
 	checkEvery = 12 * time.Hour
 	firstCheck = time.Minute // after start, so it doesn't compete with connecting to clusters
 )
+
+// latestURL is where GitHub says what the latest release is. The "Update now" workflow builds with one of
+// its own (-X), because GitHub limits how often its shared machines may ask. Whatever answers, only
+// links to this repository's release files are used.
+var latestURL = "https://api.github.com/repos/dlebee/k8s-buddy/releases/latest"
 
 // Status is what the UI shows.
 type Status struct {
@@ -39,6 +45,12 @@ type Status struct {
 	File      string    `json:"file,omitempty"`
 	CheckedAt time.Time `json:"checkedAt,omitzero"`
 	Error     string    `json:"error,omitempty"`
+
+	CanInstall  bool      `json:"canInstall"`       // "Update now" works for this version, on this computer
+	WhyNot      string    `json:"whyNot,omitempty"` // why it doesn't, when there is a newer version
+	Install     Install   `json:"install"`
+	UpdatedFrom string    `json:"updatedFrom,omitempty"` // this start follows an update from that version
+	FinishedAt  time.Time `json:"finishedAt,omitzero"`   // when the last update ended, well or not
 }
 
 // Checker asks GitHub for the latest release now and then.
@@ -47,13 +59,23 @@ type Checker struct {
 	enabled func() bool
 	changed func() // called when Status changes
 	client  *http.Client
-	url     string // overridden in tests
+	files   *http.Client // for downloads: no limit on how long one takes
+	url     string       // these two are overridden in tests
+	assets  string       // where every download link must start
 	goos    string
 	goarch  string
+
+	// Set by AllowInstall; without it there is only the link to the download.
+	dataDir  string
+	quit     func()
+	log      *slog.Logger
+	place    place
+	placeErr error
 
 	mu   sync.Mutex
 	st   Status
 	etag string
+	pick asset // the file "Update now" installs
 	kick chan struct{}
 }
 
@@ -61,7 +83,8 @@ func New(current string, enabled func() bool, changed func()) *Checker {
 	return &Checker{
 		current: current, enabled: enabled, changed: changed,
 		client: &http.Client{Timeout: 20 * time.Second},
-		url:    latestURL, goos: runtime.GOOS, goarch: runtime.GOARCH,
+		files:  &http.Client{CheckRedirect: httpsOnly},
+		url:    latestURL, assets: releaseURL + "download/", goos: runtime.GOOS, goarch: runtime.GOARCH,
 		st:   Status{Current: current, Release: IsRelease(current)},
 		kick: make(chan struct{}, 1),
 	}
@@ -112,7 +135,27 @@ func (c *Checker) Status() Status {
 	if !st.Enabled {
 		st.Available = false
 	}
+	if !st.Available {
+		return st
+	}
+	switch {
+	case c.quit == nil:
+	case c.placeErr != nil:
+		st.WhyNot = c.placeErr.Error()
+	case c.pick.sha256() == "":
+		st.WhyNot = "this release has no file k8s-buddy can install here by itself"
+	default:
+		st.CanInstall = true
+	}
 	return st
+}
+
+// httpsOnly follows GitHub to where it keeps its files, but never to an unencrypted address.
+func httpsOnly(req *http.Request, via []*http.Request) error {
+	if req.URL.Scheme != "https" || len(via) >= 10 {
+		return errors.New("unexpected redirect")
+	}
+	return nil
 }
 
 // CheckNow asks for a check as soon as possible (the Settings button).
@@ -157,6 +200,10 @@ func (c *Checker) set(f func(*Status)) {
 	c.mu.Lock()
 	f(&c.st)
 	c.mu.Unlock()
+	c.notify()
+}
+
+func (c *Checker) notify() {
 	if c.changed != nil {
 		c.changed()
 	}
@@ -179,19 +226,34 @@ func (c *Checker) check(ctx context.Context) {
 		s.Latest = strings.TrimPrefix(rel.Tag, "v")
 		s.Available = Newer(s.Latest, c.current)
 		s.Notes = rel.Page
-		s.Download, s.File = rel.asset(c.goos, c.goarch)
+		a := rel.named(downloadName(s.Latest, c.goos, c.goarch), c.assets)
+		s.Download, s.File = a.URL, a.Name
+		c.pick = rel.named(c.place.file(s.Latest, c.goos, c.goarch), c.assets)
 	})
 }
 
 type release struct {
-	Tag        string `json:"tag_name"`
-	Page       string `json:"html_url"`
-	Draft      bool   `json:"draft"`
-	Prerelease bool   `json:"prerelease"`
-	Assets     []struct {
-		Name string `json:"name"`
-		URL  string `json:"browser_download_url"`
-	} `json:"assets"`
+	Tag        string  `json:"tag_name"`
+	Page       string  `json:"html_url"`
+	Draft      bool    `json:"draft"`
+	Prerelease bool    `json:"prerelease"`
+	Assets     []asset `json:"assets"`
+}
+
+type asset struct {
+	Name   string `json:"name"`
+	URL    string `json:"browser_download_url"`
+	Size   int64  `json:"size"`
+	Digest string `json:"digest"` // "sha256:…", worked out by GitHub when the file was uploaded
+}
+
+// sha256 is the file's checksum in lower-case hex, or "" when GitHub doesn't have one.
+func (a asset) sha256() string {
+	h, ok := strings.CutPrefix(a.Digest, "sha256:")
+	if b, err := hex.DecodeString(h); !ok || err != nil || len(b) != sha256.Size {
+		return ""
+	}
+	return strings.ToLower(h)
 }
 
 // fetch returns the latest full release, or nil when it hasn't changed since the last check.
@@ -237,26 +299,30 @@ func (c *Checker) fetch(ctx context.Context) (*release, error) {
 	return &rel, nil
 }
 
-// asset picks the download for this computer: the DMG on macOS, the MSI on Windows, the
-// tarball on Linux. Falls back to the release page when there isn't one.
-func (r *release) asset(goos, goarch string) (url, name string) {
-	var suffix string
-	switch goos {
-	case "darwin":
-		suffix = "-macos-universal.dmg"
-	case "windows":
-		suffix = "-windows-x64.msi"
-		if goarch == "arm64" {
-			suffix = "-windows-arm64.msi"
-		}
-	case "linux":
-		suffix = "-linux-" + goarch + ".tar.gz"
+// downloadName is the file people install by hand on this computer: the DMG on macOS, the MSI on
+// Windows, the tarball on Linux.
+func downloadName(version, goos, goarch string) string {
+	name := "k8s-buddy-" + version
+	switch {
+	case goos == "darwin":
+		return name + "-macos-universal.dmg"
+	case goos == "windows" && goarch == "arm64":
+		return name + "-windows-arm64.msi"
+	case goos == "windows":
+		return name + "-windows-x64.msi"
+	case goos == "linux":
+		return name + "-linux-" + goarch + ".tar.gz"
 	}
-	want := "k8s-buddy-" + strings.TrimPrefix(r.Tag, "v") + suffix
+	return ""
+}
+
+// named is the release's file with that name, or an empty one when there isn't any. Links that don't
+// lead to this repository's release files are never used.
+func (r *release) named(name, prefix string) asset {
 	for _, a := range r.Assets {
-		if suffix != "" && a.Name == want && strings.HasPrefix(a.URL, releaseURL+"download/") {
-			return a.URL, a.Name
+		if name != "" && a.Name == name && strings.HasPrefix(a.URL, prefix) {
+			return a
 		}
 	}
-	return "", ""
+	return asset{}
 }

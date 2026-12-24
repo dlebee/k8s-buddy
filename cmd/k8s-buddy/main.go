@@ -41,6 +41,9 @@ func main() {
 	dataDir := flag.String("data-dir", "", "settings/history directory (default: OS config dir)/k8s-buddy")
 	verbose := flag.Bool("v", false, "debug logging")
 	openOverview := flag.Bool("open", false, "open the overview once running (or in the already running instance)")
+	if update.FinishUpdate(os.Args[1:]) { // the helper that installs an update, not the app
+		return
+	}
 	flag.Parse()
 	if *showVersion {
 		fmt.Println("k8s-buddy", version)
@@ -186,6 +189,7 @@ func run(log *slog.Logger, headless, openOverview bool, kubeconfig, dataDir stri
 		DataDir: dataDir,
 		Log:     log,
 	}, headless)
+	updates.AllowInstall(dataDir, driver.Quit, log)
 	srv.SetActions(driver)
 	driver.SetAppSwitcher(initial.AppSwitcher)
 	driver.SetCharacterSize(config.BuddyScales[initial.BuddySize])
