@@ -35,10 +35,10 @@ export async function api(path, opts = {}) {
 }
 
 // The build's version for display: "v1.2.3" for releases, "dev build" (full string on hover) otherwise.
+export const isRelease = (v) => /^\d+\.\d+\.\d+$/.test(v || '');
 export function showVersion(el, v) {
   if (!el) return;
-  const release = /^\d+\.\d+\.\d+$/.test(v || '');
-  el.textContent = !v ? '' : release ? `v${v}` : 'dev build';
+  el.textContent = !v ? '' : isRelease(v) ? `v${v}` : 'dev build';
   el.title = v ? `k8s-buddy ${v}` : '';
 }
 

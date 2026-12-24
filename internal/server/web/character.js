@@ -1,4 +1,4 @@
-import { api, stream, RANK } from '/static/common.js';
+import { api, stream, RANK, isRelease } from '/static/common.js';
 
 const buddy = document.getElementById('buddy');
 
@@ -116,6 +116,7 @@ function onSummary(s) {
     bounce();
     say(`“${s.pairRequest.app}” wants to pair`, 'to read your clusters through MCP · click me to approve or deny', 12000);
   }
+  buddy.classList.toggle('dev', !!s.version && !isRelease(s.version));
   last = s;
   setBadge(s);
   mood(s);

@@ -30,6 +30,9 @@ make test       # go test ./...
 make vet        # go vet ./...
 ```
 
+A build that isn't a release has a yellow DEV pin on the buddy. Start it with its own `--data-dir DIR` and it
+runs next to the k8s-buddy you have installed, with its own settings.
+
 The web UI is plain ES modules in `internal/server/web/`, embedded into the binary, so there's no build
 step. Before sending a change, check every module parses. Read them as modules from stdin: a plain
 `node --check file.js` doesn't parse the file as a module and lets syntax errors through.

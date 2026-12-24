@@ -35,6 +35,10 @@
   #wheel { transform-box: fill-box; transform-origin: center; animation: spin 14s linear infinite; }
   #buddy.critical #wheel { animation-duration: 3s; }
 
+  /* A pin on builds that aren't a release, to tell them from the installed k8s-buddy next to them. */
+  #devpin { display: none; }
+  #buddy.dev #devpin { display: inline; }
+
   #badge { position: absolute; right: 10px; top: 14px; min-width: 22px; height: 22px; padding: 0 6px; box-sizing: border-box;
     border-radius: 11px; background: #ff3b30; color: #fff; font-weight: 700; font-size: 12px; line-height: 22px; text-align: center;
     box-shadow: 0 1px 4px rgba(0,0,0,.35); border: 2px solid #fff; transform: scale(0); transition: transform .25s cubic-bezier(.3,1.8,.5,1); }
@@ -110,6 +114,11 @@
         <circle cx="50" cy="76" r="9"/>
         <circle cx="50" cy="76" r="2.4" fill="#fff"/>
         <path d="M50 64 V88 M39.6 70 L60.4 82 M39.6 82 L60.4 70"/>
+      </g>
+      <g id="devpin" transform="rotate(-8 77 77)">
+        <rect x="63.5" y="71.5" width="27" height="13" rx="4" fill="#000" opacity=".25"/>
+        <rect x="63.5" y="70" width="27" height="13" rx="4" fill="#ffd60a" stroke="#fff" stroke-width="1.5"/>
+        <text x="77" y="79.8" text-anchor="middle" font-size="9" font-weight="800" fill="#1c1c1e">DEV</text>
       </g>
     </svg>
   </div>
