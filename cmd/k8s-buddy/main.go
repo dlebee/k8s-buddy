@@ -140,7 +140,7 @@ func run(log *slog.Logger, headless, openOverview bool, kubeconfig, dataDir stri
 
 	mgr := monitor.NewManager(settings, store, log)
 	srv := server.New(store, settings, mgr)
-	// Asks GitHub for the latest release twice a day (release builds only, unless turned off).
+	// Asks GitHub for the latest release once an hour (release builds only, unless turned off).
 	updates := update.New(version, func() bool { return settings.Get().UpdateCheck != "off" }, store.Touch)
 	srv.SetUpdates(updates)
 	ln, err := srv.Listen()

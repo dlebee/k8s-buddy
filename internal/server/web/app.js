@@ -1612,7 +1612,7 @@ function Settings({ s, ov, startTab }) {
           <p class="muted" id="reloadMsg" style="font-size:12px;margin:6px 0 0" aria-live="polite">${reload.msg}</p></div>`)}
       ${row('doctor', 'Doctor checkups', 'The Doctor checks every cluster on its own this often. The buddy shows what it found and says "psst" when there\'s more than last time.', html`
         <select class="input" id="doctorEvery" style="width:auto" onChange=${field('doctorEvery')}>${opts([['off', 'Off (only when I run it)'], ['3h', 'Every 3 hours'], ['6h', 'Every 6 hours, 4 times a day (default)'], ['12h', 'Every 12 hours'], ['24h', 'Once a day']], form.doctorEvery)}</select>`)}
-      ${row('updates', 'Updates', 'Asks GitHub twice a day whether a newer release is out. Only full releases, never pre-releases. Nothing is installed until you press Update now.', html`
+      ${row('updates', 'Updates', 'Asks GitHub once an hour whether a newer release is out. Only full releases, never pre-releases. Nothing is installed until you press Update now.', html`
         <div>${toggle('updateCheck', 'updateCheck', 'Tell me when a new version is out')}
           <${UpdateStatus} /></div>`)}
       ${row('mcp', 'MCP server', 'Lets AI tools on this computer (Claude Code, Cursor, …) ask what k8s-buddy knows: clusters, alerts, resources, Doctor findings, usage and quotas. Read-only, and Secret values are never included. Off unless you turn it on.', html`

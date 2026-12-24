@@ -23,7 +23,7 @@ import (
 const (
 	repo       = "dlebee/k8s-buddy"
 	releaseURL = "https://github.com/" + repo + "/releases/"
-	checkEvery = 12 * time.Hour
+	checkEvery = time.Hour
 	firstCheck = time.Minute // after start, so it doesn't compete with connecting to clusters
 )
 
@@ -166,7 +166,7 @@ func (c *Checker) CheckNow() {
 	}
 }
 
-// Run checks shortly after start and then every 12 hours, while checks are on. Builds that
+// Run checks shortly after start and then every hour, while checks are on. Builds that
 // aren't releases never contact GitHub.
 func (c *Checker) Run(ctx context.Context) {
 	if !IsRelease(c.current) {

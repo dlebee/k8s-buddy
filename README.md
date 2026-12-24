@@ -53,7 +53,7 @@ A finding you're leaving as it is on purpose (say, an unused claim kept so a wor
 
 ## Updates
 
-k8s-buddy asks GitHub twice a day whether a newer release is out (Settings → Updates turns that off) and
+k8s-buddy asks GitHub once an hour whether a newer release is out (Settings → Updates turns that off) and
 says so in the alert panel and in Settings. Nothing is downloaded or installed until you press **Update
 now**. It then downloads this computer's file from the release, checks it, installs it and starts again.
 Your settings and history stay.

@@ -53,7 +53,7 @@ type Settings struct {
 	// cluster it leads to and since when it is missing from the kubeconfig. Kept by k8s-buddy
 	// itself, not by saving the Settings page. See contexts.go.
 	Contexts map[string]ContextRecord `json:"contexts,omitempty"`
-	// UpdateCheck is "on" (default) to ask GitHub twice a day whether a newer release is out, or "off".
+	// UpdateCheck is "on" (default) to ask GitHub once an hour whether a newer release is out, or "off".
 	UpdateCheck string `json:"updateCheck"`
 	// AppSwitcher is where the app shows on macOS: "menubar" (default: the menu bar only),
 	// "open" (also in the Dock and Cmd-Tab while the overview window is open) or "always".
