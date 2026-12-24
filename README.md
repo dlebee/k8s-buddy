@@ -144,6 +144,10 @@ git tag v0.2.0 && git push origin v0.2.0
 It publishes a signed and notarized macOS DMG (universal), Windows zips signed with Azure Trusted Signing,
 Linux tarballs and `SHA256SUMS.txt`. Tags with a suffix (`v0.3.0-rc.1`) become pre-releases.
 
+The macOS part is tested, built and signed on the project owner's own Mac, a runner labeled
+`k8s-buddy-release`. It refuses every job but this one from a `v*` tag, so never use that label in another
+workflow. A fork needs a runner of its own there, or `macos-latest`.
+
 Signing setup (maintainers): repository variables hold the non-secret IDs (`AC_TEAM_ID`,
 `MACOS_SIGNING_IDENTITY`, `AZURE_*`); `packaging/macos/set-signing-secrets.sh` stores the Developer ID
 certificate and notarization credentials as secrets; Windows signs through OIDC from the `release`
