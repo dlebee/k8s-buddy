@@ -35,7 +35,7 @@ var doctorChecks = []DoctorCheck{
 	{"ingress-annotations", "Annotations for the wrong NGINX", "Ingress annotations meant for the other NGINX controller are silently ignored — risky when they restrict access."},
 	{"gateway-status", "Gateways not serving", "Gateway API gateways no controller accepted or programmed, or whose GatewayClass does not exist."},
 	{"gateway-route", "Broken gateway routes", "HTTPRoutes and other routes that aren't accepted, point at a missing gateway, or send traffic to a missing service, port, or a service with no pods."},
-	{"pdb-blocking", "Disruption budgets that are too strict", "Budgets that can't let a node drain or upgrade finish: every pod must stay up, or their pods have no other node to go to."},
+	{"pdb-blocking", "Disruption budgets that block drains", "Budgets that can't let a node drain or upgrade finish: every pod must stay up, or a rule ties their pods to one node. System namespaces and clusters with a single worker node are left out."},
 	{"hpa-target", "HPAs with missing targets", "Autoscaler targets a workload that does not exist."},
 	{"orphaned-pv", "Released / failed volumes", "PersistentVolumes no claim uses anymore; their disks usually still cost money."},
 	{"unused-pvc", "Unused volume claims", "Bound claims that no pod mounts."},
@@ -557,8 +557,11 @@ func (c *cluster) doctor(ctx context.Context) ([]Finding, []string) {
 			if len(nodes) == 0 {
 				break
 			}
+			if providerNamespace(p.Namespace) { // not the user's to change
+				continue
+			}
 			if why, _ := strictBudget(p, pods, nodes, listed(c, "deployments", c.deploys)); why != "" {
-				add("pdb-blocking", alert.Warning, "PodDisruptionBudget", p.Namespace, p.Name, "is too strict: "+why, kubectl(c.name, p.Namespace, "describe pdb "+p.Name))
+				add("pdb-blocking", alert.Warning, "PodDisruptionBudget", p.Namespace, p.Name, why, kubectl(c.name, p.Namespace, "describe pdb "+p.Name))
 			}
 		}
 	}

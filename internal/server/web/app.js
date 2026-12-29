@@ -1511,7 +1511,7 @@ function Doctor({ rep }) {
     <div class="card hero">
       <div><h2>${rep.running ? 'Examining your clusters…' : ran ? `${plural(rep.findings.length, 'finding')} across ${plural(rep.clusters.length, 'cluster')}${newCount ? ` · ${newCount} new` : ''}` : 'Give your clusters a checkup'}</h2>
         ${(rep.acknowledged || []).length > 0 && html`<p class="muted">${plural(rep.acknowledged.length, 'finding')} ignored or snoozed, not counted. <a href="#" onClick=${(e) => { e.preventDefault(); doctorOpen.add('acknowledged'); doctor(); setTimeout(() => document.querySelector('[data-check="acknowledged"]')?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 50); }}>See them</a></p>`}
-        <p>${rep.running ? 'Looking for dangling services, broken ingresses, disruption budgets that are too strict, orphaned volumes and more.'
+        <p>${rep.running ? 'Looking for dangling services, broken ingresses, disruption budgets that block drains, orphaned volumes and more.'
           : ran ? `Last run ${ago(rep.finishedAt)} ago${rep.scheduled ? ' (automatic)' : ''}, took ${Math.max(1, Math.round((new Date(rep.finishedAt) - new Date(rep.startedAt)) / 1000))}s.${doctorNext(rep)}`
           : 'Looks for dangling services and ingresses, PDBs that will block upgrades, orphaned disks, unused claims and leftover pods. Read-only.'}</p></div>
       <div class="spacer"></div>

@@ -13,7 +13,11 @@ import (
 	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
 )
 
-const tooStrict = "Too strict"
+// What the list says about a budget that holds up every drain, and about one whose pods are tied to a node.
+const (
+	tooStrict = "Too strict"
+	tiedPods  = "Tied to one node"
+)
 
 // strictBudget says why a budget can't let a node drain finish, or "". Only what is certain from how
 // things are set up counts: a budget that refuses because a pod isn't ready right now isn't too strict.
@@ -57,6 +61,17 @@ func strictBudget(p *policyv1.PodDisruptionBudget, pods []*corev1.Pod, nodes []*
 		}
 		return fmt.Sprintf("%s keeps %s running, so none can ever be evicted: draining its node gets stuck. Run more pods or relax the budget.", budgetRule(p), all), true
 	}
+	// With one worker node nothing at all can move: that says something about the cluster, not about a
+	// budget, and an upgrade adds a node first.
+	workers := 0
+	for _, n := range nodes {
+		if !controlPlane(n) {
+			workers++
+		}
+	}
+	if workers < 2 {
+		return "", false
+	}
 	on := ""
 	for _, x := range mine { // one still waiting for a node counts by where it may run
 		on = firstNonEmpty(on, x.Spec.NodeName)
@@ -74,15 +89,18 @@ func strictBudget(p *policyv1.PodDisruptionBudget, pods []*corev1.Pod, nodes []*
 			}
 		}
 	}
-	return fmt.Sprintf("%s keeps %d of %d pods running, but %s is the only node they can run on%s: draining it gets stuck, unless another such node is added first.",
-		budgetRule(p), st.DesiredHealthy, expected, on, onlyBecause(mine[0], nodes, on)), false
+	return fmt.Sprintf("%s keeps %d of %d pods running, but they can run on no node other than %s%s: draining it gets stuck, unless another such node is added first.",
+		budgetRule(p), st.DesiredHealthy, expected, on, onlyBecause(mine[0])), false
 }
 
-// onlyBecause names what keeps a pod off the other nodes, where there are any.
-func onlyBecause(p *corev1.Pod, nodes []*corev1.Node, on string) string {
-	if !slices.ContainsFunc(nodes, func(n *corev1.Node) bool { return n.Name != on }) {
-		return ""
-	}
+func controlPlane(n *corev1.Node) bool {
+	return slices.ContainsFunc(n.Spec.Taints, func(t corev1.Taint) bool {
+		return t.Key == "node-role.kubernetes.io/control-plane" || t.Key == "node-role.kubernetes.io/master"
+	})
+}
+
+// onlyBecause names what keeps a pod off the other nodes.
+func onlyBecause(p *corev1.Pod) string {
 	if len(p.Spec.NodeSelector) > 0 {
 		return " (node selector " + labels.SelectorFromSet(p.Spec.NodeSelector).String() + ")"
 	}
@@ -115,7 +133,7 @@ func mayRunOn(p *corev1.Pod, n *corev1.Node) bool {
 	return true
 }
 
-// judgeBudgets marks the budgets that are too strict in their list, and says why.
+// judgeBudgets marks the budgets that hold a drain up in their list, and says why.
 func judgeBudgets(t *metav1.Table, cols []string, rows []Resource, pods []*corev1.Pod, nodes []*corev1.Node, deploys []*appsv1.Deployment) []string {
 	for i := range rows {
 		var p policyv1.PodDisruptionBudget
@@ -123,9 +141,9 @@ func judgeBudgets(t *metav1.Table, cols []string, rows []Resource, pods []*corev
 		if json.Unmarshal(t.Rows[i].Object.Raw, &p) == nil {
 			always := false
 			if why, always = strictBudget(&p, pods, nodes, deploys); why != "" {
-				rows[i].Status, rows[i].Health = tooStrict, HealthWarn
+				rows[i].Status, rows[i].Health = tiedPods, HealthWarn
 				if always {
-					rows[i].Health = HealthBad
+					rows[i].Status, rows[i].Health = tooStrict, HealthBad
 				}
 			}
 		}

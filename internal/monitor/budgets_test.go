@@ -17,6 +17,8 @@ func TestStrictBudget(t *testing.T) {
 	closed, plane := upNode("n2", "z1", "v1.33.5"), upNode("cp", "z1", "v1.33.5")
 	closed.Spec.Unschedulable = true
 	plane.Spec.Taints = []corev1.Taint{{Key: "node-role.kubernetes.io/control-plane", Effect: corev1.TaintEffectNoSchedule}}
+	gpu := upNode("n2", "z1", "v1.33.5")
+	gpu.Spec.Taints = []corev1.Taint{{Key: "example.com/gpu", Effect: corev1.TaintEffectNoSchedule}}
 	web := func(node, name string) *corev1.Pod { return upPod("ReplicaSet", "web", name, node, "1m") }
 	pinned := web("n1", "web-1")
 	pinned.Spec.NodeSelector = map[string]string{corev1.LabelHostname: "n1"}
@@ -38,10 +40,11 @@ func TestStrictBudget(t *testing.T) {
 		"its only pod must stay":        {upBudget("web", "web", 1, 1, 0), one, []*corev1.Node{n1, n2}, "its only pod", true},
 		"all must stay":                 {upBudget("web", "web", 2, 2, 0), two, []*corev1.Node{n1, n2}, "all 2 pods", true},
 		"all must stay, during rollout": {surging, two, []*corev1.Node{n1, n2}, "all 2 pods", true},
-		"one worker node":               {upBudget("web", "web", 2, 1, 1), two, []*corev1.Node{n1}, "n1 is the only node", false},
-		"one worker and control plane":  {upBudget("web", "web", 2, 1, 1), two, []*corev1.Node{n1, plane}, "only node they can run on (the others have taints", false},
-		"pinned to one node":            {upBudget("web", "web", 2, 1, 1), []*corev1.Pod{pinned, pinned2}, []*corev1.Node{n1, n2}, "only node they can run on (node selector kubernetes.io/hostname=n1)", false},
-		"pinned, drain is stuck":        {upBudget("web", "web", 2, 1, 0), []*corev1.Pod{waiting, pinned}, []*corev1.Node{n1, n2}, "n1 is the only node", false},
+		"one worker node":               {upBudget("web", "web", 2, 1, 1), two, []*corev1.Node{n1}, "", false},
+		"one worker and control plane":  {upBudget("web", "web", 2, 1, 1), two, []*corev1.Node{n1, plane}, "", false},
+		"pinned to one node":            {upBudget("web", "web", 2, 1, 1), []*corev1.Pod{pinned, pinned2}, []*corev1.Node{n1, n2}, "no node other than n1 (node selector kubernetes.io/hostname=n1)", false},
+		"pinned, drain is stuck":        {upBudget("web", "web", 2, 1, 0), []*corev1.Pod{waiting, pinned}, []*corev1.Node{n1, n2}, "no node other than n1", false},
+		"kept off the other by a taint": {upBudget("web", "web", 2, 1, 1), two, []*corev1.Node{n1, gpu}, "no node other than n1 (the others have taints", false},
 		"another node":                  {upBudget("web", "web", 2, 1, 1), two, []*corev1.Node{n1, n2}, "", false},
 		"another node, cordoned now":    {upBudget("web", "web", 2, 1, 1), two, []*corev1.Node{n1, closed}, "", false},
 		"a pod is unhealthy right now":  {upBudget("web", "web", 3, 2, 0), []*corev1.Pod{web("n1", "web-1"), web("n2", "web-2")}, []*corev1.Node{n1, n2}, "", false},
