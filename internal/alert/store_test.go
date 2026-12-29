@@ -60,9 +60,15 @@ func TestTransientCountsAndSnooze(t *testing.T) {
 	if s.Summary().Pending != 0 {
 		t.Fatal("snoozed alert still pending")
 	}
+	if l := s.List(Query{Scope: "active"}); len(l) != 1 || !l[0].Snoozed {
+		t.Fatalf("active should list it as snoozed: %+v", l)
+	}
 	now = now.Add(5 * time.Hour)
 	if s.Summary().Pending != 1 {
 		t.Fatal("snooze should expire")
+	}
+	if l := s.List(Query{Scope: "active"}); len(l) != 1 || l[0].Snoozed {
+		t.Fatalf("listed as snoozed after the snooze ended: %+v", l)
 	}
 }
 

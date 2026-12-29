@@ -43,7 +43,7 @@ Monitoring is read-only: it only lists and watches. The only changes it makes ar
 | Helm release failed or stuck in `pending-*` | Helm release secrets' labels (payload never read) |
 | Ingress never got an address | ingress status (wrong class, controller down, or ignored by NGINX — with the reason) |
 
-Alerts are deduplicated, state-based ones resolve on their own when the condition clears, and you can **snooze** (default 4h) or **mute** any alert.
+Alerts are deduplicated, state-based ones resolve on their own when the condition clears, and you can **snooze** (default 4h) or **mute** any alert. The Alerts page hides snoozed alerts until the snooze ends; tick **Show snoozed** to list them too.
 
 ## Doctor checks
 
