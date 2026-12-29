@@ -3,6 +3,7 @@ import { logsTab } from '/static/logs.js';
 import { costView } from '/static/cost.js';
 import { quotasView } from '/static/quotas.js';
 import { spikesView } from '/static/spikes.js';
+import { upgradeView } from '/static/upgrade.js';
 import { loadReleases, ver } from '/static/versions.js';
 import { html, mountScreen, mount, unmount, useRef, useLayoutEffect, useMemo, useState, useEffect } from '/static/ui.js';
 import { Head, ScopeChip, Pickers, Island, registerPickers, pairing, PairAlertRow } from '/static/components.js';
@@ -16,7 +17,7 @@ import { useUpdate, UPDATE_TIP } from '/static/update.js';
 import { loadListViews, listView, setListView, columnOrder, moveColumn } from '/static/lists.js';
 
 const view = document.getElementById('view');
-const VIEWS = ['overview', 'resources', 'exposure', 'alerts', 'history', 'doctor', 'quotas', 'spikes', 'logs', 'cost', 'settings'];
+const VIEWS = ['overview', 'resources', 'exposure', 'upgrade', 'alerts', 'history', 'doctor', 'quotas', 'spikes', 'logs', 'cost', 'settings'];
 const SEV_PILL = { critical: 'bad', warning: 'warn', notice: 'notice', info: '' };
 let current = null;
 let kinds = [];
@@ -63,7 +64,7 @@ async function render() {
   closeDrawer();
   exposureHandle?.destroy(); exposureHandle = null;
   try {
-    await ({ overview, resources, exposure, alerts: () => alertsView('active'), history: () => alertsView('all'), doctor, settings: (p) => settings(p), cost: costPage, quotas: quotasPage, spikes: spikesPage, logs: (p) => collectedView(view, { current: () => current, params: p }) })[r.name](r.params);
+    await ({ overview, resources, exposure, alerts: () => alertsView('active'), history: () => alertsView('all'), doctor, settings: (p) => settings(p), cost: costPage, quotas: quotasPage, spikes: spikesPage, upgrade: upgradePage, logs: (p) => collectedView(view, { current: () => current, params: p }) })[r.name](r.params);
   } catch (e) {
     mountScreen(view, html`<div class="card empty"><span class="big">⚠️</span>${e.message}</div>`);
   }
@@ -360,8 +361,15 @@ const HealthPill = ({ h, text }) => html`<span class=${`pill ${h === 'ok' ? 'ok'
 
 // ---------- column picker ----------
 // Columns hidden by default per kind; everything else shows. People's own picks override these.
-const DEFAULT_HIDDEN = { pods: ['c:IP'], nodes: ['c:OS image'] };
-const hiddenColumns = (kind) => new Set(listView(kind).hidden || DEFAULT_HIDDEN[kind] || []);
+const DEFAULT_HIDDEN = { pods: ['c:IP'], nodes: ['c:OS image', 'c:Kernel'] };
+// Columns that came after people had saved their picks, which don't mention them: hidden until
+// they are turned on, which the saved order then shows.
+const ADDED_HIDDEN = { nodes: ['c:Kernel'] };
+const hiddenColumns = (kind) => {
+  const v = listView(kind);
+  if (!v.hidden) return new Set(DEFAULT_HIDDEN[kind] || []);
+  return new Set([...v.hidden, ...(ADDED_HIDDEN[kind] || []).filter((id) => !v.order?.includes(id))]);
+};
 
 // Which render of the list is the latest: a search still waiting to go out, or a slow answer, from an
 // older one (another kind, before "Only problems") is dropped.
@@ -430,6 +438,7 @@ function columnsFor(f, list) {
         const v = r.cols[ci] ?? '';
         if (nodes && label === 'Version') return html`<td>${ver(v)}</td>`;
         if (nodes && label === 'Disks') return diskCell(v);
+        if (f.kind === 'nodes' && label === 'OS image') return html`<td title=${`${v}\nKernel ${r.cols[list.columns.indexOf('Kernel')] || 'not reported'}`}>${v}</td>`;
         return html`<td title=${v}>${v}</td>`;
       },
     }, ...(f.kind === 'pods' && label === 'Restarts' ? [started] : [])]),
@@ -539,7 +548,7 @@ function ColumnPicker({ f, cols, load, draw }) {
     on ? hidden.delete(id) : hidden.add(id);
     // Sorted by a column that no longer shows, the order would look random.
     const unsort = !on && listView(f.kind).sort === id;
-    setListView(f.kind, { hidden: [...hidden], ...(unsort ? { sort: undefined, reverse: undefined } : {}) });
+    setListView(f.kind, { hidden: [...hidden], ...(ADDED_HIDDEN[f.kind] ? { order: cols.order } : {}), ...(unsort ? { sort: undefined, reverse: undefined } : {}) });
     draw();
     if (unsort) reload(load);
   };
@@ -635,7 +644,7 @@ function ResourceTable({ f, list, cols, load, draw }) {
       document.body.classList.remove('col-moving');
       if (dragged.current) setTimeout(() => { dragged.current = false; }); // let go outside the title: no click follows
       if (!ok || !to) return;
-      setListView(f.kind, { order: moveColumn(cols.order, c.id, to) });
+      setListView(f.kind, { order: moveColumn(cols.order, c.id, to), ...(lv.hidden ? { hidden: [...hiddenColumns(f.kind)] } : {}) });
       draw();
     });
   };
@@ -1237,6 +1246,25 @@ async function spikesPage() {
   pruneClusters(monitored);
   await spikesView(view, { current: () => current, monitored, openWorkload: (r) => openRelated(KIND_IDS[r.kind] || 'pods', { cluster: r.cluster, namespace: r.namespace, name: r.workload }) });
 }
+
+async function upgradePage() {
+  const ov = clustersCache || await loadClusters();
+  if (current !== 'upgrade') return;
+  const monitored = ov.clusters.filter((c) => c.status !== 'excluded').map((c) => c.name);
+  pruneClusters(monitored);
+  await upgradeView(view, { current: () => current, monitored, open: openRelated, drawer: openDrawer, toast, count: refreshUpgrades });
+}
+
+// The sidebar counts the clusters being upgraded, whatever screen is open.
+async function refreshUpgrades() {
+  if (document.hidden) return;
+  try {
+    const n = (await api('/api/upgrades')).filter((c) => !c.marked && ['upgrading', 'draining', 'finishing'].includes(c.state)).length;
+    document.getElementById('navUpgrade').textContent = n ? String(n) : '';
+  } catch { /* the next one */ }
+}
+refreshUpgrades();
+setInterval(refreshUpgrades, 15000);
 
 async function quotasPage() {
   const ov = clustersCache || await loadClusters();
