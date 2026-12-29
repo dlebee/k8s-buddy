@@ -1462,8 +1462,8 @@ const SKIPPED_NAMES = { pdbs: 'disruption budgets', hpas: 'autoscalers', pvs: 'v
 function Skipped({ errors }) {
   const clusters = errors.filter(([c]) => c !== 'Kernel flaws');
   const what = [...new Set(clusters.flatMap(([, e]) => e.split('; ').map((p) => p.match(/^([a-z]+): /)?.[1]).filter(Boolean)))].map((k) => SKIPPED_NAMES[k] || k);
-  return html`<details class="skipped"><summary>${clusters.length > 0 && html`Couldn't check ${what.join(', ') || 'everything'} on ${plural(clusters.length, 'cluster')}, so problems there may be missing. `}
-      ${clusters.length < errors.length && html`Couldn't download the list of kernel flaws. `}<u>Details</u></summary>
+  return html`<details class="skipped"><summary>${clusters.length > 0 && html`<b>${plural(clusters.length, 'cluster')} couldn't be fully checked</b>, so problems may be missing (${what.join(', ')}). `}
+      ${clusters.length < errors.length && html`Couldn't download the list of kernel flaws. `}<u>Click to see why</u></summary>
     <div>${errors.map(([c, e]) => html`<p key=${c}><b>${c}</b> ${e}</p>`)}</div></details>`;
 }
 
