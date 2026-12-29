@@ -677,3 +677,9 @@ td.dkc.bad { color: var(--bad); font-weight: 600; }
 .lc-opt.sys .n { color: var(--muted); }
 .lc-tag { font-size: 10.5px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
 .lc-note { grid-column: 1 / -1; font-size: 12px; padding: 4px 6px; }
+
+/* What a Doctor checkup couldn't look at */
+.skipped { margin-top: 12px; color: var(--muted); }
+.skipped summary { cursor: pointer; }
+.skipped div { max-height: 220px; overflow: auto; margin-top: 8px; font-size: 12px; overflow-wrap: anywhere; }
+.skipped p { margin: 0 0 8px; }

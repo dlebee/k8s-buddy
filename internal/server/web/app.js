@@ -1455,6 +1455,18 @@ function ackLine(a) {
 
 const DOCTOR_ORDERS = [['check', 'By check'], ['newest', 'Newest first'], ['oldest', 'Oldest first']];
 
+const SKIPPED_NAMES = { pdbs: 'disruption budgets', hpas: 'autoscalers', pvs: 'volumes', endpointslices: 'service endpoints' };
+
+// Skipped: what a checkup couldn't look at, in a line. With no connection every read on every cluster
+// fails, so the raw errors stay folded.
+function Skipped({ errors }) {
+  const clusters = errors.filter(([c]) => c !== 'Kernel flaws');
+  const what = [...new Set(clusters.flatMap(([, e]) => e.split('; ').map((p) => p.match(/^([a-z]+): /)?.[1]).filter(Boolean)))].map((k) => SKIPPED_NAMES[k] || k);
+  return html`<details class="skipped"><summary>${clusters.length > 0 && html`Couldn't check ${what.join(', ') || 'everything'} on ${plural(clusters.length, 'cluster')}, so problems there may be missing. `}
+      ${clusters.length < errors.length && html`Couldn't download the list of kernel flaws. `}<u>Details</u></summary>
+    <div>${errors.map(([c, e]) => html`<p key=${c}><b>${c}</b> ${e}</p>`)}</div></details>`;
+}
+
 function Doctor({ rep }) {
   const findings = rep.findings.filter((x) => inScope('clusters', x.cluster) && inScope('namespaces', x.namespace));
   const byCheck = Object.fromEntries(rep.checks.map((c) => [c.id, []]));
@@ -1508,7 +1520,7 @@ function Doctor({ rep }) {
     ${ran && clusters.length > 0 && html`<div class="toolbar" style="margin-top:16px"><div class="seg" id="docOrder">${DOCTOR_ORDERS.map(([v, l]) => html`<button data-v=${v} class=${doctorOrder === v ? 'on' : ''} onClick=${() => setOrder(v)}>${l}</button>`)}</div>
       <${Pickers} clusters=${clusters} namespaces=${[...new Set(rep.findings.map((x) => x.namespace).filter(Boolean))].sort()} />
       ${findings.length !== rep.findings.length && html`<span class="muted">${findings.length} of ${rep.findings.length} findings in scope</span>`}</div>`}
-    ${errors.length > 0 && html`<p class="muted" style="margin-top:12px">Some checks were skipped: ${errors.map(([c, e], i) => html`${i > 0 && ', '}<b>${c}</b> (${e})`)}</p>`}
+    ${errors.length > 0 && html`<${Skipped} errors=${errors} />`}
     ${ran && doctorOrder !== 'check' && html`<div class="card check" style="padding-top:4px">${byTime.length ? byTime.map((x) => row(x, true)) : html`<div class="finding muted">Nothing found.</div>`}</div>`}
     ${ran && doctorOrder === 'check' && rep.checks.map((c) => {
       const list = byCheck[c.id] || [];
