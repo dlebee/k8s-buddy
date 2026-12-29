@@ -683,3 +683,9 @@ td.dkc.bad { color: var(--bad); font-weight: 600; }
 .skipped summary { cursor: pointer; }
 .skipped div { max-height: 220px; overflow: auto; margin-top: 8px; font-size: 12px; overflow-wrap: anywhere; }
 .skipped p { margin: 0 0 8px; }
+
+/* How far a checkup is */
+.scan { max-width: 640px; }
+.scan .bar { height: 6px; border-radius: 3px; background: var(--border); }
+.scan .bar span { background: var(--accent); transition: width .3s; }
+.scan p { margin-top: 6px; font-size: 12px; }

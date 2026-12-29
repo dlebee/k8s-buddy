@@ -66,16 +66,23 @@ func (f Finding) key() string {
 	return strings.Join([]string{f.Cluster, f.Check, f.Kind, f.Namespace, f.Name}, "\x00")
 }
 
+// DoctorProgress is how far a running checkup is.
+type DoctorProgress struct {
+	Total   int      `json:"total"`
+	Waiting []string `json:"waiting"` // clusters still being checked
+}
+
 type DoctorReport struct {
-	Running    bool          `json:"running"`
-	Scheduled  bool          `json:"scheduled"`       // started by the schedule, not by the user
-	NextAt     time.Time     `json:"nextAt,omitzero"` // next scheduled checkup (zero: schedule off)
-	StartedAt  time.Time     `json:"startedAt,omitzero"`
-	FinishedAt time.Time     `json:"finishedAt,omitzero"`
-	Clusters   []string      `json:"clusters"`
-	Checks     []DoctorCheck `json:"checks"`
-	Findings   []Finding     `json:"findings"`
-	Resolved   []Finding     `json:"resolved"` // gone since an earlier checkup, newest first, kept a while
+	Running    bool            `json:"running"`
+	Progress   *DoctorProgress `json:"progress,omitempty"` // while running
+	Scheduled  bool            `json:"scheduled"`          // started by the schedule, not by the user
+	NextAt     time.Time       `json:"nextAt,omitzero"`    // next scheduled checkup (zero: schedule off)
+	StartedAt  time.Time       `json:"startedAt,omitzero"`
+	FinishedAt time.Time       `json:"finishedAt,omitzero"`
+	Clusters   []string        `json:"clusters"`
+	Checks     []DoctorCheck   `json:"checks"`
+	Findings   []Finding       `json:"findings"`
+	Resolved   []Finding       `json:"resolved"` // gone since an earlier checkup, newest first, kept a while
 	// Acknowledged are the findings the user ignored or snoozed: not in Findings, not counted.
 	Acknowledged []AckedFinding    `json:"acknowledged"`
 	Errors       map[string]string `json:"errors"`
@@ -229,6 +236,12 @@ func (m *Manager) startDoctor(scheduled bool) bool {
 				clusters = append(clusters, c)
 			}
 		}
+		waiting := make([]string, 0, len(clusters))
+		for _, c := range clusters {
+			waiting = append(waiting, c.name)
+		}
+		slices.Sort(waiting)
+		m.doctorProgress(len(clusters), waiting)
 		var kernelErr error
 		if slices.ContainsFunc(clusters, func(c *cluster) bool {
 			return slices.ContainsFunc(listed(c, "nodes", c.nodes), func(n *corev1.Node) bool { return kernelOS(n.Status.NodeInfo) != "" })
@@ -253,6 +266,8 @@ func (m *Manager) startDoctor(scheduled bool) bool {
 				if len(problems) > 0 {
 					errs[c.name] = strings.Join(problems, "; ")
 				}
+				waiting = without(waiting, c.name)
+				m.doctorProgress(len(clusters), waiting)
 				mu.Unlock()
 			})
 		}
@@ -264,7 +279,7 @@ func (m *Manager) startDoctor(scheduled bool) bool {
 			return strings.Compare(a.Cluster+a.Namespace+a.Name, b.Cluster+b.Namespace+b.Name)
 		})
 		m.doc.mu.Lock()
-		m.doc.report.Running = false
+		m.doc.report.Running, m.doc.report.Progress = false, nil
 		m.doc.report.FinishedAt = time.Now()
 		// A cluster where a check failed can't tell fixed from not looked at, so it resolves nothing.
 		complete := slices.DeleteFunc(slices.Clone(names), func(n string) bool { return errs[n] != "" })
@@ -282,6 +297,24 @@ func (m *Manager) startDoctor(scheduled bool) bool {
 		m.store.Touch() // the buddy and the panel show the latest checkup
 	}()
 	return true
+}
+
+// doctorProgress replaces the progress instead of changing it: reports already handed out share it.
+func (m *Manager) doctorProgress(total int, waiting []string) {
+	m.doc.mu.Lock()
+	defer m.doc.mu.Unlock()
+	m.doc.report.Progress = &DoctorProgress{Total: total, Waiting: waiting}
+}
+
+// without returns a new list that lacks a name.
+func without(l []string, name string) []string {
+	out := make([]string, 0, len(l))
+	for _, x := range l {
+		if x != name {
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 // Resolved findings are kept this long, and at most this many.

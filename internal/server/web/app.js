@@ -1366,7 +1366,7 @@ async function doctor() {
   document.getElementById('navDoctor').textContent = rep.finishedAt ? String(rep.findings.length) : '';
   mountScreen(view, html`<${Doctor} rep=${rep} />`);
   clearTimeout(doctorPoll);
-  if (rep.running) doctorPoll = setTimeout(() => current === 'doctor' && doctor(), 1500);
+  if (rep.running) doctorPoll = setTimeout(() => current === 'doctor' && doctor(), 700);
 }
 
 // ---------- doctor: ignore and snooze ----------
@@ -1455,6 +1455,14 @@ function ackLine(a) {
 
 const DOCTOR_ORDERS = [['check', 'By check'], ['newest', 'Newest first'], ['oldest', 'Oldest first']];
 
+// ScanProgress: a checkup the user started, cluster by cluster (they're checked side by side).
+function ScanProgress({ p }) {
+  const done = p.total - p.waiting.length;
+  const rest = p.waiting.length > 4 ? `${p.waiting.slice(0, 4).join(', ')} and ${p.waiting.length - 4} more` : p.waiting.join(', ');
+  return html`<div class="scan"><div class="bar" role="progressbar" aria-label="Clusters checked" aria-valuemin="0" aria-valuemax=${p.total} aria-valuenow=${done}><span style=${`width:${p.total ? (100 * done) / p.total : 0}%`}></span></div>
+    <p>${done} of ${plural(p.total, 'cluster')} checked${rest && ` · still checking ${rest}`}</p></div>`;
+}
+
 const SKIPPED_NAMES = { pdbs: 'disruption budgets', hpas: 'autoscalers', pvs: 'volumes', endpointslices: 'service endpoints' };
 
 // Skipped: what a checkup couldn't look at, in a line. With no connection every read on every cluster
@@ -1513,7 +1521,8 @@ function Doctor({ rep }) {
         ${(rep.acknowledged || []).length > 0 && html`<p class="muted">${plural(rep.acknowledged.length, 'finding')} ignored or snoozed, not counted. <a href="#" onClick=${(e) => { e.preventDefault(); doctorOpen.add('acknowledged'); doctor(); setTimeout(() => document.querySelector('[data-check="acknowledged"]')?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 50); }}>See them</a></p>`}
         <p>${rep.running ? 'Looking for dangling services, broken ingresses, disruption budgets that block drains, orphaned volumes and more.'
           : ran ? `Last run ${ago(rep.finishedAt)} ago${rep.scheduled ? ' (automatic)' : ''}, took ${Math.max(1, Math.round((new Date(rep.finishedAt) - new Date(rep.startedAt)) / 1000))}s.${doctorNext(rep)}`
-          : 'Looks for dangling services and ingresses, PDBs that will block upgrades, orphaned disks, unused claims and leftover pods. Read-only.'}</p></div>
+          : 'Looks for dangling services and ingresses, PDBs that will block upgrades, orphaned disks, unused claims and leftover pods. Read-only.'}</p>
+        ${rep.running && !rep.scheduled && rep.progress && html`<${ScanProgress} p=${rep.progress} />`}</div>
       <div class="spacer"></div>
       <button class="btn primary" id="runDoctor" disabled=${!!rep.running} onClick=${async () => { await post('/api/doctor'); doctor(); }}>${rep.running ? html`<span class="spinner"></span>Running…` : ran ? 'Run again' : 'Run checkup'}</button>
     </div>

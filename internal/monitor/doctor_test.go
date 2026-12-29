@@ -29,3 +29,18 @@ func TestNodePorts(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestDoctorProgress(t *testing.T) {
+	m := &Manager{}
+	m.doc.report.Running = true
+	waiting := []string{"a", "b", "c"}
+	m.doctorProgress(3, waiting)
+	before := m.doc.report.Progress
+	m.doctorProgress(3, without(waiting, "b"))
+	if p := m.doc.report.Progress; p.Total != 3 || strings.Join(p.Waiting, ",") != "a,c" {
+		t.Errorf("progress %+v", p)
+	}
+	if strings.Join(before.Waiting, ",") != "a,b,c" {
+		t.Errorf("a report already handed out changed: %+v", before)
+	}
+}
