@@ -1190,19 +1190,21 @@ function AlertsScreen({ name, all, f, ov }) {
   const snoozed = history ? 0 : matching.filter((a) => a.snoozed).length;
   const items = history || f.snoozed ? matching : matching.filter((a) => !a.snoozed);
   const upd = (patch) => go(name, { ...f, ...patch });
+  // Show snoozed adds alerts instead of leaving any out, so it isn't one of the filters to clear: the
+  // Clear filters button showing up would push the checkbox away from the mouse.
   const search = useMemo(() => debounce((q) => go(name, { ...Object.fromEntries(route().params), q }), 300), [name]);
   const ackAll = async () => { await post('/api/alerts/ack-all?' + new URLSearchParams({ cluster: scopeParam('clusters') })); toast('Snoozed'); render(); };
   return html`
-    <${Head} title=${history ? 'History' : 'Alerts'} sub=${history ? 'Everything k8s-buddy has seen, including resolved and snoozed.' : f.snoozed ? 'Open problems, including snoozed ones.' : 'Open problems. Snoozed ones are hidden until the snooze ends.'}>
+    <${Head} title=${history ? 'History' : 'Alerts'} sub=${history ? 'Everything k8s-buddy has seen, including resolved and snoozed.' : 'Open problems across your clusters.'}>
       ${!history && html`<button class="btn" id="ackAll" onClick=${ackAll}>Snooze all</button>`}
     <//>
     <div class="toolbar">
       <${Pickers} clusters=${ov.clusters.filter((c) => c.status !== 'excluded').map((c) => c.name)} namespaces=${namespaces}
-        filtered=${!!f.sev || !!f.q || !!f.snoozed} onClear=${() => { search.cancel(); window.history.replaceState(null, '', '#' + name); }} />
+        filtered=${!!f.sev || !!f.q} onClear=${() => { search.cancel(); window.history.replaceState(null, '', '#' + name + (f.snoozed ? '?snoozed=1' : '')); }} />
       <div class="seg" id="aSev">${SEVERITIES.map(([v, l]) => html`<button data-v=${v} class=${f.sev === v ? 'on' : ''} onClick=${() => upd({ sev: v })}>${l}</button>`)}</div>
       <${SearchInput} class="input search" id="aQ" placeholder="Search alerts…" value=${f.q} onInput=${search} />
       ${!history && html`<label class="toggle"><input type="checkbox" id="aSnoozed" checked=${!!f.snoozed} onChange=${(e) => upd({ snoozed: e.target.checked ? '1' : '' })} /> Show snoozed${snoozed > 0 && ` (${snoozed})`}</label>`}
-      <span class="spacer" style="flex:1"></span><span class="muted">${plural(items.length, 'alert')}${pairing.request ? ' · 1 pairing request' : ''}</span>
+      <span class="spacer" style="flex:1"></span><span class="muted" style="min-width:80px;text-align:right">${plural(items.length, 'alert')}${pairing.request ? ' · 1 pairing request' : ''}</span>
     </div>
     <div class="card alerts">${pairing.request && html`<${PairAlertRow} key=${'pair-' + pairing.request.id} kr=${pairing.request} />`}${items.length ? items.map((a) => html`<${AlertRow} key=${a.id} a=${a} />`)
       : !pairing.request && html`<div class="empty"><span class="big">${history ? '🗂️' : '😌'}</span>${history ? 'No history yet.' : 'Nothing needs your attention.'}</div>`}</div>`;
