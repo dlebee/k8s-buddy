@@ -191,6 +191,16 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /api/clusters", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.mgr.Overview()) })
 	mux.HandleFunc("GET /api/exposure", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.mgr.Exposure(listParam(r, "cluster"))) })
+	mux.HandleFunc("GET /api/upgrades", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.mgr.Upgrades(listParam(r, "cluster"))) })
+	mux.HandleFunc("GET /api/upgrade", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		d, err := s.mgr.Upgrade(q.Get("cluster"), q.Get("node"), q.Get("simulate") == "1", q.Get("pods") == "1", q.Get("fresh") == "1")
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		writeJSON(w, d)
+	})
 	mux.HandleFunc("GET /api/kinds", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, monitor.Kinds()) })
 	mux.HandleFunc("GET /api/lists", s.lists.handleGet)
 	mux.HandleFunc("PUT /api/lists", s.lists.handlePut)

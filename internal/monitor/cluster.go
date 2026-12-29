@@ -22,6 +22,7 @@ import (
 	appslisters "k8s.io/client-go/listers/apps/v1"
 	corelisters "k8s.io/client-go/listers/core/v1"
 	networkinglisters "k8s.io/client-go/listers/networking/v1"
+	policylisters "k8s.io/client-go/listers/policy/v1"
 	storagelisters "k8s.io/client-go/listers/storage/v1"
 	"k8s.io/client-go/metadata"
 	"k8s.io/client-go/metadata/metadatainformer"
@@ -145,6 +146,11 @@ type cluster struct {
 	tables         tableCache
 	configmaps     corelisters.ConfigMapLister
 	nodesSynced    atomic.Bool
+	pdbs           policylisters.PodDisruptionBudgetLister
+	pvs            corelisters.PersistentVolumeLister
+	storageClasses storagelisters.StorageClassLister
+	up             *upgradeTracker
+	versionAsked   time.Time // last version check the upgrade view asked for
 }
 
 func newCluster(name, server string, cfg *rest.Config, store *alert.Store) *cluster {
@@ -163,6 +169,7 @@ func newCluster(name, server string, cfg *rest.Config, store *alert.Store) *clus
 		retry:     make(chan struct{}, 1),
 		resErrs:   map[string]resourceErr{},
 		pools:     map[string]map[string]map[string]bool{},
+		up:        newUpgradeTracker(),
 	}
 }
 
@@ -311,6 +318,7 @@ func (c *cluster) onVersion(v string) {
 	c.mu.Unlock()
 	c.store.ResolveMissing(c.name, "connectivity", nil)
 	if prev != "" && prev != v {
+		c.up.controlPlane(prev, v, time.Now())
 		c.store.Record(alert.Alert{
 			Key:      "cp-version/" + v,
 			Source:   "version",
@@ -491,11 +499,34 @@ func (c *cluster) startInformers(ctx context.Context, cs kubernetes.Interface) {
 	}
 
 	_, _ = infs["pods"].AddEventHandler(cache.ResourceEventHandlerFuncs{
+		AddFunc: func(o any) {
+			if p, ok := o.(*corev1.Pod); ok {
+				c.up.podSeen(p, time.Now())
+			}
+		},
 		UpdateFunc: func(o, n any) {
 			op, ok1 := o.(*corev1.Pod)
 			np, ok2 := n.(*corev1.Pod)
 			if ok1 && ok2 && op.ResourceVersion != np.ResourceVersion {
 				c.onPodUpdate(op, np)
+				if op.DeletionTimestamp == nil && np.DeletionTimestamp != nil && c.leavesDraining(np) {
+					c.up.podLeft(np, time.Now())
+				}
+				if podIsReady(op) != podIsReady(np) {
+					c.up.dirty.Store(true)
+				}
+				c.up.podSeen(np, time.Now())
+			}
+		},
+		DeleteFunc: func(o any) {
+			if t, ok := o.(cache.DeletedFinalStateUnknown); ok {
+				o = t.Obj
+			}
+			if p, ok := o.(*corev1.Pod); ok {
+				c.up.podDeleted(p)
+				if c.leavesDraining(p) {
+					c.up.podLeft(p, time.Now())
+				}
 			}
 		},
 	})
@@ -503,11 +534,15 @@ func (c *cluster) startInformers(ctx context.Context, cs kubernetes.Interface) {
 		AddFunc: func(o any) {
 			if n, ok := o.(*corev1.Node); ok && c.nodesSynced.Load() {
 				c.onNodeAdd(n)
+				c.up.nodeAdded(n, time.Now())
 			}
 		},
-		UpdateFunc: func(_, o any) {
+		UpdateFunc: func(was, o any) {
 			if n, ok := o.(*corev1.Node); ok && c.nodesSynced.Load() {
 				c.checkNodeInfo(n, false)
+				if old, ok := was.(*corev1.Node); ok {
+					c.up.nodeUpdated(old, n, time.Now())
+				}
 			}
 		},
 		DeleteFunc: func(o any) {
@@ -516,6 +551,7 @@ func (c *cluster) startInformers(ctx context.Context, cs kubernetes.Interface) {
 			}
 			if n, ok := o.(*corev1.Node); ok && c.nodesSynced.Load() {
 				c.onNodeDelete(n)
+				c.up.nodeGone(n, time.Now())
 			}
 		},
 	})
@@ -569,7 +605,17 @@ func (c *cluster) startInformers(ctx context.Context, cs kubernetes.Interface) {
 		c.mu.Unlock()
 		c.ensureCRDWatchers()
 		c.sweep()
+		go c.upgradeLoop(ctx)
 	}()
+}
+
+// leavesDraining: the pod's node is being drained, isn't ready, or is gone.
+func (c *cluster) leavesDraining(p *corev1.Pod) bool {
+	if !c.nodesSynced.Load() || p.Spec.NodeName == "" {
+		return false
+	}
+	n, err := c.nodes.Get(p.Spec.NodeName)
+	return err != nil || nodeDraining(n) || !nodeReady(n)
 }
 
 func (c *cluster) setResourceErr(resource string, err error) {
@@ -592,6 +638,19 @@ func (c *cluster) ensureLazy(resource string) {
 		f = informers.NewSharedInformerFactoryWithOptions(c.cs, 0, informers.WithTransform(c.stripManagedFields), informers.WithTweakListOptions(longWatch))
 		cm := f.Core().V1().ConfigMaps()
 		inf, c.configmaps = cm.Informer(), cm.Lister()
+	case "pdbs", "pvs", "storageclasses":
+		f = informers.NewSharedInformerFactoryWithOptions(c.cs, 0, informers.WithTransform(c.stripManagedFields), informers.WithTweakListOptions(longWatch))
+		switch resource {
+		case "pdbs":
+			l := f.Policy().V1().PodDisruptionBudgets()
+			inf, c.pdbs = l.Informer(), l.Lister()
+		case "pvs":
+			l := f.Core().V1().PersistentVolumes()
+			inf, c.pvs = l.Informer(), l.Lister()
+		case "storageclasses":
+			l := f.Storage().V1().StorageClasses()
+			inf, c.storageClasses = l.Informer(), l.Lister()
+		}
 	default:
 		c.mu.Unlock()
 		return
