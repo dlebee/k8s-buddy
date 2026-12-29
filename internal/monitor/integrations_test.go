@@ -114,6 +114,35 @@ func TestHelmDetection(t *testing.T) {
 	}
 }
 
+// Each upgrade's record can carry over modifiedAt from a much older revision. The record's own creation
+// time then says how long the revision has really been pending.
+func TestHelmStaleModifiedAt(t *testing.T) {
+	now := time.Now()
+	old := now.Add(-119 * 24 * time.Hour)
+	created := func(s *metav1.PartialObjectMetadata, at time.Time) *metav1.PartialObjectMetadata {
+		s.CreationTimestamp = metav1.NewTime(at)
+		return s
+	}
+	c := &cluster{name: "c", helm: lister(t,
+		created(helmSecret("upgrading", "pending-upgrade", 900, old), now.Add(-5*time.Second)),
+		created(helmSecret("stuck", "pending-upgrade", 900, old), now.Add(-time.Hour)),
+		// Uninstalling an old release: the record is old, the change is recent.
+		created(helmSecret("removing", "uninstalling", 3, now.Add(-time.Minute)), old),
+	)}
+	alerts := c.detectHelm()
+	if len(alerts) != 1 || alerts[0].Key != "helm-stuck/ns/stuck" {
+		t.Fatalf("got %+v, want only the stuck release", alerts)
+	}
+	if !strings.Contains(alerts[0].Detail, "revision 900 for 1h") {
+		t.Errorf("detail %q should count from the revision's creation", alerts[0].Detail)
+	}
+	for _, r := range listHelm(c) {
+		if now.Sub(r.Created) > 2*time.Hour {
+			t.Errorf("%s: Updated shows the stale time %s", r.Name, r.Created)
+		}
+	}
+}
+
 func helmDeploy(release, namespace, chart, name string, created time.Time) *appsv1.Deployment {
 	return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
 		Name: name, Namespace: namespace, CreationTimestamp: metav1.NewTime(created),

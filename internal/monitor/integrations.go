@@ -100,6 +100,19 @@ func mainChart(release string, charts map[string]int) string {
 
 type helmOwnedRes struct{ kind, namespace, name string }
 
+// helmRevisionTime is when a release revision last changed: Helm's modifiedAt label, or when its record
+// was created if that is later. Some tools copy the labels of the previous revision onto each new one, so
+// a revision made seconds ago can carry a modifiedAt from months back.
+func helmRevisionTime(m *metav1.PartialObjectMetadata) time.Time {
+	t := m.CreationTimestamp.Time
+	if ts, err := strconv.ParseInt(m.Labels["modifiedAt"], 10, 64); err == nil {
+		if mod := time.Unix(ts, 0); mod.After(t) {
+			t = mod
+		}
+	}
+	return t
+}
+
 // helmReleases returns the latest revision of each release. It prefers Helm's
 // own storage secrets (via c.helm); when those aren't readable (RBAC), it
 // falls back to scanning workloads for the standard Helm metadata labels.
@@ -118,10 +131,7 @@ func (c *cluster) helmReleases() []helmRelease {
 			if !validHelmName(l["name"]) {
 				continue
 			}
-			r := helmRelease{namespace: m.Namespace, name: l["name"], status: l["status"], revision: rev, updated: m.CreationTimestamp.Time}
-			if ts, err := strconv.ParseInt(l["modifiedAt"], 10, 64); err == nil {
-				r.updated = time.Unix(ts, 0)
-			}
+			r := helmRelease{namespace: m.Namespace, name: l["name"], status: l["status"], revision: rev, updated: helmRevisionTime(m)}
 			key := r.namespace + "/" + r.name
 			if cur, ok := latest[key]; !ok || r.revision > cur.revision {
 				latest[key] = r

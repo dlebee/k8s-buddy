@@ -380,10 +380,7 @@ func (c *cluster) helmHistory(d ObjectDetail) (ObjectDetail, error) {
 	for i := range list.Items {
 		m := &list.Items[i]
 		rev, _ := strconv.Atoi(m.Labels["version"])
-		r := HelmRevision{Revision: rev, Status: m.Labels["status"], Updated: m.CreationTimestamp.Time}
-		if ts, err := strconv.ParseInt(m.Labels["modifiedAt"], 10, 64); err == nil {
-			r.Updated = time.Unix(ts, 0)
-		}
+		r := HelmRevision{Revision: rev, Status: m.Labels["status"], Updated: helmRevisionTime(m)}
 		d.History = append(d.History, r)
 	}
 	if len(d.History) == 0 {
