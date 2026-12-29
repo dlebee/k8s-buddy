@@ -76,3 +76,14 @@ func TestListViewsKeepAnotherWindowsChange(t *testing.T) {
 		t.Errorf("a sort that isn't text: %d", c)
 	}
 }
+
+// "Show all statuses" on a list that leaves some out at first must last, too.
+func TestListViewsKeepShowingEveryStatus(t *testing.T) {
+	dir := t.TempDir()
+	if c := putList(newListViews(dir), `{"kind":"replicasets","patch":{"hideStatus":[]}}`); c != http.StatusNoContent {
+		t.Fatal(c)
+	}
+	if got := strings.Join(strings.Fields(getLists(newListViews(dir))), ""); !strings.Contains(got, `"hideStatus":[]`) {
+		t.Errorf("not kept: %s", got)
+	}
+}

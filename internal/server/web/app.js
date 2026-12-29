@@ -5,7 +5,7 @@ import { quotasView } from '/static/quotas.js';
 import { spikesView } from '/static/spikes.js';
 import { upgradeView } from '/static/upgrade.js';
 import { loadReleases, ver } from '/static/versions.js';
-import { html, mountScreen, mount, unmount, useRef, useLayoutEffect, useMemo, useState, useEffect } from '/static/ui.js';
+import { html, mountScreen, mount, unmount, useRef, useLayoutEffect, useMemo, useState, useEffect, Fragment } from '/static/ui.js';
 import { Head, ScopeChip, Pickers, Island, registerPickers, pairing, PairAlertRow } from '/static/components.js';
 import { renderSummary } from '/static/summary.js';
 import { mountForwardsDock } from '/static/forwards.js';
@@ -371,6 +371,12 @@ const hiddenColumns = (kind) => {
   return new Set([...v.hidden, ...(ADDED_HIDDEN[kind] || []).filter((id) => !v.order?.includes(id))]);
 };
 
+// Statuses left out at first. A Deployment keeps up to ten old ReplicaSets without pods.
+const DEFAULT_HIDE_STATUS = { replicasets: ['Empty'] };
+const hiddenStatusesOf = (kind) => listView(kind).hideStatus || DEFAULT_HIDE_STATUS[kind] || [];
+// hideStatuses keeps the choice; one that is the same as at first isn't stored.
+const hideStatuses = (kind, l) => setListView(kind, { hideStatus: [...l].sort().join() === (DEFAULT_HIDE_STATUS[kind] || []).join() ? undefined : l });
+
 // Which render of the list is the latest: a search still waiting to go out, or a slow answer, from an
 // older one (another kind, before "Only problems") is dropped.
 let listRender = 0;
@@ -397,7 +403,7 @@ async function resources(params) {
     const n = ++asked;
     const lv = listView(f.kind);
     const qs = new URLSearchParams({ kind: f.kind, cluster: scopeParam('clusters'), namespace: scopeParam('namespaces'), q: f.q, problems: f.problems ? '1' : '', sort: lv.sort || '', reverse: lv.reverse ? '1' : '' });
-    for (const s of lv.hideStatus || []) qs.append('hideStatus', s);
+    for (const s of hiddenStatusesOf(f.kind)) qs.append('hideStatus', s);
     // The clusters again too: right after a start, or a kubeconfig change, more of them turn up.
     const [got] = await Promise.all([api('/api/resources?' + qs), loadClusters().catch(() => {})]);
     if (n !== asked || !latest()) return; // a newer search or sort is on its way
@@ -475,7 +481,7 @@ function Resources({ f, list, crd, clusterNames, load, draw, latest }) {
     setRefreshing(false);
   };
   const cols = list && columnsFor(f, list);
-  const hiddenStatuses = (listView(f.kind).hideStatus || []).length;
+  const hiddenStatuses = (listView(f.kind).hideStatus || []).length; // those left out at first aren't a filter
   // The scope change Clear filters makes next redraws the screen from this address.
   const clearOwn = () => {
     if (hiddenStatuses) setListView(f.kind, { hideStatus: undefined });
@@ -532,10 +538,10 @@ const reload = (load) => load().catch((e) => toast(e.message.replace(/^\d+ /, ''
 
 // StatusPicker leaves rows out by status (finished CronJob pods); the choice is kept per kind.
 function StatusPicker({ f, list, load, draw }) {
-  const hidden = listView(f.kind).hideStatus || [];
+  const hidden = hiddenStatusesOf(f.kind);
   const statuses = [...new Set([...Object.keys(list?.statuses || {}), ...hidden])].sort();
   if (statuses.length < 2 && !hidden.length) return null;
-  const set = (next) => { setListView(f.kind, { hideStatus: next.length ? next : undefined }); draw(); reload(load); };
+  const set = (next) => { hideStatuses(f.kind, next); draw(); reload(load); };
   return html`<${Dropdown} id="fStatus" title="Choose which statuses to list" label=${hidden.length ? `Status · ${hidden.length} hidden` : 'Status'}>
     <div class="colpick-head">Status<button class="btn sm" data-all onClick=${() => set([])}>Show all</button></div>
     ${statuses.map((s) => html`<label key=${s}><input type="checkbox" data-status=${s} checked=${!hidden.includes(s)} onChange=${(e) => set(e.target.checked ? hidden.filter((x) => x !== s) : [...hidden, s])} /> ${s || '(none)'}<span class="muted n">${(list?.statuses[s] || 0).toLocaleString()}</span></label>`)}
@@ -567,6 +573,33 @@ function ColumnPicker({ f, cols, load, draw }) {
 
 const DOT_WIDTH = 42, NEW_COL_WIDTH = 130, MIN_COL_WIDTH = 48;
 
+// The clusters whose nodes are shown under them; kept while the app's page is open.
+const openClusters = new Set();
+
+// ClusterNodes are a cluster's nodes, under its row in the list of clusters, with the columns and the
+// order picked for the list of nodes. It asks again whenever the list around it is refreshed.
+function ClusterNodes({ cluster, stamp }) {
+  const [got, setGot] = useState({});
+  const asked = useRef(0);
+  useEffect(() => {
+    const n = ++asked.current, lv = listView('nodes');
+    api('/api/resources?' + new URLSearchParams({ kind: 'nodes', cluster, sort: lv.sort || '', reverse: lv.reverse ? '1' : '' }))
+      .then((list) => { if (n === asked.current) setGot({ list }); })
+      .catch((e) => { if (n === asked.current) setGot((old) => ({ ...old, error: e.message.replace(/^\d+ /, '').slice(0, 140) })); });
+  }, [cluster, stamp]);
+  useEffect(() => () => { asked.current++; }, []);
+  const { list, error } = got;
+  if (!list) return html`<div class="muted">${error ? `Couldn't load the nodes: ${error}` : 'Loading the nodes…'}</div>`;
+  if (!list.items.length) {
+    const u = (list.unavailable || [])[0];
+    return html`<div class="muted">${!u ? 'This cluster has no nodes.' : u.reason === 'loading' ? 'Loading the nodes…' : `The nodes can't be listed: ${u.reason}.`}</div>`;
+  }
+  const shown = columnsFor({ kind: 'nodes' }, list).shown.filter((c) => c.id !== 'cluster');
+  return html`${error && html`<div class="muted">Couldn't refresh the nodes: ${error}</div>`}<table>
+    <thead><tr>${shown.map((c) => html`<th key=${c.id}>${c.label}</th>`)}</tr></thead>
+    <tbody>${list.items.map((r) => html`<tr key=${r.name} onClick=${() => resourceDrawer('nodes', r, list.columns)}>${shown.map((c) => c.td(r))}</tr>`)}</tbody></table>`;
+}
+
 function ResourceTable({ f, list, cols, load, draw }) {
   const { shown } = cols;
   const lv = listView(f.kind);
@@ -580,17 +613,31 @@ function ResourceTable({ f, list, cols, load, draw }) {
   const widths = live || lv.widths;
   const width = (c) => (c.id === 'health' ? DOT_WIDTH : widths[c.id] || NEW_COL_WIDTH);
   const open = (r) => { if (f.kind === 'events') eventDrawer(r); else resourceDrawer(f.kind, r, list.columns); };
+  const [opened, setOpened] = useState(0);
+  const toggle = (e, name) => {
+    e.stopPropagation(); // a click on the row itself opens the cluster's details
+    if (!openClusters.delete(name)) openClusters.add(name);
+    setOpened(opened + 1);
+  };
+  const row = (r, key, idx) => {
+    const fill = widths && html`<td class="fill"></td>`;
+    if (f.kind !== 'clusters') return html`<tr key=${key} data-idx=${idx} onClick=${() => open(r)}>${shown.map((c) => c.td(r))}${fill}</tr>`;
+    const on = openClusters.has(r.name), tip = on ? 'Hide its nodes' : 'Show its nodes';
+    return html`<${Fragment} key=${key}><tr class=${on ? 'opened' : ''} data-idx=${idx} onClick=${() => open(r)}>${shown.map((c) => (c.id !== 'name' ? c.td(r)
+      : html`<td class="name" title=${r.name}><button class="row-chev" type="button" aria-expanded=${on} aria-label=${`${tip}: ${r.name}`} title=${tip} onClick=${(e) => toggle(e, r.name)}><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5" /></svg></button>${r.name}</td>`))}${fill}</tr>
+      ${on && html`<tr class="nested"><td colspan=${shown.length + (widths ? 1 : 0)}><div><${ClusterNodes} cluster=${r.name} stamp=${list} /></div></td></tr>`}<//>`;
+  };
   // Only the widths change while an edge is dragged: the rows are kept as they are.
   const rows = useMemo(() => {
     const seen = new Map();
     const rowKey = (r) => { const k = `${r.cluster}/${r.namespace}/${r.name}`; const n = seen.get(k) || 0; seen.set(k, n + 1); return n ? `${k}#${n}` : k; };
-    return items.map((r, idx) => html`<tr key=${rowKey(r)} data-idx=${idx} onClick=${() => open(r)}>${shown.map((c) => c.td(r))}${widths && html`<td class="fill"></td>`}</tr>`);
-  }, [list, shown.map((c) => c.id).join('\n'), !!widths]);
+    return items.map((r, idx) => row(r, rowKey(r), idx));
+  }, [list, shown.map((c) => c.id).join('\n'), !!widths, opened]);
   if (!items.length) {
     const waiting = list.unavailable.some((u) => u.reason === 'loading');
     const denied = list.unavailable.length && list.unavailable.every((u) => u.reason === 'no access');
     const away = list.unavailable.length && list.unavailable.every((u) => u.reason === 'unreachable' || u.reason === 'sign-in');
-    const showAll = () => { setListView(f.kind, { hideStatus: undefined }); draw(); reload(load); };
+    const showAll = () => { hideStatuses(f.kind, []); draw(); reload(load); };
     if (!waiting && list.hidden) return html`<div class="empty"><span class="big">🔍</span>${list.hidden === 1 ? 'The only match is' : `All ${list.hidden.toLocaleString()} matches are`} hidden by status. <button class="btn sm" onClick=${showAll}>Show all statuses</button></div>`;
     return html`<div class="empty"><span class="big">${waiting ? '⏳' : denied ? '🔒' : away ? '🔌' : f.problems ? '✨' : '🔍'}</span>${waiting ? 'Loading…' : denied ? "You don't have access to list these on any cluster." : away ? 'Nothing here from the clusters that can be reached.' : f.problems ? 'No problems here.' : 'Nothing here.'}</div>`;
   }
@@ -902,7 +949,7 @@ function Console({ lines, prefill }) {
 
 // Maps an object kind (as found on alerts and doctor findings) to a describable resource id.
 const KIND_IDS = {
-  Pod: 'pods', Deployment: 'deployments', StatefulSet: 'statefulsets', DaemonSet: 'daemonsets', ReplicaSet: 'cr:apps/replicasets',
+  Pod: 'pods', Deployment: 'deployments', StatefulSet: 'statefulsets', DaemonSet: 'daemonsets', ReplicaSet: 'replicasets',
   Job: 'jobs', CronJob: 'cronjobs', Service: 'services', Ingress: 'ingresses', PersistentVolumeClaim: 'pvcs', PersistentVolume: 'pvs',
   Node: 'nodes', ConfigMap: 'configmaps', HorizontalPodAutoscaler: 'hpas', PodDisruptionBudget: 'pdbs',
   ServiceAccount: 'serviceaccounts', Role: 'roles', RoleBinding: 'rolebindings', ClusterRole: 'clusterroles', ClusterRoleBinding: 'clusterrolebindings',
@@ -1072,6 +1119,28 @@ function eventsTab(kind, t) {
   return { label: 'Events', load: async () => html`<${EventList} evs=${await api('/api/object-events?' + objectQuery(kind, t))} />` };
 }
 
+// replicaSetsTab lists a Deployment's ReplicaSets, one per revision, read when the tab is opened.
+function replicaSetsTab(t) {
+  return { label: 'ReplicaSets', load: async () => {
+    const sets = await api('/api/replicasets?' + new URLSearchParams({ cluster: t.cluster, namespace: t.namespace || '', name: t.name }));
+    return html`<${ReplicaSetList} sets=${sets} t=${t} />`;
+  } };
+}
+
+function ReplicaSetList({ sets, t }) {
+  const open = (s) => resourceDrawer('replicasets', { cluster: t.cluster, namespace: t.namespace, name: s.name, status: s.status, health: s.health, created: s.created,
+    cols: [s.desired, s.pods, s.ready, t.name, s.revision].map(String) }, ['Desired', 'Current', 'Ready', 'Deployment', 'Revision']).catch((e) => toast(e.message.replace(/^\d+ /, '').slice(0, 140)));
+  const old = sets.filter((s) => s.status === 'Empty' && !s.current).length;
+  return html`<div class="ev-bar"><span class="muted rv-small">${plural(sets.length, 'ReplicaSet')}${old > 0 ? ` · ${old} without pods, kept to roll back to` : ''}</span><span class="spacer"></span>
+      <button class="btn sm" data-rs-refresh onClick=${() => drawerGo('ReplicaSets')}>Refresh</button></div>
+    ${sets.length ? html`<div class="table-wrap"><table class="rs-list"><thead><tr><th>Revision</th><th>Name</th><th>Status</th><th>Ready</th><th>Images</th><th>Age</th></tr></thead>
+      <tbody>${sets.map((s) => html`<tr key=${s.name} class=${s.status === 'Empty' && !s.current ? 'old' : ''} title="Open this ReplicaSet" onClick=${() => open(s)}>
+        <td>${s.revision || '–'}${s.current && html` <span class="pill ok">current</span>`}</td><td class="name" title=${s.name}>${s.name}</td>
+        <td title=${s.message || ''}><${HealthPill} h=${s.health} text=${s.status} />${s.message && html`<div class="rs-why">${s.message}</div>`}</td>
+        <td>${s.ready}/${s.desired}</td><td class="rs-images">${s.images.map((i) => html`<div title=${i}>${i}</div>`)}</td><td class="muted" title=${new Date(s.created).toLocaleString()}>${ago(s.created)}</td></tr>`)}</tbody></table></div>`
+      : html`<div class="empty"><p class="muted">This Deployment has no ReplicaSets yet.</p></div>`}`;
+}
+
 function EventList({ evs }) {
   const [warnOnly, setWarnOnly] = useState(false);
   const many = new Set(evs.map((e) => e.object)).size > 1;
@@ -1101,6 +1170,7 @@ function objectDrawer({ eyebrow, title, details, cluster, namespace, kind, name,
     const target = { cluster, namespace, name };
     tabs.push(summaryTab(kindId, target, { fallback: details }));
     if (LOG_KINDS.has(kindId)) tabs.push(logsTab(kindId, target), eventsTab(kindId, target));
+    if (kindId === 'deployments') tabs.push(replicaSetsTab(target));
     tabs.push(describeTab(kindId, target));
   }
   tabs.push({ label: 'Details', html: details });
@@ -1119,6 +1189,7 @@ async function resourceDrawer(kind, r, columns) {
       : html`<p class="muted">No warning events for this object.</p>`}`;
   const tabs = [summaryTab(kind, r, { row: r.status ? r : null, detail: d, fallback: generic })];
   if (LOG_KINDS.has(kind)) tabs.push(logsTab(kind, r), eventsTab(kind, r));
+  if (kind === 'deployments') tabs.push(replicaSetsTab(r));
   if (kind !== 'helm' && kind !== 'clusters') tabs.push(describeTab(kind, r));
   let yamlFrom = d; // the first YAML render reuses the response above; ↻ fetches a fresh one
   tabs.push(

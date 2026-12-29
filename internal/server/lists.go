@@ -16,15 +16,16 @@ type ListView struct {
 	// Hidden are the ids of the columns left out; nil means the list's defaults.
 	Hidden *[]string `json:"hidden,omitempty"`
 	// Order is the columns' ids from left to right, including ones not showing right now.
-	Order      []string       `json:"order,omitempty"`
-	Widths     map[string]int `json:"widths,omitempty"` // column id → pixels
-	Sort       string         `json:"sort,omitempty"`   // column id
-	Reverse    bool           `json:"reverse,omitempty"`
-	HideStatus []string       `json:"hideStatus,omitempty"`
+	Order   []string       `json:"order,omitempty"`
+	Widths  map[string]int `json:"widths,omitempty"` // column id → pixels
+	Sort    string         `json:"sort,omitempty"`   // column id
+	Reverse bool           `json:"reverse,omitempty"`
+	// HideStatus are the statuses left out; nil means the list's defaults.
+	HideStatus *[]string `json:"hideStatus,omitempty"`
 }
 
 func (v ListView) empty() bool {
-	return v.Hidden == nil && len(v.Order) == 0 && len(v.Widths) == 0 && v.Sort == "" && len(v.HideStatus) == 0
+	return v.Hidden == nil && len(v.Order) == 0 && len(v.Widths) == 0 && v.Sort == "" && v.HideStatus == nil
 }
 
 // listViews keeps them per kind in lists.json. It isn't part of settings.json because every change
