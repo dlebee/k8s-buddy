@@ -54,19 +54,34 @@ func TestMuteForAPeriod(t *testing.T) {
 		t.Fatalf("muted again: %v %v", st.MutedKeys, st.MutedUntil)
 	}
 
-	// Saving keeps the end of a mute that is still on, and can unmute.
+	// Saving a page opened before the mute was made keeps the mute, its end and its reason.
 	call(t, s, h, "POST", "/api/alerts/"+id+"/mute?days=1", `{"note":"why"}`)
 	st = s.settings.Get()
-	st.MutedUntil, st.MutedNotes = nil, nil
+	st.MutedKeys, st.MutedUntil, st.MutedNotes = nil, nil, nil
 	b, _ := json.Marshal(st)
 	call(t, s, h, "PUT", "/api/settings", string(b))
 	if st := s.settings.Get(); len(st.MutedKeys) != 1 || st.MutedUntil["a|k"].IsZero() || st.MutedNotes["a|k"] != "why" {
-		t.Fatalf("saving lost the end or the reason: %v %v %v", st.MutedKeys, st.MutedUntil, st.MutedNotes)
+		t.Fatalf("saving lost the mute: %v %v %v", st.MutedKeys, st.MutedUntil, st.MutedNotes)
 	}
-	st.MutedKeys = nil
-	b, _ = json.Marshal(st)
-	call(t, s, h, "PUT", "/api/settings", string(b))
-	if st := s.settings.Get(); len(st.MutedKeys) != 0 || len(st.MutedUntil) != 0 {
-		t.Fatalf("not unmuted: %v %v", st.MutedKeys, st.MutedUntil)
+	// The history marks what is muted now, so it offers Unmute and not a second mute.
+	s.store.Configure([]alert.Filter{alert.Mute([]string{"a|k"})}, 100, time.Hour, alert.Notice)
+	list = nil
+	if err := json.Unmarshal(call(t, s, h, "GET", "/api/alerts?scope=all&muted=1", "").Body.Bytes(), &list); err != nil || len(list) != 1 || !list[0].Muted || list[0].MutedNote != "why" {
+		t.Fatalf("history: %+v %v", list, err)
+	}
+	unmuted := func(how string) {
+		if st := s.settings.Get(); len(st.MutedKeys) != 0 || len(st.MutedUntil) != 0 || len(st.MutedNotes) != 0 {
+			t.Fatalf("%s: %v %v %v", how, st.MutedKeys, st.MutedUntil, st.MutedNotes)
+		}
+	}
+	call(t, s, h, "PUT", "/api/settings", strings.Replace(string(b), "{", `{"unmute":["a|k"],`, 1))
+	unmuted("Settings")
+	call(t, s, h, "POST", "/api/alerts/"+id+"/mute", "")
+	if w := call(t, s, h, "POST", "/api/alerts/unmute", `{"key":"a|k"}`); w.Code != http.StatusNoContent {
+		t.Fatalf("unmute: %d", w.Code)
+	}
+	unmuted("Alerts")
+	if w := call(t, s, h, "POST", "/api/alerts/unmute", `{}`); w.Code != http.StatusBadRequest {
+		t.Errorf("no key: %d", w.Code)
 	}
 }

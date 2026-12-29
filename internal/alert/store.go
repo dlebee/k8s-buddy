@@ -91,7 +91,8 @@ func (s *Store) refilterLocked() []*Alert {
 		}
 		s.resolveLocked(a)
 		delete(s.active, k)
-		dropped = append(dropped, a)
+		cp := *a
+		dropped = append(dropped, &cp)
 		s.dirty = true
 	}
 	for k, a := range s.muted {
@@ -100,6 +101,7 @@ func (s *Store) refilterLocked() []*Alert {
 			continue
 		}
 		delete(s.muted, k)
+		s.dirty = true
 		if allowed {
 			s.unmuteLocked(k, a)
 		}
@@ -122,8 +124,10 @@ func (s *Store) allowLocked(a Alert) (allowed, muted bool) {
 }
 
 // unmuteLocked makes a muted alert that is still true an open one again, without announcing it as
-// new: the user just asked for it. The history entry it had before it was muted continues.
+// new: the user muted it knowingly. The history entry it had before it was muted continues, and a
+// snooze from before is over, so that it really shows again.
 func (s *Store) unmuteLocked(key string, a *Alert) {
+	a.AckedAt = time.Time{}
 	s.dirty = true
 	for _, h := range s.history {
 		if h.ID == a.ID {
@@ -136,17 +140,20 @@ func (s *Store) unmuteLocked(key string, a *Alert) {
 	s.history = append(s.history, a)
 }
 
-// observeMutedLocked keeps a muted alert up to date. Nobody is told about it.
-func (s *Store) observeMutedLocked(a Alert, add bool) {
+// observeMutedLocked keeps a muted alert up to date, and reports whether it just started.
+func (s *Store) observeMutedLocked(a Alert, add bool) bool {
 	a.Count = max(a.Count, 1)
 	a.ID, a.FirstSeen, a.LastSeen = newID(), s.now(), s.now()
-	if cur, ok := s.muted[a.FullKey()]; ok {
+	cur, known := s.muted[a.FullKey()]
+	if known {
 		a.ID, a.FirstSeen, a.AckedAt = cur.ID, cur.FirstSeen, cur.AckedAt
 		if add {
 			a.Count += cur.Count
 		}
 	}
 	s.muted[a.FullKey()] = &a
+	s.dirty = s.dirty || !known || add
+	return !known
 }
 
 // Observe asserts a state alert is currently true.
@@ -164,10 +171,11 @@ func (s *Store) Record(a Alert) {
 func (s *Store) upsert(a Alert, add bool) {
 	s.mu.Lock()
 	if allowed, muted := s.allowLocked(a); !allowed || muted {
-		if allowed {
-			s.observeMutedLocked(a, add)
-		}
+		started := allowed && s.observeMutedLocked(a, add)
 		s.mu.Unlock()
+		if started { // lists that show muted alerts refresh, but it isn't announced as new
+			s.publish(Event{Type: EventChanged})
+		}
 		return
 	}
 	now := s.now()
@@ -236,7 +244,10 @@ func (s *Store) resolveWhere(match func(*Alert) bool) {
 			resolved = append(resolved, &cp)
 		}
 	}
+	n := len(s.muted)
 	maps.DeleteFunc(s.muted, func(_ string, a *Alert) bool { return match(a) })
+	mutedEnded := len(s.muted) != n
+	s.dirty = s.dirty || mutedEnded
 	if len(resolved) > 0 {
 		s.dirty = true
 		s.pruneLocked()
@@ -244,6 +255,9 @@ func (s *Store) resolveWhere(match func(*Alert) bool) {
 	s.mu.Unlock()
 	for _, a := range resolved {
 		s.publish(Event{Type: EventResolve, Alert: a})
+	}
+	if mutedEnded {
+		s.publish(Event{Type: EventChanged})
 	}
 }
 
@@ -553,6 +567,7 @@ func (s *Store) publish(ev Event) {
 
 type snapshot struct {
 	History []*Alert `json:"history"`
+	Muted   []*Alert `json:"muted,omitempty"` // still true when saved, so they continue after a restart
 }
 
 func (s *Store) Load(path string) error {
@@ -576,6 +591,12 @@ func (s *Store) Load(path string) error {
 			s.active[a.FullKey()] = a
 		}
 	}
+	s.muted = map[string]*Alert{}
+	for _, a := range snap.Muted {
+		if a != nil {
+			s.muted[a.FullKey()] = a
+		}
+	}
 	return nil
 }
 
@@ -585,7 +606,7 @@ func (s *Store) Save(path string) error {
 		s.mu.Unlock()
 		return nil
 	}
-	b, err := json.Marshal(snapshot{History: s.history})
+	b, err := json.Marshal(snapshot{History: s.history, Muted: slices.Collect(maps.Values(s.muted))})
 	s.dirty = false
 	s.mu.Unlock()
 	if err != nil {

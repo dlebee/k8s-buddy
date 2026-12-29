@@ -165,15 +165,22 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/summary", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.summary()) })
 	mux.HandleFunc("GET /api/alerts", func(w http.ResponseWriter, r *http.Request) {
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		// muted=1 adds the muted problems still going on. In the history, which has no such thing, it
+		// marks the entries of alerts that are muted now.
+		scope, withMuted := r.URL.Query().Get("scope"), r.URL.Query().Get("muted") == "1"
 		list := s.store.List(alert.Query{
 			Clusters: listParam(r, "cluster"),
-			Scope:    r.URL.Query().Get("scope"),
-			Muted:    r.URL.Query().Get("muted") == "1",
+			Scope:    scope,
+			Muted:    withMuted && scope != "all",
 			Limit:    limit,
 		})
 		st := s.settings.Get()
 		for i := range list {
-			if a := &list[i]; a.Muted {
+			a := &list[i]
+			if withMuted && !a.Muted {
+				a.Muted = slices.Contains(st.MutedKeys, a.FullKey())
+			}
+			if a.Muted {
 				a.MutedUntil, a.MutedNote = st.MutedUntil[a.FullKey()], st.MutedNotes[a.FullKey()]
 			}
 		}
@@ -217,15 +224,14 @@ func (s *Server) Handler() http.Handler {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
-	mux.HandleFunc("POST /api/alerts/{id}/unmute", func(w http.ResponseWriter, r *http.Request) {
-		a, ok := s.store.Get(r.PathValue("id"))
-		if !ok {
-			http.NotFound(w, r)
+	// By key and not by ID: the alert may have ended or come back since the page listed it.
+	mux.HandleFunc("POST /api/alerts/unmute", func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Key string }
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil || req.Key == "" {
+			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		if err := s.settings.Update(func(st *config.Settings) {
-			st.MutedKeys = slices.DeleteFunc(st.MutedKeys, func(k string) bool { return k == a.FullKey() })
-		}); err != nil {
+		if err := s.settings.Update(func(st *config.Settings) { st.Unmute(req.Key) }); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -592,11 +598,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/doctor/unack", s.handleDoctorUnack)
 	mux.HandleFunc("GET /api/settings", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.settings.Get()) })
 	mux.HandleFunc("PUT /api/settings", func(w http.ResponseWriter, r *http.Request) {
-		var in config.Settings
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
+		var req struct {
+			config.Settings
+			Unmute []string `json:"unmute"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		in := req.Settings
 		if in.MCP.Enabled && !config.ValidMCPKey(in.MCP.Key) {
 			http.Error(w, fmt.Sprintf("The MCP key must be %d to %d letters, digits or symbols, without spaces.", config.MinMCPKey, config.MaxMCPKey), http.StatusBadRequest)
 			return
@@ -617,9 +627,12 @@ func (s *Server) Handler() http.Handler {
 		// pairing and Unpair, and what's remembered about contexts by k8s-buddy itself, not by
 		// saving the Settings page: keep the current ones.
 		if err := s.settings.Update(func(st *config.Settings) {
-			// The page can only unmute. Its list may be older than a mute that has ended since.
-			in.MutedKeys = slices.DeleteFunc(slices.Clone(st.MutedKeys), func(k string) bool { return !slices.Contains(in.MutedKeys, k) })
-			in.MutedUntil, in.MutedNotes = st.MutedUntil, st.MutedNotes
+			// The page says which alerts to unmute instead of sending the list: a mute can have been
+			// made or have ended since the page was opened.
+			for _, k := range req.Unmute {
+				st.Unmute(k)
+			}
+			in.MutedKeys, in.MutedUntil, in.MutedNotes = st.MutedKeys, st.MutedUntil, st.MutedNotes
 			in.MutedOOMs = st.MutedOOMs
 			in.DoctorAcks = st.DoctorAcks
 			in.Contexts = st.Contexts

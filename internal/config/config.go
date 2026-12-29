@@ -477,6 +477,13 @@ func (s *Settings) Mute(key string, until time.Time, note string) {
 	}
 }
 
+// Unmute shows an alert again.
+func (s *Settings) Unmute(key string) {
+	s.MutedKeys = slices.DeleteFunc(s.MutedKeys, func(k string) bool { return k == key })
+	delete(s.MutedUntil, key)
+	delete(s.MutedNotes, key)
+}
+
 // MuteEnded reports whether a mute has run out but is still in the settings.
 func (s Settings) MuteEnded(now time.Time) bool {
 	for _, t := range s.MutedUntil {

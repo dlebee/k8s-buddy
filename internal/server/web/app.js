@@ -209,11 +209,9 @@ function AlertRow({ a, after = render }) {
     e.stopPropagation();
     if (name === 'open') return alertDrawer(a);
     if (name === 'mute') return (await muteAlert(a)) && after();
-    try { await post(`/api/alerts/${a.id}/${name}`); } catch (ex) {
-      // A muted alert that just ended is gone from the list; anything else is a real failure.
-      toast(name === 'unmute' && ex.message.startsWith('404') ? 'It just ended. Unmute it in Settings' : ex.message.replace(/^\d+ /, ''));
-      return after();
-    }
+    try {
+      await (name === 'unmute' ? api('/api/alerts/unmute', { method: 'POST', body: JSON.stringify({ key: `${a.cluster}|${a.key}` }) }) : post(`/api/alerts/${a.id}/${name}`));
+    } catch (ex) { toast(ex.message.replace(/^\d+ /, '')); return; }
     toast(name === 'ack' ? 'Snoozed' : 'Unmuted');
     after();
   };
@@ -1262,7 +1260,7 @@ async function alertsView(scope) {
   const p = route().params;
   const f = { sev: p.get('sev') || '', q: p.get('q') || '', snoozed: p.get('snoozed') || '', muted: p.get('muted') || '' };
   const ov = clustersCache || await loadClusters();
-  const all = await api('/api/alerts?' + new URLSearchParams({ scope, muted: scope === 'all' ? '' : '1', limit: '3000', cluster: scopeParam('clusters') }));
+  const all = await api('/api/alerts?' + new URLSearchParams({ scope, muted: '1', limit: '3000', cluster: scopeParam('clusters') }));
   const name = scope === 'all' ? 'history' : 'alerts';
   if (current !== name) return;
   mountScreen(view, html`<${AlertsScreen} key=${name} name=${name} all=${all} f=${f} ov=${ov} />`);
@@ -1673,7 +1671,7 @@ function Settings({ s, ov, startTab }) {
     if (gone) return false;
     const logCollection = { enabled: f.logOn, retentionDays: +f.logDays, namespaces: Object.fromEntries(Object.entries(f.logNs).filter(([, v]) => v.length)) };
     const next = {
-      ...s, nudgeLevel: f.nudgeLevel, mutedKeys: f.muted,
+      ...s, nudgeLevel: f.nudgeLevel, unmute: s.mutedKeys.filter((k) => !f.muted.includes(k)),
       // Contexts not listed (missing from the kubeconfig for now) keep their exclusion.
       excludedContexts: [...new Set([...listedContexts(ov).filter((n) => f.excluded.has(n)), ...(s.excludedContexts || []).filter((n) => !listedContexts(ov).includes(n))])],
       kubeconfig: f.kubeconfig.trim(),
@@ -1694,6 +1692,7 @@ function Settings({ s, ov, startTab }) {
     let saved;
     try { saved = await api('/api/settings', { method: 'PUT', body: JSON.stringify(next) }); } catch (e) { toast(e.message.replace(/^\d+ /, '')); return false; }
     toast('Settings saved');
+    s.mutedKeys = f.muted; // unmuted now: saving again must not undo a mute made since
     // The server expands ~ and $HOME: show the file it actually reads.
     if (saved && typeof saved.kubeconfig === 'string') {
       s.kubeconfig = saved.kubeconfig;

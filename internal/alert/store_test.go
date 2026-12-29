@@ -218,3 +218,61 @@ func TestMutedAlertStaysMutedWhenItsClusterIsRenamed(t *testing.T) {
 		t.Fatalf("after the rename: %+v", l)
 	}
 }
+
+func TestMutedAlertsTellListsAndSurviveARestart(t *testing.T) {
+	path := t.TempDir() + "/history.json"
+	s := NewStore()
+	now := time.Now().Truncate(time.Second)
+	s.now = func() time.Time { return now }
+	web := Alert{Key: "k", Source: "pods", Cluster: "a", Severity: Warning}
+	s.Observe(web)
+	first := s.List(Query{})[0]
+	s.Ack(first.ID)
+	mute, open := []Filter{Mute([]string{"a|k", "a|new"})}, []Filter{Mute(nil)}
+	s.Configure(mute, 100, time.Hour, Notice)
+
+	ch, stop := s.Subscribe()
+	defer stop()
+	events := func() (n int) {
+		for len(ch) > 0 {
+			if ev := <-ch; ev.Type != EventChanged {
+				t.Errorf("event %s for a muted alert", ev.Type)
+			}
+			n++
+		}
+		return n
+	}
+	other := Alert{Key: "new", Source: "nodes", Cluster: "a", Severity: Warning}
+	s.Observe(other)
+	if events() != 1 {
+		t.Error("lists aren't told that a muted problem started")
+	}
+	s.Observe(other)
+	if events() != 0 {
+		t.Error("told again though nothing changed")
+	}
+	s.ResolveMissing("a", "nodes", nil)
+	if events() != 1 {
+		t.Error("lists aren't told that a muted problem ended")
+	}
+
+	if err := s.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	s = NewStore()
+	if err := s.Load(path); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	s.now = func() time.Time { return now }
+	s.Configure(mute, 100, time.Hour, Notice)
+	s.Observe(web)
+	s.Configure(open, 100, time.Hour, Notice)
+	h := s.List(Query{Scope: "all"})
+	if len(h) != 1 || h[0].ID != first.ID || h[0].Resolved || !h[0].FirstSeen.Equal(first.FirstSeen) {
+		t.Fatalf("should continue the same alert after a restart: %+v", h)
+	}
+	if h[0].Snoozed || s.Summary().Pending != 1 {
+		t.Fatalf("unmuted, but still snoozed: %+v", h)
+	}
+}
