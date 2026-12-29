@@ -373,7 +373,9 @@ func (s *Store) List(q Query) []Alert {
 				continue
 			}
 		}
-		out = append(out, *a)
+		c := *a
+		c.Snoozed = !a.Resolved && !a.Pending(now, s.snooze)
+		out = append(out, c)
 	}
 	s.mu.Unlock()
 	slices.SortStableFunc(out, func(x, y Alert) int {
