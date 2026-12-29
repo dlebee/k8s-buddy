@@ -1460,7 +1460,7 @@ function ScanProgress({ p }) {
   const done = p.total - p.waiting.length;
   const rest = p.waiting.length > 4 ? `${p.waiting.slice(0, 4).join(', ')} and ${p.waiting.length - 4} more` : p.waiting.join(', ');
   return html`<div class="scan"><div class="bar" role="progressbar" aria-label="Clusters checked" aria-valuemin="0" aria-valuemax=${p.total} aria-valuenow=${done}><span style=${`width:${p.total ? (100 * done) / p.total : 0}%`}></span></div>
-    <p>${done} of ${plural(p.total, 'cluster')} checked${rest && ` · still checking ${rest}`}</p></div>`;
+    <p>${done} of ${plural(p.total, 'cluster')} checked${rest ? ` · still checking ${rest}` : ' · getting the list of kernel flaws'}</p></div>`;
 }
 
 const SKIPPED_NAMES = { pdbs: 'disruption budgets', hpas: 'autoscalers', pvs: 'volumes', endpointslices: 'service endpoints' };

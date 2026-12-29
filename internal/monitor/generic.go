@@ -279,10 +279,9 @@ func (c *cluster) table(ctx context.Context, r APIResource) ([]string, []Resourc
 		var t metav1.Table
 		if err = json.Unmarshal(raw, &t); err == nil {
 			cols, rows = tableRows(&t, r)
-			if r.Group == "policy" && r.Resource == "poddisruptionbudgets" && c.synced("pods") && c.synced("nodes") {
-				pods, _ := c.pods.List(labels.Everything())
-				nodes, _ := c.nodes.List(labels.Everything())
-				cols = judgeBudgets(&t, cols, rows, pods, nodes, listed(c, "deployments", c.deploys))
+			if r.Group == "policy" && r.Resource == "poddisruptionbudgets" {
+				// Also when pods or nodes can't be read: every cluster's table must have the same columns.
+				cols = judgeBudgets(&t, cols, rows, listed(c, "pods", c.pods), listed(c, "nodes", c.nodes), c.askedReplicas())
 			}
 		}
 	}

@@ -35,7 +35,7 @@ var doctorChecks = []DoctorCheck{
 	{"ingress-annotations", "Annotations for the wrong NGINX", "Ingress annotations meant for the other NGINX controller are silently ignored — risky when they restrict access."},
 	{"gateway-status", "Gateways not serving", "Gateway API gateways no controller accepted or programmed, or whose GatewayClass does not exist."},
 	{"gateway-route", "Broken gateway routes", "HTTPRoutes and other routes that aren't accepted, point at a missing gateway, or send traffic to a missing service, port, or a service with no pods."},
-	{"pdb-blocking", "Disruption budgets that block drains", "Budgets that can't let a node drain or upgrade finish: every pod must stay up, or a rule ties their pods to one node. System namespaces and clusters with a single worker node are left out."},
+	{"pdb-blocking", "Disruption budgets that block drains", "Budgets that can't let a node drain or upgrade finish: every pod must stay up, or a rule ties their pods to one node. System namespaces are left out, and so are pods that can't move because the cluster has a single worker node."},
 	{"hpa-target", "HPAs with missing targets", "Autoscaler targets a workload that does not exist."},
 	{"orphaned-pv", "Released / failed volumes", "PersistentVolumes no claim uses anymore; their disks usually still cost money."},
 	{"unused-pvc", "Unused volume claims", "Bound claims that no pod mounts."},
@@ -242,14 +242,20 @@ func (m *Manager) startDoctor(scheduled bool) bool {
 		}
 		slices.Sort(waiting)
 		m.doctorProgress(len(clusters), waiting)
+		// The download runs next to the checkups, so a slow connection doesn't hold them up.
+		var flaws *kernelFlaws
 		var kernelErr error
-		if slices.ContainsFunc(clusters, func(c *cluster) bool {
-			return slices.ContainsFunc(listed(c, "nodes", c.nodes), func(n *corev1.Node) bool { return kernelOS(n.Status.NodeInfo) != "" })
-		}) {
-			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-			_, kernelErr = loadKernelFlaws(ctx)
-			cancel()
-		}
+		loaded := make(chan struct{})
+		go func() {
+			defer close(loaded)
+			if slices.ContainsFunc(clusters, func(c *cluster) bool {
+				return slices.ContainsFunc(listed(c, "nodes", c.nodes), func(n *corev1.Node) bool { return kernelOS(n.Status.NodeInfo) != "" })
+			}) {
+				ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+				defer cancel()
+				flaws, kernelErr = loadKernelFlaws(ctx)
+			}
+		}()
 		var wg sync.WaitGroup
 		var mu sync.Mutex
 		var all []Finding
@@ -272,6 +278,18 @@ func (m *Manager) startDoctor(scheduled bool) bool {
 			})
 		}
 		wg.Wait()
+		<-loaded
+		for _, c := range clusters {
+			for _, p := range kernelProblems(listed(c, "nodes", c.nodes), flaws) {
+				all = append(all, Finding{Cluster: c.name, Check: "kernel-flaws", Severity: alert.Warning, Kind: "Kernel", Name: p.kernel, Message: p.message, Hint: kubectl(c.name, "", "get nodes -o wide")})
+			}
+		}
+		if kernelErr != nil { // not looked at, so what the last checkup found still stands
+			m.doc.mu.Lock()
+			last := m.doc.done.Findings
+			m.doc.mu.Unlock()
+			all = append(all, keptKernelFindings(last, names)...)
+		}
 		slices.SortStableFunc(all, func(a, b Finding) int {
 			if r := b.Severity.Rank() - a.Severity.Rank(); r != 0 {
 				return r
@@ -297,6 +315,17 @@ func (m *Manager) startDoctor(scheduled bool) bool {
 		m.store.Touch() // the buddy and the panel show the latest checkup
 	}()
 	return true
+}
+
+// keptKernelFindings are the earlier kernel findings of the clusters just checked.
+func keptKernelFindings(last []Finding, clusters []string) []Finding {
+	var out []Finding
+	for _, f := range last {
+		if f.Check == "kernel-flaws" && slices.Contains(clusters, f.Cluster) {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // doctorProgress replaces the progress instead of changing it: reports already handed out share it.
@@ -579,21 +608,15 @@ func (c *cluster) doctor(ctx context.Context) ([]Finding, []string) {
 	if pdbs, err := c.cs.PolicyV1().PodDisruptionBudgets("").List(ctx, metav1.ListOptions{}); err != nil {
 		problems = append(problems, "pdbs: "+truncate(err.Error(), 120))
 	} else {
-		var nodes []*corev1.Node
-		if c.synced("nodes") {
-			nodes, _ = c.nodes.List(labels.Everything())
-		}
+		nodes, replicas := listed(c, "nodes", c.nodes), c.askedReplicas()
 		// Only what is certain. A budget that allows nothing while a pod restarts is over long before the
 		// next checkup, which would keep showing it for hours; its list shows that live.
 		for i := range pdbs.Items {
 			p := &pdbs.Items[i]
-			if len(nodes) == 0 {
-				break
-			}
 			if providerNamespace(p.Namespace) { // not the user's to change
 				continue
 			}
-			if why, _ := strictBudget(p, pods, nodes, listed(c, "deployments", c.deploys)); why != "" {
+			if why, _ := strictBudget(p, pods, nodes, replicas); why != "" {
 				add("pdb-blocking", alert.Warning, "PodDisruptionBudget", p.Namespace, p.Name, why, kubectl(c.name, p.Namespace, "describe pdb "+p.Name))
 			}
 		}
@@ -694,11 +717,8 @@ func (c *cluster) doctor(ctx context.Context) ([]Finding, []string) {
 				"Providers may support it a little longer — check yours and plan the upgrade.")
 		}
 	}
-	kernelMu.Lock()
-	flaws := kernelData
-	kernelMu.Unlock()
-	for _, p := range kernelProblems(listed(c, "nodes", c.nodes), flaws) {
-		add("kernel-flaws", alert.Warning, "Kernel", "", p.kernel, p.message, kubectl(c.name, "", "get nodes -o wide"))
+	if !c.synced("nodes") {
+		problems = append(problems, "nodes: not loaded, or not allowed to list them")
 	}
 	return out, problems
 }

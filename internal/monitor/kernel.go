@@ -34,9 +34,10 @@ const (
 
 // kernelFix is the first fixed version of one kernel package in one distribution release.
 type kernelFix struct {
-	OS      string `json:"os"`      // "Ubuntu 24.04", "Debian 13"
-	Package string `json:"package"` // "linux-azure"
-	Version string `json:"version"` // "6.8.0-1070.78"
+	OS      string `json:"os"`            // "Ubuntu 24.04", "Debian 13"
+	Package string `json:"package"`       // "linux-azure"
+	Version string `json:"version"`       // "6.8.0-1070.78"
+	Pro     bool   `json:"pro,omitempty"` // only with an Ubuntu Pro subscription
 }
 
 type kernelFlaw struct {
@@ -85,7 +86,9 @@ func loadKernelFlaws(ctx context.Context) (*kernelFlaws, error) {
 	kernelData = k
 	if b, err := json.Marshal(k); err == nil && path != "" {
 		_ = os.MkdirAll(filepath.Dir(path), 0o700)
-		_ = os.WriteFile(path, b, 0o600)
+		if os.WriteFile(path+".tmp", b, 0o600) == nil { // a crash half way must not leave half a list
+			_ = os.Rename(path+".tmp", path)
+		}
 	}
 	return k, nil
 }
@@ -161,7 +164,7 @@ type osvRecord struct {
 
 // Ubuntu Pro continues the version numbers of the same packages once a release is out of support.
 // Its FIPS and realtime kernels are different packages, and left out.
-var osvRelease = regexp.MustCompile(`^(Ubuntu|Debian)(?::Pro)?:(\d+(?:\.\d+)?)(?::LTS)?$`)
+var osvRelease = regexp.MustCompile(`^(Ubuntu|Debian)(:Pro)?:(\d+(?:\.\d+)?)(?::LTS)?$`)
 
 func (r osvRecord) kernelFixes() []kernelFix {
 	var out []kernelFix
@@ -173,7 +176,7 @@ func (r osvRecord) kernelFixes() []kernelFix {
 		for _, rg := range a.Ranges {
 			for _, e := range rg.Events {
 				if rg.Type == "ECOSYSTEM" && e.Fixed != "" {
-					out = append(out, kernelFix{OS: m[1] + " " + m[2], Package: a.Package.Name, Version: e.Fixed})
+					out = append(out, kernelFix{Pro: m[2] != "", OS: m[1] + " " + m[3], Package: a.Package.Name, Version: e.Fixed})
 				}
 			}
 		}
@@ -224,26 +227,33 @@ func numbers(parts []string) []int {
 	return out
 }
 
-// fixedIn returns the version a flaw was fixed in when the kernel is older than that, or "". Only a
-// version of the very same package line counts, so what isn't certain is left out.
-func (f kernelFlaw) fixedIn(os, kernel string) string {
+// fixedIn returns the version a flaw was fixed in when the kernel is older than that, or "", and
+// whether that version needs Ubuntu Pro. Only a version of the very same package line counts, so what
+// isn't certain is left out.
+func (f kernelFlaw) fixedIn(os, kernel string) (version string, pro bool) {
 	for _, x := range f.Fixes {
+		if version != "" && x.Pro {
+			continue // there is one for everybody
+		}
 		if x.OS != os {
 			continue
 		}
 		if strings.HasPrefix(os, "Ubuntu") {
 			run, fix := ubuntuKernel.FindStringSubmatch(kernel), ubuntuFixed.FindStringSubmatch(x.Version)
-			if run != nil && fix != nil && ubuntuPackage(x.Package, run[3]) && run[1] == fix[1] && numbers(run[2:3])[0] < numbers(fix[2:3])[0] {
-				return fix[1] + "-" + fix[2] + "-" + run[3]
+			if run != nil && fix != nil && ubuntuPackage(x.Package, run[3]) && run[1] == fix[1] {
+				if numbers(run[2:3])[0] >= numbers(fix[2:3])[0] {
+					return "", false
+				}
+				version, pro = fix[1]+"-"+fix[2]+"-"+run[3], x.Pro
 			}
 			continue
 		}
 		run, fix := debianKernel.FindStringSubmatch(kernel), debianFixed.FindStringSubmatch(x.Version)
 		if run != nil && fix != nil && x.Package == "linux" && slices.Compare(numbers(run[1:]), numbers(fix[1:])) < 0 {
-			return strings.Join(fix[1:], ".")
+			return strings.Join(fix[1:], "."), false
 		}
 	}
-	return ""
+	return version, pro
 }
 
 type kernelProblem struct{ kernel, message string }
@@ -266,10 +276,11 @@ func kernelProblems(nodes []*corev1.Node, k *kernelFlaws) []kernelProblem {
 	var out []kernelProblem
 	for key, names := range on {
 		var cves []string
-		newest := ""
+		newest, needsPro := "", false
 		for _, f := range flaws {
-			if v := f.fixedIn(key[0], key[1]); v != "" {
+			if v, pro := f.fixedIn(key[0], key[1]); v != "" {
 				cves = append(cves, f.CVE)
+				needsPro = needsPro || pro
 				if newest == "" || compareNumbers(v, newest) > 0 {
 					newest = v
 				}
@@ -279,6 +290,9 @@ func kernelProblems(nodes []*corev1.Node, k *kernelFlaws) []kernelProblem {
 			continue
 		}
 		slices.Sort(names)
+		if needsPro {
+			newest += " (needs Ubuntu Pro)"
+		}
 		flaw, them := "a flaw", "it"
 		if len(cves) > 1 {
 			flaw, them = fmt.Sprintf("%d flaws", len(cves)), "them all"

@@ -18,14 +18,14 @@ func kernelNode(name, os, kernel string) *corev1.Node {
 
 func TestKernelFixedIn(t *testing.T) {
 	f := kernelFlaw{CVE: "CVE-2099-0001", Fixes: []kernelFix{
-		{"Ubuntu 22.04", "linux", "5.15.0-101.111"},
-		{"Ubuntu 22.04", "linux-hwe-6.8", "6.8.0-124.124~22.04.1"},
-		{"Ubuntu 22.04", "linux-azure", "5.15.0-1059.67"},
-		{"Ubuntu 22.04", "linux-azure-fde", "5.15.0-1200.1"},
-		{"Ubuntu 22.04", "linux-azure-6.8", "6.8.0-1070.78~22.04.1"},
-		{"Ubuntu 24.04", "linux-azure", "6.8.0-1056.62"},
-		{"Debian 12", "linux", "6.1.176-1"},
-		{"Debian 13", "linux", "6.12.94-1"},
+		{OS: "Ubuntu 22.04", Package: "linux", Version: "5.15.0-101.111"},
+		{OS: "Ubuntu 22.04", Package: "linux-hwe-6.8", Version: "6.8.0-124.124~22.04.1"},
+		{OS: "Ubuntu 22.04", Package: "linux-azure", Version: "5.15.0-1059.67"},
+		{OS: "Ubuntu 22.04", Package: "linux-azure-fde", Version: "5.15.0-1200.1"},
+		{OS: "Ubuntu 22.04", Package: "linux-azure-6.8", Version: "6.8.0-1070.78~22.04.1"},
+		{OS: "Ubuntu 24.04", Package: "linux-azure", Version: "6.8.0-1056.62"},
+		{OS: "Debian 12", Package: "linux", Version: "6.1.176-1"},
+		{OS: "Debian 13", Package: "linux", Version: "6.12.94-1"},
 	}}
 	for _, c := range [][3]string{
 		{"Ubuntu 22.04.5 LTS", "5.15.0-1058-azure", "5.15.0-1059-azure"},
@@ -45,7 +45,7 @@ func TestKernelFixedIn(t *testing.T) {
 		{"Example Linux 1", "6.1.0-25-amd64", ""},
 	} {
 		i := kernelNode("n", c[0], c[1]).Status.NodeInfo
-		if got := f.fixedIn(kernelOS(i), c[1]); got != c[2] {
+		if got, _ := f.fixedIn(kernelOS(i), c[1]); got != c[2] {
 			t.Errorf("%s %s: fixed in %q, want %q", c[0], c[1], got, c[2])
 		}
 	}
@@ -53,8 +53,8 @@ func TestKernelFixedIn(t *testing.T) {
 
 func TestKernelProblems(t *testing.T) {
 	k := &kernelFlaws{Flaws: []kernelFlaw{
-		{CVE: "CVE-2099-0001", Added: "2099-01-01", Fixes: []kernelFix{{"Ubuntu 24.04", "linux-azure", "6.8.0-999.1"}}},
-		{CVE: "CVE-2099-0002", Added: "2099-02-01", Fixes: []kernelFix{{"Ubuntu 24.04", "linux-azure", "6.8.0-1070.78"}}},
+		{CVE: "CVE-2099-0001", Added: "2099-01-01", Fixes: []kernelFix{{OS: "Ubuntu 24.04", Package: "linux-azure", Version: "6.8.0-999.1"}}},
+		{CVE: "CVE-2099-0002", Added: "2099-02-01", Fixes: []kernelFix{{OS: "Ubuntu 24.04", Package: "linux-azure", Version: "6.8.0-1070.78"}}},
 	}}
 	os := "Ubuntu 24.04.5 LTS"
 	got := kernelProblems([]*corev1.Node{kernelNode("n2", os, "6.8.0-900-azure"), kernelNode("n1", os, "6.8.0-900-azure"),
@@ -100,11 +100,36 @@ func TestFetchKernelFlaws(t *testing.T) {
 	if err != nil || len(k.Flaws) != 1 || len(k.Flaws[0].Fixes) != 2 {
 		t.Fatalf("got %+v %v", k, err)
 	}
-	if k.Flaws[0].Fixes[1] != (kernelFix{"Ubuntu 20.04", "linux", "5.4.0-300.1"}) {
+	if k.Flaws[0].Fixes[1] != (kernelFix{OS: "Ubuntu 20.04", Package: "linux", Version: "5.4.0-300.1", Pro: true}) {
 		t.Errorf("fixes %+v", k.Flaws[0].Fixes)
 	}
 	broken = true // half a list would pass for a clean bill of health
 	if _, err := fetchKernelFlaws(context.Background(), s.URL+"/kev", s.URL+"/osv/"); err == nil {
 		t.Error("a failed request must fail the whole download")
+	}
+}
+
+func TestKernelFixNeedsPro(t *testing.T) {
+	pro := kernelFix{OS: "Ubuntu 20.04", Package: "linux", Version: "5.4.0-300.1", Pro: true}
+	node := []*corev1.Node{kernelNode("n1", "Ubuntu 20.04.6 LTS", "5.4.0-100-generic")}
+	both := kernelFlaw{Fixes: []kernelFix{pro, {OS: "Ubuntu 20.04", Package: "linux", Version: "5.4.0-200.1"}}}
+	if v, _ := both.fixedIn("Ubuntu 20.04", "5.4.0-250-generic"); v != "" {
+		t.Errorf("has the fix for everybody, but is told %s", v)
+	}
+	for want, fixes := range map[string][]kernelFix{
+		"in 5.4.0-300-generic (needs Ubuntu Pro):": {pro},
+		"in 5.4.0-200-generic:":                    {pro, {OS: "Ubuntu 20.04", Package: "linux", Version: "5.4.0-200.1"}},
+	} {
+		got := kernelProblems(node, &kernelFlaws{Flaws: []kernelFlaw{{CVE: "CVE-2099-0001", Fixes: fixes}}})
+		if len(got) != 1 || !strings.Contains(got[0].message, want) {
+			t.Errorf("got %+v, want %q", got, want)
+		}
+	}
+}
+
+func TestKeptKernelFindings(t *testing.T) {
+	last := []Finding{{Cluster: "a", Check: "kernel-flaws", Name: "k"}, {Cluster: "gone", Check: "kernel-flaws"}, {Cluster: "a", Check: "unused-pvc"}}
+	if got := keptKernelFindings(last, []string{"a", "b"}); len(got) != 1 || got[0].Name != "k" {
+		t.Errorf("got %+v", got)
 	}
 }

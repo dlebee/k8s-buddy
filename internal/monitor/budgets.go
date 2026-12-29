@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"slices"
 
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
 )
 
@@ -22,7 +22,7 @@ const (
 // strictBudget says why a budget can't let a node drain finish, or "". Only what is certain from how
 // things are set up counts: a budget that refuses because a pod isn't ready right now isn't too strict.
 // always is false when an extra node would solve it.
-func strictBudget(p *policyv1.PodDisruptionBudget, pods []*corev1.Pod, nodes []*corev1.Node, deploys []*appsv1.Deployment) (why string, always bool) {
+func strictBudget(p *policyv1.PodDisruptionBudget, pods []*corev1.Pod, nodes []*corev1.Node, replicas map[string]int32) (why string, always bool) {
 	st := p.Status
 	sel, err := metav1.LabelSelectorAsSelector(p.Spec.Selector)
 	if err != nil || st.ObservedGeneration < p.Generation || st.ExpectedPods == 0 || st.DesiredHealthy < 1 {
@@ -42,18 +42,25 @@ func strictBudget(p *policyv1.PodDisruptionBudget, pods []*corev1.Pod, nodes []*
 	if len(mine) == 0 {
 		return "", false
 	}
-	// Kubernetes counts what the ReplicaSets want. In the middle of a rollout that can be less than the
-	// Deployment asks for, and then the budget isn't as tight as it looks.
-	expected, asked := st.ExpectedPods, int32(0)
-	for _, d := range deploys {
-		if d.Namespace == p.Namespace && slices.ContainsFunc(mine, func(x *corev1.Pod) bool {
-			kind, name := workloadOf(x)
-			return kind == "Deployment" && name == d.Name
-		}) {
-			asked += ptrOr(d.Spec.Replicas, 1)
+	// Kubernetes may count fewer pods than the workload asks for: with a plain number as minAvailable it
+	// counts those that exist, so a StatefulSet that starts its pods one by one, or a Deployment in the
+	// middle of a rollout, makes the budget look tighter than it is.
+	asked, known, seen := int32(0), true, map[string]bool{}
+	for _, x := range mine {
+		kind, name := workloadOf(x)
+		k := kind + "/" + p.Namespace + "/" + name
+		if seen[k] {
+			continue
 		}
+		seen[k] = true
+		n, ok := replicas[k]
+		known = known && ok
+		asked += n
 	}
-	expected = max(expected, asked)
+	if !known && (p.Spec.MinAvailable == nil || p.Spec.MinAvailable.Type == intstr.Int) && p.Spec.MaxUnavailable == nil {
+		return "", false
+	}
+	expected := max(st.ExpectedPods, asked)
 	if st.DesiredHealthy >= expected {
 		all := fmt.Sprintf("all %d pods", expected)
 		if expected == 1 {
@@ -91,6 +98,18 @@ func strictBudget(p *policyv1.PodDisruptionBudget, pods []*corev1.Pod, nodes []*
 	}
 	return fmt.Sprintf("%s keeps %d of %d pods running, but they can run on no node other than %s%s: draining it gets stuck, unless another such node is added first.",
 		budgetRule(p), st.DesiredHealthy, expected, on, onlyBecause(mine[0])), false
+}
+
+// askedReplicas is how many pods each Deployment and StatefulSet asks for, by "kind/namespace/name".
+func (c *cluster) askedReplicas() map[string]int32 {
+	out := map[string]int32{}
+	for _, d := range listed(c, "deployments", c.deploys) {
+		out["Deployment/"+d.Namespace+"/"+d.Name] = ptrOr(d.Spec.Replicas, 1)
+	}
+	for _, d := range listed(c, "statefulsets", c.sts) {
+		out["StatefulSet/"+d.Namespace+"/"+d.Name] = ptrOr(d.Spec.Replicas, 1)
+	}
+	return out
 }
 
 func controlPlane(n *corev1.Node) bool {
@@ -134,13 +153,13 @@ func mayRunOn(p *corev1.Pod, n *corev1.Node) bool {
 }
 
 // judgeBudgets marks the budgets that hold a drain up in their list, and says why.
-func judgeBudgets(t *metav1.Table, cols []string, rows []Resource, pods []*corev1.Pod, nodes []*corev1.Node, deploys []*appsv1.Deployment) []string {
+func judgeBudgets(t *metav1.Table, cols []string, rows []Resource, pods []*corev1.Pod, nodes []*corev1.Node, replicas map[string]int32) []string {
 	for i := range rows {
 		var p policyv1.PodDisruptionBudget
 		why := ""
 		if json.Unmarshal(t.Rows[i].Object.Raw, &p) == nil {
 			always := false
-			if why, always = strictBudget(&p, pods, nodes, deploys); why != "" {
+			if why, always = strictBudget(&p, pods, nodes, replicas); why != "" {
 				rows[i].Status, rows[i].Health = tiedPods, HealthWarn
 				if always {
 					rows[i].Status, rows[i].Health = tooStrict, HealthBad

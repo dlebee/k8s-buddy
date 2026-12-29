@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -53,7 +52,7 @@ func TestStrictBudget(t *testing.T) {
 		"a Job, until it is done":       {upBudget("web", "web", 1, 1, 0), []*corev1.Pod{upPod("Job", "web", "web-1", "n1", "1m")}, []*corev1.Node{n1}, "", false},
 		"on a DaemonSet":                {upBudget("web", "web", 1, 1, 0), []*corev1.Pod{upPod("DaemonSet", "web", "web-1", "n1", "1m")}, []*corev1.Node{n1}, "", false},
 	} {
-		why, always := strictBudget(c.b, c.pods, c.nodes, nil)
+		why, always := strictBudget(c.b, c.pods, c.nodes, map[string]int32{"ReplicaSet/shop/web": c.b.Status.ExpectedPods})
 		if (why == "") != (c.want == "") || !strings.Contains(why, c.want) || always != c.always {
 			t.Errorf("%s: %q %v, want %q %v", name, why, always, c.want, c.always)
 		}
@@ -62,18 +61,34 @@ func TestStrictBudget(t *testing.T) {
 
 // A rollout that is stuck half way: the ReplicaSets want one pod, the Deployment three.
 func TestStrictBudgetDuringRollout(t *testing.T) {
-	three, hash := int32(3), "5d9f"
+	hash := "5d9f"
 	p := upPod("ReplicaSet", "web-"+hash, "web-5d9f-1", "n1", "1m")
 	p.Labels = map[string]string{"app": "web", "pod-template-hash": hash}
 	nodes := []*corev1.Node{upNode("n1", "z1", "v1.33.5"), upNode("n2", "z1", "v1.33.5")}
-	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "web"}, Spec: appsv1.DeploymentSpec{Replicas: &three}}
+	asked := map[string]int32{"Deployment/shop/web": 3}
 	b := upBudget("web", "web", 1, 2, 0)
-	if why, _ := strictBudget(b, []*corev1.Pod{p}, nodes, []*appsv1.Deployment{d}); why != "" {
+	if why, _ := strictBudget(b, []*corev1.Pod{p}, nodes, asked); why != "" {
 		t.Errorf("2 of 3 isn't too strict: %s", why)
 	}
 	b.Status.DesiredHealthy = 3
-	if why, always := strictBudget(b, []*corev1.Pod{p}, nodes, []*appsv1.Deployment{d}); !always || !strings.Contains(why, "all 3 pods") {
+	if why, always := strictBudget(b, []*corev1.Pod{p}, nodes, asked); !always || !strings.Contains(why, "all 3 pods") {
 		t.Errorf("got %q %v", why, always)
+	}
+}
+
+// db-1 isn't ready, so db-2 doesn't exist yet and Kubernetes counts two pods.
+func TestStrictBudgetStatefulSetStarting(t *testing.T) {
+	pods := []*corev1.Pod{upPod("StatefulSet", "db", "db-0", "n1", "1m"), upPod("StatefulSet", "db", "db-1", "n2", "1m")}
+	nodes := []*corev1.Node{upNode("n1", "z1", "v1.33.5"), upNode("n2", "z1", "v1.33.5")}
+	b := upBudget("db", "db", 2, 2, 0)
+	if why, _ := strictBudget(b, pods, nodes, map[string]int32{"StatefulSet/shop/db": 3}); why != "" {
+		t.Errorf("2 of 3 isn't too strict: %s", why)
+	}
+	if why, _ := strictBudget(b, pods, nodes, nil); why != "" {
+		t.Errorf("not certain without knowing how many pods are asked for: %s", why)
+	}
+	if why, _ := strictBudget(b, pods, nil, map[string]int32{"StatefulSet/shop/db": 2}); why == "" {
+		t.Error("all pods must stay up, and that needs no nodes to know")
 	}
 }
 
@@ -85,7 +100,7 @@ func TestJudgeBudgets(t *testing.T) {
 		table.Rows = append(table.Rows, metav1.TableRow{Cells: []any{b.Name, "1", "1d"}, Object: runtime.RawExtension{Raw: raw}})
 	}
 	cols, rows := tableRows(table, genericBuiltins["pdbs"].res)
-	cols = judgeBudgets(table, cols, rows, []*corev1.Pod{upPod("ReplicaSet", "web", "web-1", "n1", "1m"), upPod("ReplicaSet", "api", "api-1", "n1", "1m")}, []*corev1.Node{upNode("n1", "z1", "v1.33.5"), upNode("n2", "z1", "v1.33.5")}, nil)
+	cols = judgeBudgets(table, cols, rows, []*corev1.Pod{upPod("ReplicaSet", "web", "web-1", "n1", "1m"), upPod("ReplicaSet", "api", "api-1", "n1", "1m")}, []*corev1.Node{upNode("n1", "z1", "v1.33.5"), upNode("n2", "z1", "v1.33.5")}, map[string]int32{"ReplicaSet/shop/web": 1, "ReplicaSet/shop/api": 3})
 	if len(cols) != 2 || cols[1] != "Why" {
 		t.Fatalf("columns %v", cols)
 	}
