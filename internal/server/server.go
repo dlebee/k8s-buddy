@@ -316,6 +316,15 @@ func (s *Server) Handler() http.Handler {
 		}
 		writeJSON(w, out)
 	})
+	mux.HandleFunc("GET /api/replicasets", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		sets, err := s.mgr.DeploymentReplicaSets(r.Context(), q.Get("cluster"), q.Get("namespace"), q.Get("name"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, sets)
+	})
 	mux.HandleFunc("GET /api/object-events", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		evs, err := s.mgr.ObjectEvents(q.Get("cluster"), q.Get("kind"), q.Get("namespace"), q.Get("name"))

@@ -118,13 +118,15 @@ var kindSections = []struct {
 	name string
 	ids  []string
 }{
-	{"Workloads", []string{"pods", "deployments", "statefulsets", "daemonsets", "jobs", "cronjobs", "hpas"}},
+	{"Cluster", []string{"clusters", "nodes", "namespaces"}},
+	{"Workloads", []string{"pods", "deployments", "statefulsets", "daemonsets", "replicasets", "jobs", "cronjobs"}},
+	{"Scaling & availability", []string{"hpas", "pdbs"}},
 	{"Network", []string{"services", "ingresses", "networkpolicies"}},
 	{"Storage", []string{"pvcs", "pvs", "storageclasses"}},
 	{"Config", []string{"configmaps", "secrets"}},
-	{"Cluster", []string{"clusters", "nodes", "namespaces", "pdbs", "events"}},
 	{"Access", []string{"serviceaccounts", "roles", "rolebindings", "clusterroles", "clusterrolebindings"}},
 	{"Helm", []string{"helm"}},
+	{"Events", []string{"events"}},
 }
 
 func Kinds() []KindInfo {

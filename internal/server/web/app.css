@@ -166,6 +166,29 @@ body.col-moving, body.col-moving th { cursor: grabbing; -webkit-user-select: non
 th[data-moving] { opacity: .5; }
 th[data-drop=before] { box-shadow: inset 3px 0 0 var(--accent); }
 th[data-drop=after] { box-shadow: inset -3px 0 0 var(--accent); }
+/* A Deployment's ReplicaSets, in its details. */
+.rs-list .old td { color: var(--muted); }
+.rs-list .rs-why { white-space: normal; max-width: 320px; margin-top: 4px; color: var(--muted); font-size: 12px; }
+.rs-images div { max-width: 260px; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
+/* The nodes of a cluster, under its row. Their table scrolls by itself, so that it doesn't widen the list. */
+.row-chev { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; margin: -4px 10px -4px -4px; padding: 0; vertical-align: middle; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); color: var(--accent); cursor: pointer; }
+.row-chev svg { width: 12px; height: 12px; transition: transform .15s; }
+.row-chev[aria-expanded=true] { background: var(--accent-soft); border-color: var(--accent); }
+.row-chev[aria-expanded=true] svg { transform: rotate(90deg); }
+.row-chev:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
+/* On the button, only it lights up: the row stands for a click that opens the cluster's details. */
+.list-card tr:has(.row-chev:hover) td { background: none; }
+/* An open cluster and its nodes read as one block: the same tint and a line down their left edge, with
+   the nodes as a card in it. */
+.list-card tr.opened > td, .list-card tr.opened:hover > td { background: var(--accent-soft); border-bottom: 0; }
+.list-card tr.opened > td:first-child, .list-card tr.nested > td { box-shadow: inset 3px 0 0 var(--accent); }
+.list-card tr.nested > td, .list-card tr.nested:hover > td { max-width: none; padding: 2px 14px 14px 42px; background: var(--accent-soft); cursor: default; }
+.list-card tr.nested > td > div { width: 0; min-width: 100%; box-sizing: border-box; overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.list-card tr.nested > td > div > .muted { padding: 10px 14px; font-size: 12.5px; }
+.list-card tr.nested th { position: static; cursor: default; padding: 7px 12px; font-size: 10.5px; background: var(--surface-2); }
+.list-card tr.nested tr td { padding: 7px 12px; background: none; }
+.list-card tr.nested tbody tr:last-child td { border-bottom: 0; }
+.list-card tr.nested tr:hover td { background: var(--surface-2); }
 .table-foot { padding: 10px 14px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--border); }
 
 /* alert list */
@@ -654,3 +677,17 @@ td.dkc.bad { color: var(--bad); font-weight: 600; }
 .lc-opt.sys .n { color: var(--muted); }
 .lc-tag { font-size: 10.5px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
 .lc-note { grid-column: 1 / -1; font-size: 12px; padding: 4px 6px; }
+
+/* What a Doctor checkup couldn't look at */
+.skipped { margin-top: 12px; color: var(--muted); }
+.skipped summary { cursor: pointer; }
+.skipped div { max-height: 220px; overflow: auto; margin-top: 8px; font-size: 12px; overflow-wrap: anywhere; }
+.skipped p { margin: 0 0 8px; }
+
+/* How far a checkup is */
+.hero:has(.scan) .spacer { display: none; }
+.hero:has(.scan) > div:first-child { flex: 1; min-width: 0; }
+.hero .scan { flex: 0 0 100%; }
+.scan .bar { height: 6px; border-radius: 3px; margin-top: 0; background: var(--border); }
+.scan .bar span { background: var(--accent); transition: width .3s; }
+.hero .scan p { max-width: none; margin-top: 6px; font-size: 12px; }

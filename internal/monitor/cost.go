@@ -84,7 +84,7 @@ type CostCluster struct {
 // (cert-manager, ingress controllers, monitoring, operators…). Folding one cluster into another
 // doesn't move or scale these: the target already has its own.
 func systemNamespace(ns string) bool {
-	if strings.HasPrefix(ns, "kube-") || strings.HasSuffix(ns, "-system") || strings.HasPrefix(ns, "aks-") || strings.HasPrefix(ns, "azure-") {
+	if providerNamespace(ns) {
 		return true
 	}
 	n := strings.ToLower(ns)
@@ -94,6 +94,11 @@ func systemNamespace(ns string) bool {
 		}
 	}
 	return false
+}
+
+// providerNamespace: what Kubernetes and the cloud provider run themselves.
+func providerNamespace(ns string) bool {
+	return strings.HasPrefix(ns, "kube-") || strings.HasSuffix(ns, "-system") || strings.HasPrefix(ns, "aks-") || strings.HasPrefix(ns, "azure-")
 }
 
 var addOnNamespaces = []string{

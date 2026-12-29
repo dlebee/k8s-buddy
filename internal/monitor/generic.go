@@ -86,6 +86,7 @@ type genericKind struct {
 // Built-in kinds rendered through the API server's own table output (same columns as kubectl get).
 var genericBuiltins = map[string]genericKind{
 	"ingresses":       {"Ingresses", APIResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses", Kind: "Ingress", Namespaced: true}},
+	"replicasets":     {"ReplicaSets", APIResource{Group: "apps", Version: "v1", Resource: "replicasets", Kind: "ReplicaSet", Namespaced: true}},
 	"jobs":            {"Jobs", APIResource{Group: "batch", Version: "v1", Resource: "jobs", Kind: "Job", Namespaced: true}},
 	"cronjobs":        {"CronJobs", APIResource{Group: "batch", Version: "v1", Resource: "cronjobs", Kind: "CronJob", Namespaced: true}},
 	"hpas":            {"Autoscalers", APIResource{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers", Kind: "HorizontalPodAutoscaler", Namespaced: true}},
@@ -278,6 +279,10 @@ func (c *cluster) table(ctx context.Context, r APIResource) ([]string, []Resourc
 		var t metav1.Table
 		if err = json.Unmarshal(raw, &t); err == nil {
 			cols, rows = tableRows(&t, r)
+			if r.Group == "policy" && r.Resource == "poddisruptionbudgets" {
+				// Also when pods or nodes can't be read: every cluster's table must have the same columns.
+				cols = judgeBudgets(&t, cols, rows, listed(c, "pods", c.pods), listed(c, "nodes", c.nodes), c.askedReplicas())
+			}
 		}
 	}
 	c.tables.mu.Lock()
@@ -303,6 +308,10 @@ func tableRows(t *metav1.Table, r APIResource) ([]string, []Resource) {
 		idx = append(idx, i)
 		cols = append(cols, cd.Name)
 	}
+	sets := r.Group == "apps" && r.Resource == "replicasets"
+	if sets {
+		cols = append(cols, "Deployment", "Revision")
+	}
 	rows := make([]Resource, 0, len(t.Rows))
 	for _, row := range t.Rows {
 		var obj map[string]any
@@ -317,6 +326,11 @@ func tableRows(t *metav1.Table, r APIResource) ([]string, []Resource) {
 			if i < len(row.Cells) {
 				res.Cols = append(res.Cols, cellString(row.Cells[i]))
 			}
+		}
+		if sets {
+			var owner, revision string
+			res.Status, res.Health, owner, revision = rawReplicaSet(obj)
+			res.Cols = append(res.Cols, owner, revision)
 		}
 		rows = append(rows, res)
 	}

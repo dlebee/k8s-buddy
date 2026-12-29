@@ -321,7 +321,7 @@ function podOwner(md) {
   if (!o) return null;
   const hash = obj(md.labels)['pod-template-hash'];
   if (o.kind === 'ReplicaSet' && hash && o.name.endsWith('-' + hash)) return { kind: 'deployments', label: 'Deployment', name: o.name.slice(0, -hash.length - 1) };
-  const map = { StatefulSet: 'statefulsets', DaemonSet: 'daemonsets', Job: 'jobs', ReplicaSet: 'cr:apps/replicasets' };
+  const map = { StatefulSet: 'statefulsets', DaemonSet: 'daemonsets', Job: 'jobs', ReplicaSet: 'replicasets' };
   return { kind: map[o.kind], label: o.kind, name: o.name };
 }
 
