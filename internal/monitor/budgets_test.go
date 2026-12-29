@@ -47,6 +47,7 @@ func TestStrictBudget(t *testing.T) {
 		"a pod is unhealthy right now":  {upBudget("web", "web", 3, 2, 0), []*corev1.Pod{web("n1", "web-1"), web("n2", "web-2")}, []*corev1.Node{n1, n2}, "", false},
 		"scaled to zero":                {upBudget("web", "web", 0, 1, 0), nil, []*corev1.Node{n1}, "", false},
 		"not worked out yet":            {unread, one, []*corev1.Node{n1, n2}, "", false},
+		"a Job, until it is done":       {upBudget("web", "web", 1, 1, 0), []*corev1.Pod{upPod("Job", "web", "web-1", "n1", "1m")}, []*corev1.Node{n1}, "", false},
 		"on a DaemonSet":                {upBudget("web", "web", 1, 1, 0), []*corev1.Pod{upPod("DaemonSet", "web", "web-1", "n1", "1m")}, []*corev1.Node{n1}, "", false},
 	} {
 		why, always := strictBudget(c.b, c.pods, c.nodes, nil)

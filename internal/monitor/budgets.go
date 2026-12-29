@@ -29,6 +29,9 @@ func strictBudget(p *policyv1.PodDisruptionBudget, pods []*corev1.Pod, nodes []*
 	for _, x := range pods {
 		// A drain leaves DaemonSet pods alone, so a budget on them holds nothing up.
 		if b.matches(x) && !staysOnDrain(x) && x.DeletionTimestamp == nil && x.Status.Phase != corev1.PodSucceeded && x.Status.Phase != corev1.PodFailed {
+			if o := metav1.GetControllerOf(x); o == nil || o.Kind == "Job" {
+				return "", false // it runs to its end, and then the budget is out of the way
+			}
 			mine = append(mine, x)
 		}
 	}
