@@ -162,7 +162,7 @@ function Quotas({ first, clusters, monitored, current, openWorkload }) {
     </div>
     <div class="q-tools">
       <div class="seg">${chips.map(([k, label, n]) => html`<button key=${k} class=${filter === k ? 'on' : ''} data-f=${k} onClick=${() => { setFilter(k); store('buddy.quotas.filter', k); }}>${label} <small>${n}</small></button>`)}</div>
-      <label class="toggle"><input type="checkbox" id="qSys" checked=${system} onChange=${(e) => { setSystem(e.target.checked); store('buddy.quotas.system', e.target.checked); }} /> Include system namespaces</label>
+      <label class="toggle"><input type="checkbox" role="switch" id="qSys" checked=${system} onChange=${(e) => { setSystem(e.target.checked); store('buddy.quotas.system', e.target.checked); }} /> Include system namespaces</label>
       <span class="spacer"></span>
       <input class="input" id="qFind" placeholder="Filter workloads…" value=${q} spellcheck=${false} onInput=${(e) => setQ(e.target.value)} />
     </div>

@@ -500,7 +500,7 @@ function Resources({ f, list, crd, clusterNames, load, draw, latest }) {
       <span id="fPickers"><${Pickers} clusters=${clusterNames} namespaces=${list?.namespaces || []} namespaced=${list ? list.namespaced : true}
         filtered=${!!f.q || f.problems || hiddenStatuses > 0} onClear=${clearOwn} /></span>
       <${SearchInput} class="input search" id="fQ" placeholder="Search, web*, name:web…" title=${SEARCH_TIP} value=${f.q} autocomplete="off" spellcheck=${false} onInput=${search} />
-      <label class="toggle"><input type="checkbox" id="fProblems" checked=${f.problems} onChange=${(e) => go('resources', { ...f, problems: e.target.checked ? '1' : '' })} /> Only problems</label>
+      <label class="toggle"><input type="checkbox" role="switch" id="fProblems" checked=${f.problems} onChange=${(e) => go('resources', { ...f, problems: e.target.checked ? '1' : '' })} /> Only problems</label>
       <${StatusPicker} f=${f} list=${list} load=${load} draw=${draw} />
       <${ColumnPicker} f=${f} cols=${cols} load=${load} draw=${draw} />
       <button class="btn sm" id="fRefresh" title="Refresh now (the list also updates on its own every 8s)" disabled=${refreshing} onClick=${refresh}>↻ Refresh</button>
@@ -1151,7 +1151,7 @@ function ReplicaSetList({ sets, t }) {
 function EventList({ evs }) {
   const [warnOnly, setWarnOnly] = useState(false);
   const many = new Set(evs.map((e) => e.object)).size > 1;
-  return html`<div class="ev-bar"><label class="lg-chk"><input type="checkbox" data-ev-warn checked=${warnOnly} onChange=${(e) => setWarnOnly(e.target.checked)} /> Warnings only</label><span class="spacer"></span>
+  return html`<div class="ev-bar"><label class="lg-chk"><input type="checkbox" role="switch" data-ev-warn checked=${warnOnly} onChange=${(e) => setWarnOnly(e.target.checked)} /> Warnings only</label><span class="spacer"></span>
       <span class="muted rv-small">${evs.length} event${evs.length === 1 ? '' : 's'} · Kubernetes keeps about an hour of them</span>
       <button class="btn sm" data-ev-refresh onClick=${() => drawerGo('Events')}>Refresh</button></div>
     ${evs.length ? html`<div class="ev-list">${evs.map((e) => html`<div class=${`ev-row ${e.type === 'Warning' ? 'warn' : 'normal'}`} hidden=${warnOnly && e.type !== 'Warning'}>
@@ -1292,8 +1292,8 @@ function AlertsScreen({ name, all, f, ov }) {
         filtered=${!!f.sev || !!f.q} onClear=${() => { search.cancel(); window.history.replaceState(null, '', '#' + name + '?' + ['snoozed', 'muted'].filter((k) => f[k]).map((k) => k + '=1').join('&')); }} />
       <div class="seg" id="aSev">${SEVERITIES.map(([v, l]) => html`<button data-v=${v} class=${f.sev === v ? 'on' : ''} onClick=${() => upd({ sev: v })}>${l}</button>`)}</div>
       <${SearchInput} class="input search" id="aQ" placeholder="Search alerts…" value=${f.q} onInput=${search} />
-      ${!history && html`<label class="toggle"><input type="checkbox" id="aSnoozed" checked=${!!f.snoozed} onChange=${(e) => upd({ snoozed: e.target.checked ? '1' : '' })} /> Show snoozed${snoozed > 0 && ` (${snoozed})`}</label>
-        <label class="toggle" title="Muted problems that are still going on"><input type="checkbox" id="aMuted" checked=${!!f.muted} onChange=${(e) => upd({ muted: e.target.checked ? '1' : '' })} /> Show muted${muted > 0 && ` (${muted})`}</label>`}
+      ${!history && html`<label class="toggle"><input type="checkbox" role="switch" id="aSnoozed" checked=${!!f.snoozed} onChange=${(e) => upd({ snoozed: e.target.checked ? '1' : '' })} /> Show snoozed${snoozed > 0 && ` (${snoozed})`}</label>
+        <label class="toggle" title="Muted problems that are still going on"><input type="checkbox" role="switch" id="aMuted" checked=${!!f.muted} onChange=${(e) => upd({ muted: e.target.checked ? '1' : '' })} /> Show muted${muted > 0 && ` (${muted})`}</label>`}
       <span class="spacer" style="flex:1"></span><span class="muted" style="min-width:80px;text-align:right">${plural(items.length, 'alert')}${pairing.request ? ' · 1 pairing request' : ''}</span>
     </div>
     <div class="card alerts">${pairing.request && html`<${PairAlertRow} key=${'pair-' + pairing.request.id} kr=${pairing.request} />`}${items.length ? items.map((a) => html`<${AlertRow} key=${a.id} a=${a} />`)
@@ -1769,7 +1769,7 @@ function Settings({ s, ov, startTab }) {
   const setAll = (fn) => set((f) => ({ excluded: new Set(ov.clusters.map((c) => c.name).filter((n) => fn(n, f.excluded.has(n)))) }));
   const row = (t, label, desc, body) => html`<div class="row" data-tab=${t} hidden=${tab !== t}><div class="lbl"><b>${label}</b><span>${desc}</span></div>${body}</div>`;
   const opts = (list, cur) => list.map(([v, l]) => html`<option value=${v} selected=${String(v) === String(cur)}>${l}</option>`);
-  const toggle = (id, k, label) => html`<label class="toggle" style="color:var(--text)"><input type="checkbox" id=${id} checked=${form[k]} onChange=${field(k)} /> ${label}</label>`;
+  const toggle = (id, k, label) => html`<label class="toggle" style="color:var(--text)"><input type="checkbox" role="switch" id=${id} checked=${form[k]} onChange=${field(k)} /> ${label}</label>`;
   return html`
     <${Head} title="Settings" sub="Saved to your user config directory." />
     <div class="tabs set-tabs" role="tablist">${SETTINGS_TABS.map(([k, l]) => html`<button role="tab" data-settab=${k} aria-selected=${String(k === tab)} class=${k === tab ? 'on' : ''} onClick=${() => pickTab(k)}>${l}</button>`)}</div>
@@ -1793,7 +1793,7 @@ function Settings({ s, ov, startTab }) {
           <${UpdateStatus} /></div>`)}
       ${row('mcp', 'MCP server', 'Lets AI tools on this computer (Claude Code, Cursor, …) ask what k8s-buddy knows: clusters, alerts, resources, Doctor findings, usage and quotas. Read-only, and Secret values are never included. Off unless you turn it on.', html`
         <div class="mcp-box">
-          <label class="toggle" style="color:var(--text)"><input type="checkbox" id="mcpOn" checked=${form.mcpOn} onChange=${(e) => set((f) => ({ mcpOn: e.target.checked, mcpKey: e.target.checked && !f.mcpKey ? newMCPKey() : f.mcpKey }))} /> Run a local MCP server</label>
+          <label class="toggle" style="color:var(--text)"><input type="checkbox" role="switch" id="mcpOn" checked=${form.mcpOn} onChange=${(e) => set((f) => ({ mcpOn: e.target.checked, mcpKey: e.target.checked && !f.mcpKey ? newMCPKey() : f.mcpKey }))} /> Run a local MCP server</label>
           <div class="mcp-fields">
             <label class="toggle" style="color:var(--text)">Port <input class="input" type="number" id="mcpPort" min="1024" max="65535" value=${form.mcpPort} onInput=${field('mcpPort')} style="width:100px" /></label>
             <label class="toggle mcp-key" style="color:var(--text)">Key <input class="input" type=${showKey ? 'text' : 'password'} id="mcpKey" value=${form.mcpKey} onInput=${field('mcpKey')} placeholder="at least 16 characters" spellcheck=${false} autocomplete="off" /></label>
@@ -1810,7 +1810,7 @@ function Settings({ s, ov, startTab }) {
         <select class="input" id="displaySize" style="width:auto" onChange=${field('displaySize')}>${opts(DISPLAY_SIZES.map((p) => [p, `${p}%${p === 100 ? ' (default)' : ''}`]), form.displaySize)}</select>`)}
       ${row('alerts', 'Buddy', 'The floating character on your screen.', html`
         <div>${toggle('showCharacter', 'showCharacter', 'Show the buddy')}<br />
-          <label class="toggle" style="color:var(--text);margin-top:6px"><input type="checkbox" id="showBubble" checked=${form.showBubble} onChange=${field('showBubble')} /> Show a speech bubble when nudging</label><br />
+          <label class="toggle" style="color:var(--text);margin-top:6px"><input type="checkbox" role="switch" id="showBubble" checked=${form.showBubble} onChange=${field('showBubble')} /> Show a speech bubble when nudging</label><br />
           <label class="toggle" style="color:var(--text);margin-top:6px">Size <select class="input" id="buddySize" style="width:auto" onChange=${field('buddySize')}>${opts([['large', 'Large (default)'], ['medium', 'Medium'], ['small', 'Small']], form.buddySize)}</select></label></div>`)}
       ${/Mac/.test(navigator.userAgent) && row('alerts', 'Dock and Cmd-Tab', 'Where k8s-buddy shows besides the menu bar. In the Dock, you can Cmd-Tab back to the overview after switching away.', html`
         <select class="input" id="appSwitcher" style="width:auto" onChange=${field('appSwitcher')}>${opts([['menubar', 'Menu bar only (default)'], ['open', 'Dock and Cmd-Tab while the overview is open'], ['always', 'Always in the Dock and Cmd-Tab']], form.appSwitcher)}</select>`)}
@@ -1834,8 +1834,8 @@ function Settings({ s, ov, startTab }) {
           <p class="muted" style="font-size:12px;margin:0">Older logs are deleted on their own. Each container is followed with one log stream, like <code>kubectl logs -f</code>.</p>
         </div>`)}
       ${row('beta', 'Beta features', 'Early features you can try. They work, but may change or move.', html`
-        <div><label class="toggle" style="color:var(--text)"><input type="checkbox" data-beta="cost" checked=${form.beta.has('cost')} onChange=${(e) => set((f) => { const b = new Set(f.beta); e.target.checked ? b.add('cost') : b.delete('cost'); return { beta: b }; })} /> <b>Cost</b> <span class="beta-badge">beta</span></label>
-          <div class="muted" style="font-size:12px;margin:2px 0 0 24px">Simulates removing worker nodes from clusters you pick by tag, moving their replicas onto other nodes within requests, limits, taints and disk-attach limits. Read-only: it never changes a cluster.</div></div>`)}
+        <div><label class="toggle" style="color:var(--text)"><input type="checkbox" role="switch" data-beta="cost" checked=${form.beta.has('cost')} onChange=${(e) => set((f) => { const b = new Set(f.beta); e.target.checked ? b.add('cost') : b.delete('cost'); return { beta: b }; })} /> <b>Cost</b> <span class="beta-badge">beta</span></label>
+          <div class="muted" style="font-size:12px;margin:2px 0 0 37px">Simulates removing worker nodes from clusters you pick by tag, moving their replicas onto other nodes within requests, limits, taints and disk-attach limits. Read-only: it never changes a cluster.</div></div>`)}
       ${row('clusters', 'Ignored namespaces', html`One per line. Globs work, e.g. <code>preview-*</code>.`, html`
         <textarea class="input" id="ignoredNamespaces" placeholder="kube-system" value=${form.ignoredNamespaces} onInput=${field('ignoredNamespaces')}></textarea>`)}
       ${row('alerts', 'Muted alerts', 'Alerts you muted, for some days or for good.', html`

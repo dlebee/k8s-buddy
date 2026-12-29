@@ -187,7 +187,7 @@ function Collected({ all, clusters, first, current }) {
       <input class="input lg-q" data-l="q" ref=${qRef} placeholder="Search text…" spellcheck=${false} autocomplete="off" style="width:200px" />
       <button class="btn sm primary" type="submit">Search</button>
       <span class="spacer"></span>
-      <label class="lg-chk"><input type="checkbox" data-l="wrap" checked=${wrap} onChange=${(e) => setWrap(e.target.checked)} /> Wrap</label>
+      <label class="lg-chk"><input type="checkbox" role="switch" data-l="wrap" checked=${wrap} onChange=${(e) => setWrap(e.target.checked)} /> Wrap</label>
     </form>
     <div class="lg-status muted" data-l="status">${status}</div>
     <div class=${wrap ? 'lg-out wrap' : 'lg-out'} data-l="out" ref=${outRef}>${shown ? html`

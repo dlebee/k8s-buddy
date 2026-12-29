@@ -291,7 +291,7 @@ function LogsTab({ kind, t, tab, ctl }) {
 
   const live = follow && !!s.es;
   const status = s.msg != null ? s.msg : html`${live ? html`<span class="dot ok"></span> streaming` : 'loaded'} ${s.streams} container${s.streams === 1 ? '' : 's'}${s.omitted ? ` (+${s.omitted} not shown)` : ''} · ${s.lines.length.toLocaleString()} lines${paused ? html` · <b>paused</b>` : null}${s.failed.length ? html` · <span style="color:var(--bad)" title=${s.failed.join('\n')}>${s.failed.length} failed</span>` : null}${s.disconnected ? html` · <span style="color:var(--warn)">disconnected</span> <a href="#" data-l="re" onClick=${(e) => { e.preventDefault(); setRestart((n) => n + 1); }}>reconnect</a>` : null}`;
-  const chk = (key, on, set, label, extra = {}) => html`<label class="lg-chk" title=${extra.title}><input type="checkbox" data-l=${key} checked=${on} disabled=${extra.disabled} onChange=${(e) => set(e.target.checked)} /> ${label}</label>`;
+  const chk = (key, on, set, label, extra = {}) => html`<label class="lg-chk" title=${extra.title}><input type="checkbox" role="switch" data-l=${key} checked=${on} disabled=${extra.disabled} onChange=${(e) => set(e.target.checked)} /> ${label}</label>`;
   return html`<div class="lg">
     <div class="lg-bar">
       ${workload ? html`<select class="lg-sel" data-l="pod" title="Pod" value=${pod} onChange=${(e) => { const v = e.target.value; if (!v) setPrevious(false); setPod(v); }}><option value="">All pods</option>${pods.map((x) => html`<option key=${x}>${x}</option>`)}</select>` : null}
