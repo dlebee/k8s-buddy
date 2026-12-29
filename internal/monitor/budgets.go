@@ -1,0 +1,132 @@
+package monitor
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
+)
+
+const tooStrict = "Too strict"
+
+// strictBudget says why a budget can't let a node drain finish, or "". Only what is certain from how
+// things are set up counts: a budget that refuses because a pod isn't ready right now isn't too strict.
+// always is false when an extra node would solve it.
+func strictBudget(p *policyv1.PodDisruptionBudget, pods []*corev1.Pod, nodes []*corev1.Node, deploys []*appsv1.Deployment) (why string, always bool) {
+	st := p.Status
+	sel, err := metav1.LabelSelectorAsSelector(p.Spec.Selector)
+	if err != nil || st.ObservedGeneration < p.Generation || st.ExpectedPods == 0 || st.DesiredHealthy < 1 {
+		return "", false
+	}
+	var mine []*corev1.Pod
+	b := budget{p, sel}
+	for _, x := range pods {
+		// A drain leaves DaemonSet pods alone, so a budget on them holds nothing up.
+		if b.matches(x) && !staysOnDrain(x) && x.DeletionTimestamp == nil && x.Status.Phase != corev1.PodSucceeded && x.Status.Phase != corev1.PodFailed {
+			mine = append(mine, x)
+		}
+	}
+	if len(mine) == 0 {
+		return "", false
+	}
+	// Kubernetes counts what the ReplicaSets want. In the middle of a rollout that can be less than the
+	// Deployment asks for, and then the budget isn't as tight as it looks.
+	expected, asked := st.ExpectedPods, int32(0)
+	for _, d := range deploys {
+		if d.Namespace == p.Namespace && slices.ContainsFunc(mine, func(x *corev1.Pod) bool {
+			kind, name := workloadOf(x)
+			return kind == "Deployment" && name == d.Name
+		}) {
+			asked += ptrOr(d.Spec.Replicas, 1)
+		}
+	}
+	expected = max(expected, asked)
+	if st.DesiredHealthy >= expected {
+		all := fmt.Sprintf("all %d pods", expected)
+		if expected == 1 {
+			all = "its only pod"
+		}
+		return fmt.Sprintf("%s keeps %s running, so none can ever be evicted: draining its node gets stuck. Run more pods or relax the budget.", budgetRule(p), all), true
+	}
+	on := ""
+	for _, x := range mine { // one still waiting for a node counts by where it may run
+		on = firstNonEmpty(on, x.Spec.NodeName)
+	}
+	if on == "" {
+		return "", false
+	}
+	for _, x := range mine {
+		if x.Spec.NodeName != "" && x.Spec.NodeName != on {
+			return "", false
+		}
+		for _, n := range nodes {
+			if n.Name != on && mayRunOn(x, n) {
+				return "", false
+			}
+		}
+	}
+	return fmt.Sprintf("%s keeps %d of %d pods running, but %s is the only node they can run on%s: draining it gets stuck, unless another such node is added first.",
+		budgetRule(p), st.DesiredHealthy, expected, on, onlyBecause(mine[0], nodes, on)), false
+}
+
+// onlyBecause names what keeps a pod off the other nodes, where there are any.
+func onlyBecause(p *corev1.Pod, nodes []*corev1.Node, on string) string {
+	if !slices.ContainsFunc(nodes, func(n *corev1.Node) bool { return n.Name != on }) {
+		return ""
+	}
+	if len(p.Spec.NodeSelector) > 0 {
+		return " (node selector " + labels.SelectorFromSet(p.Spec.NodeSelector).String() + ")"
+	}
+	if a := p.Spec.Affinity; a != nil && a.NodeAffinity != nil && a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution != nil {
+		return " (node affinity)"
+	}
+	return " (the others have taints they don't tolerate)"
+}
+
+// mayRunOn says whether a pod's node rules and tolerations allow a node. A cordon, or a node that isn't
+// ready, passes, so neither counts against it.
+func mayRunOn(p *corev1.Pod, n *corev1.Node) bool {
+	n = reopened(n)
+	if ok, err := nodeaffinity.GetRequiredNodeAffinity(p).Match(n); err != nil || !ok {
+		return false
+	}
+	for i := range n.Spec.Taints {
+		t := &n.Spec.Taints[i]
+		if t.Effect == corev1.TaintEffectPreferNoSchedule {
+			continue
+		}
+		tolerated := false
+		for _, tol := range p.Spec.Tolerations {
+			tolerated = tolerated || tolerates(tol, t)
+		}
+		if !tolerated {
+			return false
+		}
+	}
+	return true
+}
+
+// judgeBudgets marks the budgets that are too strict in their list, and says why.
+func judgeBudgets(t *metav1.Table, cols []string, rows []Resource, pods []*corev1.Pod, nodes []*corev1.Node, deploys []*appsv1.Deployment) []string {
+	for i := range rows {
+		var p policyv1.PodDisruptionBudget
+		why := ""
+		if json.Unmarshal(t.Rows[i].Object.Raw, &p) == nil {
+			always := false
+			if why, always = strictBudget(&p, pods, nodes, deploys); why != "" {
+				rows[i].Status, rows[i].Health = tooStrict, HealthWarn
+				if always {
+					rows[i].Health = HealthBad
+				}
+			}
+		}
+		rows[i].Cols = append(rows[i].Cols, why)
+	}
+	return append(cols, "Why")
+}

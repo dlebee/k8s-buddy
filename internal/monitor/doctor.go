@@ -35,7 +35,7 @@ var doctorChecks = []DoctorCheck{
 	{"ingress-annotations", "Annotations for the wrong NGINX", "Ingress annotations meant for the other NGINX controller are silently ignored — risky when they restrict access."},
 	{"gateway-status", "Gateways not serving", "Gateway API gateways no controller accepted or programmed, or whose GatewayClass does not exist."},
 	{"gateway-route", "Broken gateway routes", "HTTPRoutes and other routes that aren't accepted, point at a missing gateway, or send traffic to a missing service, port, or a service with no pods."},
-	{"pdb-blocking", "PDBs blocking drains", "PodDisruptionBudgets that currently allow zero disruptions will stall node drains and upgrades."},
+	{"pdb-blocking", "Disruption budgets blocking drains", "Budgets that are too strict for a node drain or upgrade to ever finish, and ones that allow no eviction right now because pods are unhealthy."},
 	{"hpa-target", "HPAs with missing targets", "Autoscaler targets a workload that does not exist."},
 	{"orphaned-pv", "Released / failed volumes", "PersistentVolumes no claim uses anymore; their disks usually still cost money."},
 	{"unused-pvc", "Unused volume claims", "Bound claims that no pod mounts."},
@@ -534,16 +534,26 @@ func (c *cluster) doctor(ctx context.Context) ([]Finding, []string) {
 	if pdbs, err := c.cs.PolicyV1().PodDisruptionBudgets("").List(ctx, metav1.ListOptions{}); err != nil {
 		problems = append(problems, "pdbs: "+truncate(err.Error(), 120))
 	} else {
-		for _, p := range pdbs.Items {
-			st := p.Status
-			if st.DisruptionsAllowed > 0 || st.ExpectedPods == 0 {
+		var nodes []*corev1.Node
+		if c.synced("nodes") {
+			nodes, _ = c.nodes.List(labels.Everything())
+		}
+		for i := range pdbs.Items {
+			p := &pdbs.Items[i]
+			st, sev := p.Status, alert.Warning
+			msg := ""
+			if len(nodes) > 0 {
+				msg, _ = strictBudget(p, pods, nodes, listed(c, "deployments", c.deploys))
+			}
+			if msg != "" {
+				msg = "is too strict: " + msg
+			} else if st.DisruptionsAllowed == 0 && st.ExpectedPods > 0 { // it may pass by itself
+				sev = alert.Notice
+				msg = fmt.Sprintf("allows no eviction right now (%d/%d pods healthy, %d must stay up): a drain waits until more are healthy", st.CurrentHealthy, st.ExpectedPods, st.DesiredHealthy)
+			} else {
 				continue
 			}
-			msg := fmt.Sprintf("allows 0 disruptions (%d/%d healthy, %d required) — node drains will hang", st.CurrentHealthy, st.ExpectedPods, st.DesiredHealthy)
-			if st.CurrentHealthy < st.DesiredHealthy {
-				msg = fmt.Sprintf("allows 0 disruptions because pods are unhealthy (%d/%d healthy, %d required)", st.CurrentHealthy, st.ExpectedPods, st.DesiredHealthy)
-			}
-			add("pdb-blocking", alert.Warning, "PodDisruptionBudget", p.Namespace, p.Name, msg, kubectl(c.name, p.Namespace, "describe pdb "+p.Name))
+			add("pdb-blocking", sev, "PodDisruptionBudget", p.Namespace, p.Name, msg, kubectl(c.name, p.Namespace, "describe pdb "+p.Name))
 		}
 	}
 
