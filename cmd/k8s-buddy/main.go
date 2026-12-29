@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -122,7 +123,12 @@ func run(log *slog.Logger, headless, openOverview bool, kubeconfig, dataDir stri
 	if err := store.Load(historyPath); err != nil {
 		log.Warn("could not load alert history, starting fresh", "err", err)
 	}
-	applySettings := func(s config.Settings) {
+	var applying sync.Mutex
+	// Always the settings as they are now: when two changes overlap, the older one can get here last.
+	applySettings := func() {
+		applying.Lock()
+		defer applying.Unlock()
+		s := settings.Get()
 		store.Configure(
 			[]alert.Filter{
 				alert.ExcludeClusters(s.ExcludedContexts),
@@ -133,7 +139,7 @@ func run(log *slog.Logger, headless, openOverview bool, kubeconfig, dataDir stri
 		)
 		store.PurgeClusters(s.ExcludedContexts)
 	}
-	applySettings(settings.Get())
+	applySettings()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -199,7 +205,7 @@ func run(log *slog.Logger, headless, openOverview bool, kubeconfig, dataDir stri
 	lastShow.Store(initial.ShowCharacter)
 	lastUpdateCheck.Store(initial.UpdateCheck != "off")
 	settings.OnChange(func(s config.Settings) {
-		applySettings(s)
+		applySettings()
 		if on := s.UpdateCheck != "off"; lastUpdateCheck.Swap(on) != on && on {
 			updates.CheckNow()
 		}

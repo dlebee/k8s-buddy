@@ -22,11 +22,15 @@ type Settings struct {
 	ExcludedContexts  []string `json:"excludedContexts"`
 	IgnoredNamespaces []string `json:"ignoredNamespaces"`
 	MutedKeys         []string `json:"mutedKeys"`
-	HistorySize       int      `json:"historySize"`
-	SnoozeHours       int      `json:"snoozeHours"`
-	NudgeLevel        string   `json:"nudgeLevel"`
-	ShowBubble        bool     `json:"showBubble"`
-	ShowCharacter     bool     `json:"showCharacter"`
+	// MutedUntil is when a mute ends by itself, per key in MutedKeys. Without one it is for good.
+	MutedUntil map[string]time.Time `json:"mutedUntil,omitempty"`
+	// MutedNotes is why an alert was muted, per key in MutedKeys, when the user said so.
+	MutedNotes    map[string]string `json:"mutedNotes,omitempty"`
+	HistorySize   int               `json:"historySize"`
+	SnoozeHours   int               `json:"snoozeHours"`
+	NudgeLevel    string            `json:"nudgeLevel"`
+	ShowBubble    bool              `json:"showBubble"`
+	ShowCharacter bool              `json:"showCharacter"`
 	// UsageHistory records node/pod CPU and memory locally (SQLite) for graphs and cost optimization.
 	UsageHistory       bool `json:"usageHistory"`
 	UsageRetentionDays int  `json:"usageRetentionDays"`
@@ -227,6 +231,7 @@ func (s *Settings) normalize() {
 		}
 		delete(s.MutedOOMs, k)
 	}
+	s.endMutes(time.Now())
 	s.DoctorAcks = normalizeDoctorAcks(s.DoctorAcks, time.Now())
 	s.Contexts = normalizeContexts(s.Contexts)
 	if s.MCP.Port < 1024 || s.MCP.Port > 65535 {
@@ -333,6 +338,8 @@ func (s Settings) clone() Settings {
 	s.ExcludedContexts = slices.Clone(s.ExcludedContexts)
 	s.IgnoredNamespaces = slices.Clone(s.IgnoredNamespaces)
 	s.MutedKeys = slices.Clone(s.MutedKeys)
+	s.MutedUntil = maps.Clone(s.MutedUntil)
+	s.MutedNotes = maps.Clone(s.MutedNotes)
 	s.MutedOOMs = maps.Clone(s.MutedOOMs)
 	s.DoctorAcks = maps.Clone(s.DoctorAcks)
 	s.Contexts = cloneContexts(s.Contexts)
@@ -440,6 +447,61 @@ func (s Settings) DoctorInterval() time.Duration {
 		return 24 * time.Hour
 	}
 	return 0
+}
+
+// MaxMuteNote is the longest reason kept with a mute, in characters.
+const MaxMuteNote = 500
+
+// MaxMuteDays is the longest an alert can be muted for, other than for good.
+const MaxMuteDays = 365
+
+// Mute mutes an alert until then, or for good when until is zero, with an optional note saying why.
+// It replaces an earlier mute.
+func (s *Settings) Mute(key string, until time.Time, note string) {
+	if !slices.Contains(s.MutedKeys, key) {
+		s.MutedKeys = append(s.MutedKeys, key)
+	}
+	delete(s.MutedUntil, key)
+	if !until.IsZero() {
+		if s.MutedUntil == nil {
+			s.MutedUntil = map[string]time.Time{}
+		}
+		s.MutedUntil[key] = until
+	}
+	delete(s.MutedNotes, key)
+	if note = clip(strings.TrimSpace(note), MaxMuteNote); note != "" {
+		if s.MutedNotes == nil {
+			s.MutedNotes = map[string]string{}
+		}
+		s.MutedNotes[key] = note
+	}
+}
+
+// Unmute shows an alert again.
+func (s *Settings) Unmute(key string) {
+	s.MutedKeys = slices.DeleteFunc(s.MutedKeys, func(k string) bool { return k == key })
+	delete(s.MutedUntil, key)
+	delete(s.MutedNotes, key)
+}
+
+// MuteEnded reports whether a mute has run out but is still in the settings.
+func (s Settings) MuteEnded(now time.Time) bool {
+	for _, t := range s.MutedUntil {
+		if !now.Before(t) {
+			return true
+		}
+	}
+	return false
+}
+
+// endMutes drops the mutes that ran out, and end times and notes of alerts that aren't muted any more.
+func (s *Settings) endMutes(now time.Time) {
+	s.MutedKeys = slices.DeleteFunc(slices.Clone(s.MutedKeys), func(k string) bool {
+		t, ok := s.MutedUntil[k]
+		return ok && !now.Before(t)
+	})
+	maps.DeleteFunc(s.MutedUntil, func(k string, _ time.Time) bool { return !slices.Contains(s.MutedKeys, k) })
+	maps.DeleteFunc(s.MutedNotes, func(k, _ string) bool { return !slices.Contains(s.MutedKeys, k) })
 }
 
 // DoctorAck is a Doctor finding the user acknowledged. Until is zero when it's ignored for good;

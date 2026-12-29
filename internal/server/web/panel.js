@@ -19,7 +19,7 @@ async function renderAzure() {
 
 async function render() {
   renderAzure();
-  const [alerts, sum] = await Promise.all([api(`/api/alerts?scope=${scope}&limit=300`), api('/api/summary')]);
+  const [alerts, sum] = await Promise.all([api(`/api/alerts?scope=${scope}&limit=300${scope === 'all' ? '&muted=1' : ''}`), api('/api/summary')]);
   drawDoctor(sum.doctor);
   drawUpdate(sum.update);
   showVersion(document.getElementById('ver'), sum.version);
@@ -36,6 +36,7 @@ async function render() {
 function Item({ a }) {
   const [, redraw] = useState(0);
   const [copied, setCopied] = useState(false);
+  const [muting, setMuting] = useState(false); // choosing for how long
   const isOpen = open.has(a.id);
   const toggle = () => { isOpen ? open.delete(a.id) : open.add(a.id); redraw((n) => n + 1); };
   const act = (name) => async (e) => {
@@ -49,7 +50,7 @@ function Item({ a }) {
     <div class="meta"><span class="chip" title=${a.cluster}>${a.cluster}</span>
       ${a.namespace && html`<span>${a.namespace}</span>`}
       <span>${a.resolved ? 'resolved ' + ago(a.resolvedAt) + ' ago' : ago(a.lastSeen) + ' ago'}</span>
-      ${a.count > 1 && html`<span>×${a.count}</span>`}</div>
+      ${a.count > 1 && html`<span>×${a.count}</span>`}${a.muted && html`<span>· muted</span>`}</div>
     <div class="title">${a.title}</div>
     <div>
       ${a.detail && html`<div class="detail">${a.detail}</div>`}
@@ -58,8 +59,10 @@ function Item({ a }) {
         <div class="actions">
           ${a.hint && html`<button data-act="copy" onClick=${act('copy')}>${copied ? 'Copied!' : 'Copy commands'}</button>`}
           ${!a.resolved && html`<button data-act="ack" onClick=${act('ack')}>Snooze</button>`}
-          <button data-act="mute" title="Never show this exact alert again" onClick=${act('mute')}>Mute</button>
+          ${a.muted ? html`<button data-act="unmute" title="Show and count this alert again" onClick=${async (e) => { e.stopPropagation(); await api('/api/alerts/unmute', { method: 'POST', body: JSON.stringify({ key: `${a.cluster}|${a.key}` }) }); render(); }}>Unmute</button>`
+            : html`<button data-act="mute" aria-expanded=${muting} title="Hide this alert for some days, or for good" onClick=${(e) => { e.stopPropagation(); setMuting(!muting); }}>Mute…</button>`}
         </div>
+        ${muting && !a.muted && html`<div class="actions" style="margin-top:6px">${[1, 7, 30, 90].map((d) => html`<button data-mute=${d} onClick=${act(`mute?days=${d}`)}>${d} day${d > 1 ? 's' : ''}</button>`)}<button data-mute="0" onClick=${act('mute')}>For good</button></div>`}
       </div>
     </div>
   </div>`;

@@ -87,17 +87,19 @@ func (m *Manager) FindDoctorFinding(key string) (Finding, bool) {
 	return Finding{}, false
 }
 
-// expireDoctorSnoozes drops snoozes that ended from the settings. The change is what brings the
-// finding back everywhere: the buddy, the panel and the Doctor recount when settings change.
-func (m *Manager) expireDoctorSnoozes(now time.Time) {
+// endSnoozes drops Doctor snoozes and alert mutes that ended from the settings. The change is what
+// brings them back everywhere: the buddy, the panel and the Doctor recount when settings change.
+func (m *Manager) endSnoozes(now time.Time) {
 	s := m.settings.Get()
+	ended := s.MuteEnded(now)
 	for _, a := range s.DoctorAcks {
-		if !a.Active(now) {
-			if err := m.settings.Update(func(*config.Settings) {}); err != nil { // normalize drops them
-				m.log.Warn("end doctor snoozes", "err", err)
-			}
-			return
-		}
+		ended = ended || !a.Active(now)
+	}
+	if !ended {
+		return
+	}
+	if err := m.settings.Update(func(*config.Settings) {}); err != nil { // normalize drops them
+		m.log.Warn("end snoozes and mutes", "err", err)
 	}
 }
 

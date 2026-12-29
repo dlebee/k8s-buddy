@@ -116,11 +116,11 @@ func TestExpireDoctorSnoozes(t *testing.T) {
 	}
 	changed := 0
 	st.OnChange(func(config.Settings) { changed++ })
-	m.expireDoctorSnoozes(now)
+	m.endSnoozes(now)
 	if changed != 0 {
 		t.Fatal("rewrote settings with nothing to expire")
 	}
-	m.expireDoctorSnoozes(now.Add(2 * time.Hour))
+	m.endSnoozes(now.Add(2 * time.Hour))
 	if changed != 1 {
 		t.Fatal("no settings change when a snooze ended")
 	}

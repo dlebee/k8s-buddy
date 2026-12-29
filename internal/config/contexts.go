@@ -189,6 +189,8 @@ func (s Settings) ContextNames() []string {
 func (s *Settings) ForgetContext(name string) {
 	s.ExcludedContexts = slices.DeleteFunc(s.ExcludedContexts, func(n string) bool { return n == name })
 	s.MutedKeys = slices.DeleteFunc(s.MutedKeys, func(k string) bool { return clusterOf(k) == name })
+	maps.DeleteFunc(s.MutedUntil, func(k string, _ time.Time) bool { return clusterOf(k) == name })
+	maps.DeleteFunc(s.MutedNotes, func(k, _ string) bool { return clusterOf(k) == name })
 	maps.DeleteFunc(s.MutedOOMs, func(k string, _ time.Time) bool { return clusterOf(k) == name })
 	maps.DeleteFunc(s.DoctorAcks, func(_ string, a DoctorAck) bool { return a.Cluster == name })
 	delete(s.ClusterTags, name)
@@ -212,7 +214,20 @@ func (s *Settings) MoveContext(from, to string) {
 	var muted []string
 	for _, k := range s.MutedKeys {
 		if clusterOf(k) == from {
+			old := k
 			k = renameKey(k, from, to)
+			if t, ok := s.MutedUntil[old]; ok {
+				delete(s.MutedUntil, old)
+				if !slices.Contains(s.MutedKeys, k) {
+					s.MutedUntil[k] = t
+				}
+			}
+			if n, ok := s.MutedNotes[old]; ok {
+				delete(s.MutedNotes, old)
+				if !slices.Contains(s.MutedKeys, k) {
+					s.MutedNotes[k] = n
+				}
+			}
 		}
 		if !slices.Contains(muted, k) {
 			muted = append(muted, k)

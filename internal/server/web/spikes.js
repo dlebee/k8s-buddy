@@ -110,7 +110,7 @@ function Spikes({ first, days: firstDays, limits: firstLimits, clusters, monitor
         onPick=${pickRes} />
       <${Seg} id="what" cur=${what} opts=${[['all', 'All'], ['workloads', 'Workloads', count((x) => x.kind !== 'Node')], ['nodes', 'Nodes', count((x) => x.kind === 'Node')]]}
         onPick=${pickWhat} />
-      <label class="toggle"><input type="checkbox" id="sSys" checked=${system} onChange=${(e) => { setSystem(e.target.checked); store('buddy.quotas.system', e.target.checked); }} /> Include system namespaces</label>
+      <label class="toggle"><input type="checkbox" role="switch" id="sSys" checked=${system} onChange=${(e) => { setSystem(e.target.checked); store('buddy.quotas.system', e.target.checked); }} /> Include system namespaces</label>
       <span class="spacer"></span>
       <input class="input" id="sFind" placeholder="Filter…" value=${q} spellcheck=${false} onInput=${(e) => setQ(e.target.value)} />
     </div>
