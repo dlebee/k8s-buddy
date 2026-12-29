@@ -42,6 +42,7 @@ var doctorChecks = []DoctorCheck{
 	{"leftover-pods", "Leftover failed pods", "Evicted or failed pods that were never cleaned up."},
 	{"naked-pods", "Pods without a controller", "Pods not managed by a Deployment, Job, etc. won't come back if their node dies."},
 	{"k8s-eol", "Kubernetes version EOL", "Control plane minor version is past, or close to, upstream end-of-life per endoflife.date."},
+	{"kernel-flaws", "Kernels with known exploited flaws", "Nodes whose kernel has a flaw attackers are known to use (CISA's list), when their Linux distribution has released a fixed one. Judges Ubuntu, and Debian from 13 on; other systems aren't checked."},
 }
 
 type Finding struct {
@@ -228,6 +229,14 @@ func (m *Manager) startDoctor(scheduled bool) bool {
 				clusters = append(clusters, c)
 			}
 		}
+		var kernelErr error
+		if slices.ContainsFunc(clusters, func(c *cluster) bool {
+			return slices.ContainsFunc(listed(c, "nodes", c.nodes), func(n *corev1.Node) bool { return kernelOS(n.Status.NodeInfo) != "" })
+		}) {
+			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+			_, kernelErr = loadKernelFlaws(ctx)
+			cancel()
+		}
 		var wg sync.WaitGroup
 		var mu sync.Mutex
 		var all []Finding
@@ -259,6 +268,9 @@ func (m *Manager) startDoctor(scheduled bool) bool {
 		m.doc.report.FinishedAt = time.Now()
 		// A cluster where a check failed can't tell fixed from not looked at, so it resolves nothing.
 		complete := slices.DeleteFunc(slices.Clone(names), func(n string) bool { return errs[n] != "" })
+		if kernelErr != nil { // says nothing about any cluster's other checks
+			errs["Kernel flaws"] = "couldn't download the lists: " + truncate(kernelErr.Error(), 120)
+		}
 		all, m.doc.report.Resolved = trackFindings(m.doc.done, all, complete, m.doc.report.StartedAt)
 		m.doc.report.Findings = all
 		m.doc.report.Errors = errs
@@ -645,6 +657,12 @@ func (c *cluster) doctor(ctx context.Context) ([]Finding, []string) {
 			add("k8s-eol", sev, "Cluster", "", c.name, title+" · latest patch "+e.LatestPatch,
 				"Providers may support it a little longer — check yours and plan the upgrade.")
 		}
+	}
+	kernelMu.Lock()
+	flaws := kernelData
+	kernelMu.Unlock()
+	for _, p := range kernelProblems(listed(c, "nodes", c.nodes), flaws) {
+		add("kernel-flaws", alert.Warning, "Kernel", "", p.kernel, p.message, kubectl(c.name, "", "get nodes -o wide"))
 	}
 	return out, problems
 }
