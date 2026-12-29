@@ -32,6 +32,10 @@ This is how changes have been made so far. Follow it unless the project owner sa
 - Every change goes through a pull request: branch from `main`, keep it focused, and wait for CI and
   a review before it merges. Only the project owner (dlebee) pushes to `main` directly. Maintainers and
   their agents never do.
+- Work for the next release goes on one branch named `release/<next version>` (for example
+  `release/0.3.17`), created from `main` once the previous version is out. Its single pull request holds
+  everything that's up next, one commit per topic, so the whole version can be tested at once. Add the
+  `full-ci` label when its features are finished.
 - A push to a pull request runs only the quick Linux checks. Before it merges, add the `full-ci` label
   (or run the `ci`, `Update now`, `Windows UI smoke test` and `Linux UI smoke test` workflows by hand on the branch) and wait for the
   macOS and Windows jobs too.
