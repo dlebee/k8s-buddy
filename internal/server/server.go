@@ -163,12 +163,19 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/summary", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.summary()) })
 	mux.HandleFunc("GET /api/alerts", func(w http.ResponseWriter, r *http.Request) {
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-		writeJSON(w, s.store.List(alert.Query{
+		list := s.store.List(alert.Query{
 			Clusters: listParam(r, "cluster"),
 			Scope:    r.URL.Query().Get("scope"),
 			Muted:    r.URL.Query().Get("muted") == "1",
 			Limit:    limit,
-		}))
+		})
+		until := s.settings.Get().MutedUntil
+		for i := range list {
+			if a := &list[i]; a.Muted {
+				a.MutedUntil = until[a.FullKey()]
+			}
+		}
+		writeJSON(w, list)
 	})
 	mux.HandleFunc("POST /api/alerts/{id}/ack", func(w http.ResponseWriter, r *http.Request) {
 		s.store.Ack(r.PathValue("id"))
@@ -184,7 +191,16 @@ func (s *Server) Handler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		if err := s.settings.Update(func(st *config.Settings) { st.MutedKeys = append(st.MutedKeys, a.FullKey()) }); err != nil {
+		var until time.Time // for good, unless days says how long
+		if q := r.URL.Query().Get("days"); q != "" {
+			days, err := strconv.Atoi(q)
+			if err != nil || days < 1 || days > config.MaxMuteDays {
+				http.Error(w, fmt.Sprintf("Mute for 1 to %d days, or for good.", config.MaxMuteDays), http.StatusBadRequest)
+				return
+			}
+			until = time.Now().AddDate(0, 0, days)
+		}
+		if err := s.settings.Update(func(st *config.Settings) { st.Mute(a.FullKey(), until) }); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -590,6 +606,9 @@ func (s *Server) Handler() http.Handler {
 		// pairing and Unpair, and what's remembered about contexts by k8s-buddy itself, not by
 		// saving the Settings page: keep the current ones.
 		if err := s.settings.Update(func(st *config.Settings) {
+			// The page can only unmute. Its list may be older than a mute that has ended since.
+			in.MutedKeys = slices.DeleteFunc(slices.Clone(st.MutedKeys), func(k string) bool { return !slices.Contains(in.MutedKeys, k) })
+			in.MutedUntil = st.MutedUntil
 			in.MutedOOMs = st.MutedOOMs
 			in.DoctorAcks = st.DoctorAcks
 			in.Contexts = st.Contexts

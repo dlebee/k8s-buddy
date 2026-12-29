@@ -36,6 +36,7 @@ async function render() {
 function Item({ a }) {
   const [, redraw] = useState(0);
   const [copied, setCopied] = useState(false);
+  const [muting, setMuting] = useState(false); // choosing for how long
   const isOpen = open.has(a.id);
   const toggle = () => { isOpen ? open.delete(a.id) : open.add(a.id); redraw((n) => n + 1); };
   const act = (name) => async (e) => {
@@ -58,8 +59,9 @@ function Item({ a }) {
         <div class="actions">
           ${a.hint && html`<button data-act="copy" onClick=${act('copy')}>${copied ? 'Copied!' : 'Copy commands'}</button>`}
           ${!a.resolved && html`<button data-act="ack" onClick=${act('ack')}>Snooze</button>`}
-          <button data-act="mute" title="Never show this exact alert again" onClick=${act('mute')}>Mute</button>
+          <button data-act="mute" aria-expanded=${muting} title="Hide this alert for some days, or for good" onClick=${(e) => { e.stopPropagation(); setMuting(!muting); }}>Mute…</button>
         </div>
+        ${muting && html`<div class="actions" style="margin-top:6px">${[1, 7, 30, 90].map((d) => html`<button data-mute=${d} onClick=${act(`mute?days=${d}`)}>${d} day${d > 1 ? 's' : ''}</button>`)}<button data-mute="0" onClick=${act('mute')}>For good</button></div>`}
       </div>
     </div>
   </div>`;

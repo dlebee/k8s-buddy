@@ -51,8 +51,9 @@ type Alert struct {
 	Resolved   bool      `json:"resolved"`
 	ResolvedAt time.Time `json:"resolvedAt,omitzero"`
 	AckedAt    time.Time `json:"ackedAt,omitzero"`
-	Snoozed    bool      `json:"snoozed,omitempty"` // set by List: AckedAt stays after the snooze ends
-	Muted      bool      `json:"muted,omitempty"`   // set by List
+	Snoozed    bool      `json:"snoozed,omitempty"`   // set by List: AckedAt stays after the snooze ends
+	Muted      bool      `json:"muted,omitempty"`     // set by List
+	MutedUntil time.Time `json:"mutedUntil,omitzero"` // set by the API: when the mute ends, zero for good
 }
 
 // FullKey makes keys unique across clusters.

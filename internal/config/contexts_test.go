@@ -109,3 +109,33 @@ func TestCloneCopiesContextsAndTags(t *testing.T) {
 		t.Fatal("changing a copy changed the settings")
 	}
 }
+
+func TestMutesForAPeriod(t *testing.T) {
+	now := time.Now()
+	s := Defaults()
+	s.Mute("shop|k", now.Add(time.Hour))
+	s.Mute("shop|old", now.Add(-time.Minute))
+	s.Mute("shop|good", now.Add(time.Hour))
+	s.Mute("shop|good", time.Time{}) // for good after all
+	if !s.MuteEnded(now) {
+		t.Error("one mute has ended")
+	}
+	s.normalize()
+	if !slices.Equal(s.MutedKeys, []string{"shop|good", "shop|k"}) || len(s.MutedUntil) != 1 || s.MuteEnded(now) {
+		t.Fatalf("after one ended: %v %v", s.MutedKeys, s.MutedUntil)
+	}
+	s.MoveContext("shop", "store")
+	if _, ok := s.MutedUntil["store|k"]; !ok || len(s.MutedUntil) != 1 {
+		t.Fatalf("the end doesn't follow the cluster: %v", s.MutedUntil)
+	}
+	s.Mute("web|k", time.Time{})
+	s.MoveContext("store", "web")
+	if len(s.MutedUntil) != 0 || !slices.Contains(s.MutedKeys, "web|k") {
+		t.Fatalf("the mute the new name already has should win: %v %v", s.MutedKeys, s.MutedUntil)
+	}
+	s.Mute("web|k", now.Add(time.Hour))
+	s.ForgetContext("web")
+	if len(s.MutedKeys) != 0 || len(s.MutedUntil) != 0 {
+		t.Fatalf("left after forgetting: %v %v", s.MutedKeys, s.MutedUntil)
+	}
+}

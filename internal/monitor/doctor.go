@@ -212,7 +212,7 @@ func (m *Manager) doctorLoop(ctx context.Context) {
 			return
 		case <-t.C:
 		}
-		m.expireDoctorSnoozes(time.Now())
+		m.endSnoozes(time.Now())
 		r := m.DoctorReport()
 		if !r.Running && !r.NextAt.IsZero() && !time.Now().Before(r.NextAt) {
 			m.startDoctor(true)

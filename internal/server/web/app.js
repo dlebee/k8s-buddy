@@ -208,19 +208,20 @@ function AlertRow({ a, after = render }) {
   const act = async (e, name) => {
     e.stopPropagation();
     if (name === 'open') return alertDrawer(a);
+    if (name === 'mute') return (await muteAlert(a)) && after();
     try { await post(`/api/alerts/${a.id}/${name}`); } catch (ex) {
       // A muted alert that just ended is gone from the list; anything else is a real failure.
       toast(name === 'unmute' && ex.message.startsWith('404') ? 'It just ended. Unmute it in Settings' : ex.message.replace(/^\d+ /, ''));
       return after();
     }
-    toast({ ack: 'Snoozed', mute: 'Muted — undo with Show muted on the Alerts page', unmute: 'Unmuted' }[name]);
+    toast(name === 'ack' ? 'Snoozed' : 'Unmuted');
     after();
   };
   return html`<div class=${`alert ${a.severity} ${a.resolved ? 'resolved' : ''}`} data-id=${a.id} style="cursor:pointer" onClick=${() => alertDrawer(a)}>
     <div class="stripe"></div>
     <div>
       <div class="meta"><span class=${`pill ${SEV_PILL[a.severity]}`}>${a.severity}</span><b style="color:var(--text)">${a.cluster}</b>${a.namespace && html`<span>${a.namespace}</span>`}
-        ${' '}<span>${a.resolved ? 'resolved ' + ago(a.resolvedAt) + ' ago' : 'seen ' + ago(a.lastSeen) + ' ago'}</span>${a.count > 1 && html`<span>×${a.count}</span>`}${a.snoozed && html`<span class="pill">snoozed</span>`}${a.muted && html`<span class="pill">muted</span>`}</div>
+        ${' '}<span>${a.resolved ? 'resolved ' + ago(a.resolvedAt) + ' ago' : 'seen ' + ago(a.lastSeen) + ' ago'}</span>${a.count > 1 && html`<span>×${a.count}</span>`}${a.snoozed && html`<span class="pill">snoozed</span>`}${a.muted && html`<span class="pill" title=${a.mutedUntil ? `Until ${untilText(a.mutedUntil)}` : 'For good'}>muted${a.mutedUntil && ` · ${timeLeft(new Date(a.mutedUntil))} left`}</span>`}</div>
       <div class="title">${a.title}</div>
       ${a.detail && html`<div class="detail">${a.detail}</div>`}
     </div>
@@ -228,7 +229,7 @@ function AlertRow({ a, after = render }) {
       <button class="btn sm primary" data-act="open" onClick=${(e) => act(e, 'open')}>Open</button>
       ${!a.resolved && !a.snoozed && !a.muted && html`<button class="btn sm" data-act="ack" onClick=${(e) => act(e, 'ack')}>Snooze</button>`}
       ${a.muted ? html`<button class="btn sm" data-act="unmute" title="Show and count this alert again" onClick=${(e) => act(e, 'unmute')}>Unmute</button>`
-        : html`<button class="btn sm" data-act="mute" title="Never show this exact alert again" onClick=${(e) => act(e, 'mute')}>Mute</button>`}
+        : html`<button class="btn sm" data-act="mute" title="Hide this alert for some days, or for good" onClick=${(e) => act(e, 'mute')}>Mute…</button>`}
     </div></div>`;
 }
 
@@ -1231,7 +1232,7 @@ function alertDrawer(a) {
       ${a.kind && html`<dt>Object</dt><dd>${a.kind}${a.name && ' / ' + a.name}</dd>`}
       <dt>First seen</dt><dd>${new Date(a.firstSeen).toLocaleString()} (${ago(a.firstSeen)} ago)</dd>
       <dt>Last seen</dt><dd>${ago(a.lastSeen)} ago${a.count > 1 && ` · ×${a.count}`}</dd>
-      <dt>State</dt><dd>${a.resolved ? 'resolved ' + ago(a.resolvedAt) + ' ago' : a.muted ? 'muted' : a.snoozed ? 'snoozed' : 'open'}</dd>
+      <dt>State</dt><dd>${a.resolved ? 'resolved ' + ago(a.resolvedAt) + ' ago' : a.muted ? (a.mutedUntil ? `muted until ${untilText(a.mutedUntil)}` : 'muted for good') : a.snoozed ? 'snoozed' : 'open'}</dd>
     </dl>
     ${a.detail && html`<pre class="code">${a.detail}</pre>`}
     ${a.source === 'azure' && !a.resolved && html`<p><button class="btn primary" data-azure-login>Sign in to Azure</button></p>`}
@@ -1381,22 +1382,73 @@ async function doctor() {
 // fast) can be ignored for good or snoozed for some days, with a note saying why. It's stored with
 // the app's settings; nothing changes on the cluster.
 const SNOOZE_DAYS = [1, 7, 30, 90];
+const untilText = (t) => new Date(t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+
+// DayPicker: 1, 7, 30, 90 or any number of days, and 0 for good where that is offered (forGood).
+// It tells onPick the number, or null while what is typed isn't 1 to 365.
+function DayPicker({ value, forGood, onPick }) {
+  const [custom, setCustom] = useState('');
+  return html`<div class="ack-days"><div class="seg">${[...SNOOZE_DAYS, ...(forGood ? [0] : [])].map((d) => html`<button type="button" data-days=${d} class=${custom === '' && value === d ? 'on' : ''} onClick=${() => { setCustom(''); onPick(d); }}>${d ? plural(d, 'day') : 'For good'}</button>`)}</div>
+    <input class="input" type="number" min="1" max="365" placeholder="Days" aria-label="Custom number of days" id="ackCustom" value=${custom} style="width:80px"
+      onInput=${(e) => { const v = e.currentTarget.value, n = Number(v); setCustom(v); onPick(v === '' ? 7 : Number.isInteger(n) && n >= 1 && n <= 365 ? n : null); }} /></div>`;
+}
+
+// askForm shows a form over the page and resolves with what it gives done(), false when dismissed.
+function askForm(form, focus) {
+  const prev = document.activeElement;
+  const m = document.createElement('div');
+  m.className = 'ask-modal';
+  document.body.appendChild(m);
+  return new Promise((resolve) => {
+    const done = (v) => { unmount(m); m.remove(); document.removeEventListener('keydown', key, true); prev?.focus?.(); resolve(v); };
+    const key = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(false); } };
+    document.addEventListener('keydown', key, true);
+    mount(m, html`<div class="tag-scrim" onClick=${() => done(false)}></div>${form(done)}`);
+    m.querySelector(focus)?.focus();
+  });
+}
+
+function MuteForm({ a, done }) {
+  const [days, setDays] = useState(7);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const submit = async (e) => {
+    e.preventDefault();
+    if (days === null || busy) return;
+    setBusy(true); setErr('');
+    try { await post(`/api/alerts/${a.id}/mute${days ? `?days=${days}` : ''}`); done(days ? plural(days, 'day') : 'good'); } catch (e2) { setErr(e2.message.replace(/^\d+ /, '')); setBusy(false); }
+  };
+  return html`<form class="tag-box ask-box ack-box" role="dialog" aria-modal="true" aria-labelledby="muteT" onSubmit=${submit}>
+    <div class="tag-head"><b id="muteT">Mute ${a.title}</b>
+      <span class="muted">${days === 0 ? 'Hidden and not counted from now on.' : 'Hidden and not counted for a while. If the problem is still there when the mute ends, it comes back by itself.'} Show muted lists it in the meantime.</span></div>
+    <div class="ack-body"><${DayPicker} value=${days} forGood=${true} onPick=${setDays} />
+      ${days === null && html`<span class="muted" style="color:var(--bad)">Mute for 1 to 365 days.</span>`}
+      ${err && html`<span style="color:var(--bad)">${err}</span>`}</div>
+    <div class="tag-foot"><span class="spacer"></span><button type="button" class="btn sm" onClick=${() => done(false)}>Cancel</button>
+      <button type="submit" class="btn sm primary" id="muteOk" disabled=${days === null || busy}>${days === null ? 'Mute' : days ? `Mute for ${plural(days, 'day')}` : 'Mute for good'}</button></div>
+  </form>`;
+}
+
+// muteAlert asks for how long, and mutes the alert. True when done.
+async function muteAlert(a) {
+  const how = await askForm((done) => html`<${MuteForm} a=${a} done=${done} />`, '#muteOk');
+  if (how) toast(`Muted for ${how}`);
+  return !!how;
+}
 const findingRef = (x) => ({ cluster: x.cluster, check: x.check, kind: x.kind, namespace: x.namespace || '', name: x.name });
 
 function AckForm({ x, snooze, done }) {
   const [days, setDays] = useState(7);
-  const [custom, setCustom] = useState('');
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
-  const n = custom !== '' ? Number(custom) : days;
-  const bad = snooze && !(Number.isInteger(n) && n >= 1 && n <= 365);
+  const bad = snooze && days === null;
   const submit = async (e) => {
     e?.preventDefault();
     if (bad || busy) return;
     setBusy(true); setErr('');
     try {
-      await api('/api/doctor/ack', { method: 'POST', body: JSON.stringify({ ...findingRef(x), note: note.trim(), days: snooze ? n : 0 }) });
+      await api('/api/doctor/ack', { method: 'POST', body: JSON.stringify({ ...findingRef(x), note: note.trim(), days: snooze ? days : 0 }) });
       done(true);
     } catch (e2) { setErr(e2.message.replace(/^\d+ /, '')); setBusy(false); }
   };
@@ -1405,31 +1457,18 @@ function AckForm({ x, snooze, done }) {
       <span class="muted">${snooze ? 'Hidden and not counted for a while. When the snooze ends it comes back by itself, if the checkup still finds it.'
         : 'Hidden and not counted from now on. It is listed under Ignored and snoozed, where you can un-ignore it.'}</span></div>
     <div class="ack-body">
-      ${snooze && html`<div class="ack-days"><span class="muted">For</span><div class="seg">${SNOOZE_DAYS.map((d) => html`<button type="button" data-days=${d} class=${custom === '' && days === d ? 'on' : ''} onClick=${() => { setDays(d); setCustom(''); }}>${plural(d, 'day')}</button>`)}</div>
-        <input class="input" type="number" min="1" max="365" placeholder="Days" aria-label="Custom number of days" id="ackCustom" value=${custom} onInput=${(e) => setCustom(e.currentTarget.value)} style="width:80px" /></div>`}
+      ${snooze && html`<${DayPicker} value=${days} onPick=${setDays} />`}
       <input class="input" id="ackNote" maxlength="500" placeholder="Note (optional), e.g. kept for fast scale-up" value=${note} onInput=${(e) => setNote(e.currentTarget.value)} />
       ${bad && html`<span class="muted" style="color:var(--bad)">Snooze for 1 to 365 days.</span>`}
       ${err && html`<span style="color:var(--bad)">${err}</span>`}
     </div>
     <div class="tag-foot"><span class="spacer"></span><button type="button" class="btn sm" onClick=${() => done(false)}>Cancel</button>
-      <button type="submit" class="btn sm primary" id="ackOk" disabled=${bad || busy}>${snooze ? `Snooze${bad ? '' : ' for ' + plural(n, 'day')}` : 'Ignore'}</button></div>
+      <button type="submit" class="btn sm primary" id="ackOk" disabled=${bad || busy}>${snooze ? `Snooze${bad ? '' : ' for ' + plural(days, 'day')}` : 'Ignore'}</button></div>
   </form>`;
 }
 
 // ackFinding asks for a note (and how long, to snooze) and acknowledges the finding. True when done.
-function ackFinding(x, snooze) {
-  const prev = document.activeElement;
-  const m = document.createElement('div');
-  m.className = 'ask-modal';
-  document.body.appendChild(m);
-  return new Promise((resolve) => {
-    const done = (ok) => { unmount(m); m.remove(); document.removeEventListener('keydown', key, true); prev?.focus?.(); resolve(ok); };
-    const key = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(false); } };
-    document.addEventListener('keydown', key, true);
-    mount(m, html`<div class="tag-scrim" onClick=${() => done(false)}></div><${AckForm} x=${x} snooze=${snooze} done=${done} />`);
-    m.querySelector('#ackNote')?.focus();
-  });
-}
+const ackFinding = (x, snooze) => askForm((done) => html`<${AckForm} x=${x} snooze=${snooze} done=${done} />`, '#ackNote');
 
 async function ackAndRefresh(x, snooze) {
   if (!(await ackFinding(x, snooze))) return false;
@@ -1457,7 +1496,7 @@ function timeLeft(t) {
 // ackLine: "Ignored by Sam 3d ago · kept for fast scale-up" or "Snoozed … · back Mar 4, 10:00 AM (in 3 days)".
 function ackLine(a) {
   const until = a.until && new Date(a.until);
-  return html`${until ? 'Snoozed' : 'Ignored'}${a.by && ` by ${a.by}`} ${ago(a.at)} ago${until && html` · back <b>${until.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</b> (in ${timeLeft(until)})`}${a.note && html` · <i>${a.note}</i>`}`;
+  return html`${until ? 'Snoozed' : 'Ignored'}${a.by && ` by ${a.by}`} ${ago(a.at)} ago${until && html` · back <b>${untilText(until)}</b> (in ${timeLeft(until)})`}${a.note && html` · <i>${a.note}</i>`}`;
 }
 
 const DOCTOR_ORDERS = [['check', 'By check'], ['newest', 'Newest first'], ['oldest', 'Oldest first']];
@@ -1795,8 +1834,8 @@ function Settings({ s, ov, startTab }) {
           <div class="muted" style="font-size:12px;margin:2px 0 0 24px">Simulates removing worker nodes from clusters you pick by tag, moving their replicas onto other nodes within requests, limits, taints and disk-attach limits. Read-only: it never changes a cluster.</div></div>`)}
       ${row('clusters', 'Ignored namespaces', html`One per line. Globs work, e.g. <code>preview-*</code>.`, html`
         <textarea class="input" id="ignoredNamespaces" placeholder="kube-system" value=${form.ignoredNamespaces} onInput=${field('ignoredNamespaces')}></textarea>`)}
-      ${row('alerts', 'Muted alerts', 'Alerts you chose to never see again.', html`
-        <div id="muted">${form.muted.length ? form.muted.map((k) => html`<div key=${k} style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><code style="flex:1;word-break:break-all">${k}</code><button class="btn sm" data-unmute=${k} onClick=${() => set((f) => ({ muted: f.muted.filter((x) => x !== k) }))}>Unmute</button></div>`) : html`<span class="muted">None</span>`}</div>`)}
+      ${row('alerts', 'Muted alerts', 'Alerts you muted, for some days or for good.', html`
+        <div id="muted">${form.muted.length ? form.muted.map((k) => html`<div key=${k} style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><code style="flex:1;word-break:break-all">${k}</code><span class="muted" style="white-space:nowrap;font-size:12px">${s.mutedUntil?.[k] ? `until ${untilText(s.mutedUntil[k])}` : 'for good'}</span><button class="btn sm" data-unmute=${k} onClick=${() => set((f) => ({ muted: f.muted.filter((x) => x !== k) }))}>Unmute</button></div>`) : html`<span class="muted">None</span>`}</div>`)}
     </div>
     <div class="save-bar"><span class="muted" id="dirty">${dirty ? 'Unsaved changes' : ''}</span><button class="btn primary" id="save" disabled=${dead} onClick=${() => save()}>Save changes</button></div>`;
 }
