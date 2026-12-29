@@ -3,6 +3,7 @@
 // line between the two nodes says which workloads moved, until a while after they are ready.
 // On the left are the ways in from outside, of two kinds: an ingress controller or gateway leads to its
 // ingresses and through them to pods; a load balancer or node port leads straight to pods. Sparks show where a request could go; no traffic is measured.
+import { cssZoom } from '/static/common.js';
 import { html, useRef, useEffect, useState } from '/static/ui.js';
 
 // Its own colors: the sky is dark in the light theme too.
@@ -10,18 +11,22 @@ const PHASE = {
   idle: ['#8b9bb8', ''], waiting: ['#8b9bb8', 'old version'], draining: ['#ffab4a', 'draining'], drained: ['#6f86b8', 'emptied'], replacing: ['#ffab4a', 'being replaced'],
   down: ['#ff6b6b', 'not ready'], joining: ['#5cc8ff', 'joining'], done: ['#4be39a', 'upgraded'],
 };
-const POD = { ready: '#dfe9ff', starting: '#ffd34d', pending: '#ff7d7d', leaving: '#ff9a3c' };
+const POD = { ready: '#dfe9ff', starting: '#ffd34d', pending: '#ff7d7d', leaving: '#ff9a3c', failing: '#ff4d4d' };
 const FLY = 3200, FADE = 900, LEFT = 4000, GROW = 1200;
 const LANE = { ready: '#4be39a', starting: '#ffd34d', pending: '#ff7d7d' }, RECENT = 60000, LINGER = 15 * 60000, MAX_LANES = 10;
-const VIA = '#c3a6ff', SPARK = '#7fe3ff', BROKEN = '#ff6b6b', OFF = '#64708a', SPEED = 330;
+const VIA = '#c3a6ff', LB = '#7fe3ff', BROKEN = '#ff6b6b', OFF = '#64708a';
 const DOOR = { controller: 'Ingress controller', gateway: 'Gateway', lb: 'Load balancer', nodeport: 'Node port' };
-const TAU = Math.PI * 2, MAX_ZOOM = 4, HEAD = 40, TILE_W = 900, TILE_H = 560;
+const TAU = Math.PI * 2, MAX_ZOOM = 4, OUT_ZOOM = 0.25, HEAD = 40, TILE_W = 900, TILE_H = 560;
 const HUES = ['#4b6bff', '#a04bff', '#1fb5a8', '#e0568f', '#d08a3a', '#4aa3ff'];
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
 // short cuts the middle out of a name: names in a cluster often start the same and differ at the end.
 const short = (s, n) => (s.length <= n ? s : s.slice(0, Math.ceil((n - 1) * 0.4)) + '…' + s.slice(-Math.floor((n - 1) * 0.6)));
 // tail keeps the end of a node's name: that is where nodes of a pool differ.
 const tail = (name, n) => { if (name.length <= n) return name; const last = name.slice(name.lastIndexOf('-') + 1); return last.length <= n && last.length > 3 ? last : '…' + name.slice(1 - n); };
+// address is what a load balancer is reached by: its DNS name if it has one, else its IP.
+const address = (t) => (t.dns || [])[0] || t.addresses[0] || '';
+// share is how many requests failed, as text.
+const share = ({ requests: n, errors: e }) => (!n ? 'no requests' : !e ? 'no errors' : `${e / n < 0.001 ? '<0.1' : ((100 * e) / n).toFixed(e / n < 0.1 ? 1 : 0)}% errors`);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 const PITCH = 24, CHIP = 165, LABEL = 26; // a row of pods, the least width of a pod with its name, the room for a node's name
@@ -58,7 +63,7 @@ class Sky {
     this.space = space; this.g = space.g; this.name = name; this.still = space.still;
     this.nodes = new Map(); this.dots = new Map(); this.w = 0; this.h = 0;
     this.mid = { x: 0, y: 0, w: 200, h: 40, k: 1, pc: 1, slots: [] };
-    this.doors = []; this.pills = []; this.sparks = []; this.bursts = []; this.band = 0;
+    this.doors = []; this.pills = []; this.logs = new Map(); this.band = 0;
   }
 
   place(jump) {
@@ -109,6 +114,10 @@ class Sky {
     this.traffic(d.traffic || []);
     this.routes(d.moves);
 
+    if (this.crowded) { // what left goes when it is drawn, and now nothing is
+      for (const [id, dot] of this.dots) if (dot.gone && now - dot.gone > LEFT) { this.free(dot); this.dots.delete(id); }
+      for (const [name, c] of this.nodes) if (c.dying && now - c.dying > LEFT) this.nodes.delete(name);
+    }
     const pods = new Map((d.pods || []).map((p) => [p.id, p]));
     const from = new Map(d.moves.filter((m) => m.newId).map((m) => [m.newId, m]));
     const free = (dot) => { const s = dot.home.slots; if (s[dot.slot] === dot) s[dot.slot] = undefined; while (s.length && !s[s.length - 1]) s.pop(); };
@@ -124,7 +133,7 @@ class Sky {
     for (const p of pods.values()) {
       const dot = this.dots.get(p.id);
       if (!dot) { fresh.push(p); continue; }
-      const moved = dot.p.node !== p.node;
+      const moved = dot.p.node !== p.node || (p.node && this.nodes.get(p.node) !== dot.home); // or its node came back as a new one
       const [x, y] = [dot.x, dot.y];
       if (moved) free(dot);
       dot.p = p; dot.gone = 0;
@@ -205,15 +214,17 @@ class Sky {
   arrange(wide) {
     const ways = this.ways || [], bad = (t) => (t.problem || (t.services === undefined && t.total && !t.pods.length) ? 0 : 1);
     const some = (l, n, of) => { const keep = new Set([...l].sort((a, b) => bad(of(a)) - bad(of(b))).slice(0, n)); return l.filter((x) => keep.has(x)); };
-    this.band = ways.length ? clamp(wide * 0.36, 210, 430) : 0;
+    this.band = ways.length ? clamp(wide * 0.38, 210, 480) : 0;
     const via = ways.filter((o) => o.via), direct = ways.filter((o) => !o.via), W = this.band, top = 30, bottom = this.h - 12;
-    const high = 27, tallest = Math.max(1, Math.floor(((bottom - top) * (via.length ? 0.5 : 1) - 44) / high));
-    const cols = direct.length > tallest && W >= 260 ? 2 : 1, all = Math.ceil(direct.length / cols);
+    // Load balancers take two lines each, with the address on top, as long as they all fit.
+    const fit = (h) => Math.max(1, Math.floor(((bottom - top) * (via.length ? 0.5 : 1) - 44) / h)), two = W >= 260 ? 2 : 1;
+    const high = direct.length <= fit(40) * two ? 40 : 27, tallest = fit(high);
+    const cols = direct.length > tallest ? two : 1, all = Math.ceil(direct.length / cols);
     const rows = Math.min(all, tallest);
     this.chips = some(direct, rows * cols, (o) => o.t);
     this.chipsMore = direct.length - this.chips.length;
     const lbTop = direct.length ? bottom - rows * high - 22 : bottom, cw = (W - 24 - (cols - 1) * 8) / cols;
-    this.chips.forEach((o, i) => Object.assign(o, { x: 14 + (i % cols) * (cw + 8) + cw / 2, y: (via.length ? lbTop : top) + 22 + Math.floor(i / cols) * high + 11, w: cw, h: 22 }));
+    this.chips.forEach((o, i) => Object.assign(o, { x: 14 + (i % cols) * (cw + 8) + cw / 2, y: (via.length ? lbTop : top) + 22 + Math.floor(i / cols) * high + (high - 5) / 2, w: cw, h: high - 5 }));
     this.lbTop = via.length ? lbTop : top;
     // Each controller gets its share of the rows, and stands in the middle of its ingresses.
     const room = Math.max(1, Math.floor((lbTop - top - 34) / 40));
@@ -225,36 +236,29 @@ class Sky {
       if (k < 0) break;
       give[k]++;
     }
-    const used = give.reduce((a, b) => a + b, 0), step = Math.min(58, (lbTop - top - 34) / Math.max(1, used)), x1 = 14 + W * 0.17, x2 = W * 0.72;
+    const used = give.reduce((a, b) => a + b, 0), step = Math.min(58, (lbTop - top - 34) / Math.max(1, used)), x1 = 14 + W * 0.14, x2 = W * 0.69;
     let y = top + 22;
     this.ctrls.forEach((o, i) => {
-      Object.assign(o, { x: x1, y: y + (give[i] * step) / 2, w: W * 0.34, h: 48 });
-      some(o.t.services, give[i], (s) => s).forEach((s, k) => this.pills.push({ s, door: o, key: o.key + '>' + s.namespace + '/' + s.name, x: x2, y: y + (k + 0.5) * step, w: W * 0.5, h: 34 }));
+      Object.assign(o, { x: x1, y: y + (give[i] * step) / 2, w: W * 0.28, h: give[i] * step >= 72 ? 64 : 48 });
+      some(o.t.services, give[i], (s) => s).forEach((s, k) => this.pills.push({ s, door: o, key: o.key + '>' + s.namespace + '/' + s.name, x: x2, y: y + (k + 0.5) * step, w: W * 0.6, h: 34 }));
       this.pillsMore += Math.max(0, o.t.services.length - give[i]);
       y += give[i] * step;
     });
     this.doors = [...this.ctrls, ...this.chips];
   }
 
-  // spark sends one from outside along a way in, to where a request could end up.
-  spark(door, now) {
-    const any = (l) => l[Math.floor(Math.random() * l.length)], pod = (id) => () => { const p = this.dots.get(id); return p && !p.gone && p.x !== undefined ? { x: p.x - p.w / 2, y: p.y } : null; };
-    const at = (list, key, side) => () => { const o = this[list].find((v) => v.key === key); return o ? { x: o.x + (side * o.w) / 2, y: o.y } : null; };
-    const { t, key } = door, path = [() => ({ x: -6, y: door.y }), at('doors', key, -1)];
-    let fails = !!t.problem;
-    if (!fails && door.via) {
-      const p = any(this.pills.filter((o) => o.door.key === key && o.s.total));
-      if (!p) return;
-      path[1] = at('doors', key, 1); path.push(at('pills', p.key, -1));
-      if (p.s.pods.length) path.push(pod(any(p.s.pods))); else fails = true;
-    } else if (!fails) { if (t.pods.length) path.push(pod(any(t.pods))); else return; }
-    this.sparks.push({ path, leg: 0, at: now, fails, color: door.via ? VIA : SPARK });
-  }
-
   box(o, color, fill, round) {
     const { g } = this;
     g.fillStyle = fill; g.strokeStyle = color; g.lineWidth = o === this.over ? 2.5 : 1.3;
     g.beginPath(); g.roundRect(o.x - o.w / 2, o.y - o.h / 2, o.w, o.h, round); g.fill(); g.stroke();
+  }
+  // host writes a DNS name or IP. Names differ at the start, so a long one loses its end.
+  host(s, x, y, color, size, room) {
+    const { g } = this;
+    g.font = `600 ${size}px system-ui, sans-serif`;
+    let n = s.length;
+    while (n > 3 && g.measureText(n < s.length ? s.slice(0, n) + '…' : s).width > room) n--;
+    this.text(n < s.length ? s.slice(0, n) + '…' : s, x, y, color, size, room + 1);
   }
   text(s, x, y, color, size, room, align = 'left') { // cut to the room there is
     const { g } = this;
@@ -276,17 +280,23 @@ class Sky {
     g.globalAlpha = 1;
   }
 
+  // hits is what the access log says about a controller, or about a service behind it.
+  hits(o) {
+    if (!o.door) return this.logs.get(o.t.namespace + '/' + o.t.name);
+    const log = this.logs.get(o.door.t.namespace + '/' + o.door.t.name);
+    return log && log.services[o.s.namespace + '/' + o.s.name];
+  }
   outside() {
     const { g, band: W } = this;
     if (!this.doors.length) return;
-    for (const o of this.chips) this.toNodes(o, o.t.pods, SPARK);
+    for (const o of this.chips) this.toNodes(o, o.t.pods, LB);
     for (const o of this.pills) if (!o.door.t.problem) this.toNodes(o, o.s.pods, VIA);
     const more = (n) => (n ? ` · +${n} more` : '');
     if (this.ctrls.length) {
-      this.text('Ingress controllers', 14, 20, VIA, 13, W * 0.42);
-      this.text(`Ingresses${more(this.pillsMore)}`, W * 0.47, 20, VIA, 13, W * 0.5);
+      this.text('Ingress controllers', 14, 20, VIA, 13, W * 0.37);
+      this.text(`Ingresses${more(this.pillsMore)}`, W * 0.4, 20, VIA, 13, W * 0.58);
     }
-    if (this.chips.length) this.text(`Load balancers, straight to pods${more(this.chipsMore)}`, 14, this.lbTop + 6, SPARK, 13, W - 20);
+    if (this.chips.length) this.text(`Load balancers, straight to pods${more(this.chipsMore)}`, 14, this.lbTop + 6, LB, 13, W - 20);
     for (const o of this.pills) {
       const { s, door: c } = o, off = !s.total, fail = c.t.problem || (!off && !s.pods.length), color = fail ? BROKEN : off ? OFF : VIA;
       const lit = this.over === o || this.over === c, x1 = c.x + c.w / 2, x2 = o.x - o.w / 2, m = (x1 + x2) / 2;
@@ -295,64 +305,46 @@ class Sky {
       g.beginPath(); g.moveTo(x1, c.y); g.bezierCurveTo(m, c.y, m, o.y, x2, o.y); g.stroke(); g.setLineDash([]); g.globalAlpha = 1;
     }
     for (const o of this.pills) {
-      const { s } = o, off = !s.total, fail = !off && !s.pods.length, left = o.x - o.w / 2 + 9;
-      this.box(o, fail ? BROKEN : off ? OFF : VIA, fail ? '#331522' : '#1a1838', 17);
-      this.text((s.ingresses[0] || s.name) + (s.ingresses.length > 1 ? ` +${s.ingresses.length - 1}` : ''), left, o.y - 7, '#f1f5ff', 12.5, o.w - 18);
-      this.text(s.missing ? 'its service is missing' : off ? 'no pods' : fail ? 'no ready pod' : `${s.pods.length}/${s.total} ready${o.w > 190 ? ` · ${s.hosts[0] || s.name}` : ''}`, left, o.y + 8, fail ? '#ffb3b3' : '#b9b3e0', 11, o.w - 18);
+      const { s } = o, off = !s.total, fail = !off && !s.pods.length, left = o.x - o.w / 2 + 9, hits = this.hits(o), errs = !!hits && hits.errors > 0;
+      this.box(o, fail || errs ? BROKEN : off ? OFF : VIA, fail || errs ? '#331522' : '#1a1838', 17);
+      // The URL is what people know it by; its ingress's name goes behind the state.
+      const [url] = s.urls, name = (s.ingresses[0] || s.name) + (s.ingresses.length > 1 ? ` +${s.ingresses.length - 1}` : ''), also = s.urls.length > 1 ? ` +${s.urls.length - 1}` : '';
+      g.font = '600 12.5px system-ui, sans-serif';
+      const aw = also ? g.measureText(also).width : 0;
+      this.text(url ? url.replace(/^https?:\/\//, '') : name, left, o.y - 7, '#f1f5ff', 12.5, o.w - 18 - aw);
+      if (aw) this.text(also, o.x + o.w / 2 - 9, o.y - 7, '#b9b3e0', 12.5, aw + 4, 'right');
+      this.text(s.missing ? 'its service is missing' : off ? 'no pods' : fail ? 'no ready pod' : `${s.pods.length}/${s.total} ready${errs ? ` · ${share(hits)}` : ''}${url ? ` · ${name}` : ''}`, left, o.y + 8, fail || errs ? '#ffb3b3' : '#b9b3e0', 11, o.w - 18);
     }
     for (const o of this.ctrls) {
-      const { t } = o, left = o.x - o.w / 2 + 9;
+      const { t } = o, left = o.x - o.w / 2 + 9, log = this.hits(o), errs = !!log && log.recent.errors > 0;
       this.way(o, t.problem ? BROKEN : VIA);
-      this.box(o, t.problem ? BROKEN : VIA, t.problem ? '#331522' : '#33275f', 9);
-      this.text(t.name, left, o.y - 9, '#fff', 13.5, o.w - 16);
-      this.text(t.problem ? 'nothing gets in' : t.total ? `${t.ready}/${t.total} ready` : DOOR[t.kind], left, o.y + 10, t.problem ? '#ffb3b3' : '#d8c9ff', 12, o.w - 16);
+      this.box(o, t.problem || errs ? BROKEN : VIA, t.problem ? '#331522' : '#33275f', 9);
+      // With room for it, a third line has its error rate, or where it answers when there is no rate.
+      const rate = log && !t.problem ? (log.readable ? share(log.recent) : log.problem ? "can't read logs" : 'no access log') : '', at = address(t), low = o.h > 50 && (rate || at) ? 7 : 0;
+      if (low && rate) this.text(rate, left, o.y + 19, errs ? '#ff8f8f' : log.readable ? '#8fe3bb' : '#b9b3e0', 11.5, o.w - 16);
+      else if (low) this.host(at, left, o.y + 19, '#b9b3e0', 11, o.w - 16);
+      this.text(t.name, left, o.y - 9 - low, '#fff', 13.5, o.w - 16);
+      this.text(t.problem ? 'nothing gets in' : t.total ? (rate && !low && errs ? `${t.ready}/${t.total} · ${rate}` : `${t.ready}/${t.total} ready`) : DOOR[t.kind], left, o.y + 10 - low, t.problem || (errs && !low) ? '#ffb3b3' : '#d8c9ff', 12, o.w - 16);
     }
     for (const o of this.chips) {
       const { t } = o, left = o.x - o.w / 2, n = t.problem ? '×' : `${t.ready}/${t.total}`;
-      if (left < 20) this.way(o, t.problem ? BROKEN : SPARK);
+      if (left < 20) this.way(o, t.problem ? BROKEN : LB);
       this.box(o, t.problem ? BROKEN : '#4f86a8', t.problem ? '#331522' : '#0f2136', 5);
-      this.text(t.name, left + 7, o.y + 0.5, t.problem ? '#ffd0d0' : '#e6f6ff', 12, o.w - 46);
-      this.text(n, left + o.w - 7, o.y + 0.5, t.problem ? BROKEN : SPARK, 12, 34, 'right');
+      const at = address(t), bright = t.problem ? '#ffd0d0' : '#e6f6ff', dim = t.problem ? '#d99a9a' : '#8fb4cc', room = o.w - 50;
+      if (!at) this.text(t.name, left + 7, o.y + 0.5, bright, 12, room);
+      else if (o.h > 30) { this.host(at, left + 8, o.y - 7.5, bright, 12.5, room); this.text(t.name, left + 8, o.y + 8, dim, 11, room); }
+      else { // one line: the name gets what the address leaves
+        g.font = '600 12px system-ui, sans-serif';
+        const aw = Math.min(g.measureText(at).width, room * 0.62);
+        this.host(at, left + 7, o.y + 0.5, bright, 12, aw + 1);
+        if (room - aw > 40) this.text(t.name, left + 15 + aw, o.y + 0.5, dim, 11, room - aw - 10);
+      }
+      this.text(n, left + o.w - 7, o.y + 0.5, t.problem ? BROKEN : LB, 12, 34, 'right');
     }
   }
   way(o, color) {
     const { g } = this;
     g.strokeStyle = color; g.lineWidth = 1.6; g.beginPath(); g.moveTo(0, o.y); g.lineTo(o.x - o.w / 2, o.y); g.stroke();
-  }
-
-  fire(now) {
-    const { g } = this;
-    if (this.still || !this.doors.length) return;
-    if (this.sparks.length < 60 && now - (this.shot || 0) > clamp(520 / this.doors.length, 110, 520)) {
-      this.shot = now; this.turn = ((this.turn || 0) + 1) % this.doors.length;
-      this.spark(this.doors[this.turn], now);
-    }
-    this.sparks = this.sparks.filter((s) => {
-      const a = s.path[s.leg](), b = s.path[s.leg + 1]();
-      if (!a || !b) return false; // the pod went away meanwhile
-      const len = Math.hypot(b.x - a.x, b.y - a.y), t = (now - s.at) / Math.max(120, (1000 * len) / SPEED);
-      if (t >= 1) {
-        s.leg++; s.at = now;
-        if (s.leg < s.path.length - 1) return true;
-        this.bursts.push({ x: b.x, y: b.y, at: now, bad: s.fails, color: s.color });
-        return false;
-      }
-      const lift = s.leg === s.path.length - 2 ? Math.min(40, len * 0.08) : 0;
-      for (let k = 0; k < 6; k++) {
-        const v = clamp(t - k * 0.02, 0, 1);
-        g.globalAlpha = 0.9 - k * 0.15; g.fillStyle = s.fails && s.leg === s.path.length - 2 ? BROKEN : s.color;
-        g.beginPath(); g.arc(a.x + (b.x - a.x) * v, a.y + (b.y - a.y) * v - lift * 4 * v * (1 - v), 2.1 - k * 0.25, 0, TAU); g.fill();
-      }
-      return true;
-    });
-    this.bursts = this.bursts.filter((b) => {
-      const t = (now - b.at) / (b.bad ? 700 : 450);
-      if (t >= 1) return false;
-      g.globalAlpha = (1 - t) * 0.8; g.strokeStyle = b.bad ? BROKEN : b.color; g.lineWidth = 1.5;
-      g.beginPath(); g.arc(b.x, b.y, 3 + t * (b.bad ? 17 : 8), 0, TAU); g.stroke();
-      return true;
-    });
-    g.globalAlpha = 1;
   }
 
   // paint draws the cluster and returns the texts to put on top of everything.
@@ -372,7 +364,6 @@ class Sky {
     this.middle(now);
     for (const [name, c] of this.nodes) this.node(name, c, now);
     const list = this.drawLanes(now);
-    this.fire(now);
     for (const [id, d] of this.dots) if (!d.fly) this.dot(id, d, now); // the ones on their way go over the others
     for (const d of this.dots.values()) if (d.fly) this.dot(d.p.id, d, now, true);
     return list;
@@ -413,8 +404,8 @@ class Sky {
       g.lineWidth = 1; path(3 + (busy ? 3 * beat : 0)); g.stroke();
     }
     g.globalAlpha = alpha;
-    const count = (st) => c.slots.filter((o) => o && (o.gone ? st === 'leaving' : o.p.state === st)).length, going = count('leaving'), coming = count('starting');
-    const tag = [c.d.surge ? 'surge node' : c.fresh && 'new', word, going && `${going} leaving`, coming && `${coming} starting`].filter(Boolean).join(' · ');
+    const count = (st) => c.slots.filter((o) => o && (o.gone ? st === 'leaving' : o.p.state === st)).length, going = count('leaving'), coming = count('starting'), bad = count('failing');
+    const tag = [c.d.surge ? 'surge node' : c.fresh && 'new', word, bad && `${bad} failing`, going && `${going} leaving`, coming && `${coming} starting`].filter(Boolean).join(' · ');
     g.font = '600 13px system-ui, sans-serif';
     const tw = tag ? g.measureText(tag).width + 10 : 0;
     let text = name;
@@ -461,21 +452,21 @@ class Sky {
     Object.assign(d, { x, y, w, h });
     const left = x - w / 2, over = d === this.over, front = this.front && this.front.has(id), size = 12 * k;
     // On a node being drained, the ready pods still have to go: an orange edge.
-    const due = state === 'ready' && d.home.d && d.home.d.phase === 'draining', pulse = this.still || state === 'ready' ? 1 : 0.65 + 0.35 * Math.sin(now / 320);
-    g.globalAlpha = alpha; g.fillStyle = { starting: '#40360f', leaving: '#47280c', pending: '#4a1a22' }[state] || (front ? '#2c2354' : flying ? '#2a3052' : '#141b38'); // purple: it lets traffic in
+    const due = state === 'ready' && d.home.d && d.home.d.phase === 'draining', pulse = this.still || state === 'ready' || state === 'failing' ? 1 : 0.65 + 0.35 * Math.sin(now / 320);
+    g.globalAlpha = alpha; g.fillStyle = { starting: '#40360f', leaving: '#47280c', pending: '#4a1a22', failing: '#5c1220' }[state] || (front ? '#2c2354' : flying ? '#2a3052' : '#141b38'); // purple: it lets traffic in
     g.strokeStyle = over ? '#fff' : state !== 'ready' ? color : due ? '#b8752f' : front ? VIA : '#46558a'; g.lineWidth = over || flying ? 2 : state === 'ready' ? 1 : 1.6;
     if (state === 'leaving') g.setLineDash([5, 4]);
     g.beginPath(); g.roundRect(left, y - h / 2, w, h, 5 * k); g.fill(); g.stroke(); g.setLineDash([]);
     g.globalAlpha = alpha * pulse; g.fillStyle = state === 'ready' ? LANE.ready : color; g.beginPath(); g.arc(left + 9 * k, y, 3.2 * k, 0, TAU); g.fill();
     g.globalAlpha = alpha;
     if (size * this.space.z > 4) {
-      const all = w - 21 * k, key = [d.p.name, state, Math.round(all), k.toFixed(2)].join('|');
+      const all = w - 21 * k, key = [d.p.name, state, d.p.reason, Math.round(all), k.toFixed(2)].join('|');
       g.font = `600 ${size}px system-ui, sans-serif`; g.textAlign = 'left'; g.textBaseline = 'middle';
       if (d.key !== key) { // measured once, not on every frame
         const { name, workload } = d.p, wide = (t) => g.measureText(t).width;
         const what = !workload || !name.startsWith(workload + '-') || /^\d+$/.test(name.slice(workload.length + 1)) ? name : workload; // db-0 keeps its number
-        const word = state === 'leaving' || state === 'starting' ? state : '', ww = word && wide(word) + 8 * k;
-        d.word = ww && wide(what) + ww <= all ? word : ''; // the color says it too: the name goes first
+        const word = state === 'leaving' || state === 'starting' ? state : state === 'failing' ? (d.p.reason === 'CrashLoopBackOff' ? 'crash loop' : 'failing') : '', ww = word && wide(word) + 8 * k;
+        d.word = ww && (wide(what) + ww <= all || (state === 'failing' && ww < all * 0.6)) ? word : ''; // the color says it too: the name goes first
         d.key = key; d.text = what;
         const room = all - (d.word ? ww : 0);
         for (let n = what.length; n > 4 && wide(d.text) > room; n--) d.text = short(what, n - 1);
@@ -492,6 +483,7 @@ class Sky {
   // hit is the pod or node under a point.
   hit(x, y) {
     if (y < 0 && y > -HEAD && x > 0 && x < this.headW) return { head: this.name };
+    if (this.crowded) return null; // nothing else is drawn
     for (const o of [...this.doors, ...(this.pills || [])]) if (Math.abs(o.x - x) <= o.w / 2 && Math.abs(o.y - y) <= o.h / 2) return o;
     const on = (o) => o.x !== undefined && Math.abs(o.x - x) <= o.w / 2 && Math.abs(o.y - y) <= o.h / 2;
     for (const d of this.dots.values()) if (on(d)) return d;
@@ -548,15 +540,16 @@ class Space {
     this.skies = new Map(names.map((n) => [n, this.skies.get(n) || new Sky(this, n)]));
     this.arrange();
   }
-  update(name, d, say) {
+  update(name, d, say, failed) {
     const sky = this.skies.get(name);
     if (!sky) return;
     sky.say = say;
-    if (!d || !d.pods) return;
+    sky.known = sky.known || !!d || failed;
+    if (!d || d.status !== 'ok') { if (this.restore) this.arrange(); return; }
     const before = sky.need, first = !sky.ready;
     sky.need = Math.max(before || 0, tall(d)); // never less: boxes would jump
     this.steady(() => sky.update(d));
-    if (sky.need !== before) this.arrange(first);
+    if (sky.need !== before || this.restore) this.arrange(first);
   }
 
   // steady keeps the node nearest to the middle of a pinned view in its place when the others make room.
@@ -585,23 +578,24 @@ class Space {
     }));
     this.base = t.k;
     if (!this.pinned) { this.tz = t.k; this.tvx = this.tvy = 0; }
-    this.tz = clamp(this.tz, t.k, MAX_ZOOM);
-    if (this.restore) {
+    this.tz = clamp(this.tz, t.k * OUT_ZOOM, MAX_ZOOM);
+    if (this.restore && [...this.skies.values()].every((s) => s.known)) { // their sizes decide what 100% is
       const v = this.restore;
-      this.restore = null; this.pinned = jump = true; this.tz = clamp(v.z * t.k, t.k, MAX_ZOOM);
+      this.restore = null; this.pinned = jump = true; this.tz = clamp(v.z * t.k, t.k * OUT_ZOOM, MAX_ZOOM);
       this.tvx = this.w / 2 - (v.cx * this.w * this.tz) / t.k; this.tvy = this.h / 2 - (v.cy * this.h * this.tz) / t.k;
     }
     if (jump) { this.z = this.tz; this.vx = this.tvx; this.vy = this.tvy; }
   }
 
-  view() { const z = this.tz / this.base; return { z, max: this.tz >= MAX_ZOOM, pinned: this.pinned, cx: (this.w / 2 - this.tvx) / z / this.w, cy: (this.h / 2 - this.tvy) / z / this.h }; }
+  view() { const z = this.tz / this.base; return { z, max: this.tz >= MAX_ZOOM, min: z <= OUT_ZOOM * 1.001, pinned: this.pinned, cx: (this.w / 2 - this.tvx) / z / this.w, cy: (this.h / 2 - this.tvy) / z / this.h }; }
   hold() { // never lose sight of it all
     const { w, h } = this, z = this.tz / this.base;
-    this.tvx = clamp(this.tvx, w * (0.7 - z), w * 0.3); this.tvy = clamp(this.tvy, h * (0.7 - z), h * 0.3);
-    this.pinned = true; this.onView();
+    const q = 0.7 * Math.min(1, z); // so much of it stays in sight
+    this.tvx = clamp(this.tvx, w * (q - z), w * (1 - q)); this.tvy = clamp(this.tvy, h * (q - z), h * (1 - q));
+    this.pinned = true; this.restore = null; this.onView();
   }
   zoom(f, x = (this.w - this.side) / 2, y = this.h / 2) {
-    const z = clamp(this.tz * f, this.base, MAX_ZOOM);
+    const z = clamp(this.tz * f, this.base * OUT_ZOOM, MAX_ZOOM);
     f = z / this.tz;
     this.tvx = x - (x - this.tvx) * f; this.tvy = y - (y - this.tvy) * f; this.tz = z;
     this.hold();
@@ -617,10 +611,10 @@ class Space {
     if (!s || !this.w || this.skies.size < 2) return;
     this.tz = clamp(Math.min(w / s.w, this.h / (s.h + HEAD)), this.base, MAX_ZOOM);
     this.tvx = w / 2 - (s.tox + s.w / 2) * this.tz; this.tvy = this.h / 2 - (s.toy - HEAD / 2 + s.h / 2) * this.tz;
-    this.pinned = true; this.onView();
+    this.pinned = true; this.restore = null; this.onView();
   }
-  pin() { this.pinned = true; this.onView(); }
-  reset() { this.tz = this.base; this.tvx = this.tvy = 0; this.pinned = false; this.onView(); }
+  pin() { this.pinned = true; this.restore = null; this.onView(); }
+  reset() { this.tz = this.base; this.tvx = this.tvy = 0; this.pinned = false; this.restore = null; this.onView(); }
   keepFree(side) { if (side !== this.side) { this.side = side; this.arrange(); } }
 
   draw(now) {
@@ -685,24 +679,38 @@ class Space {
 }
 
 const KEY = [['#8b9bb8', 'Old version'], ['#ffab4a', 'Draining'], ['#4be39a', 'Upgraded'], ['#5cc8ff', 'Joining'], ['#ff6b6b', 'Not ready']];
-const PODS = [[LANE.ready, 'Ready pod'], [POD.starting, 'Starting on its node'], [POD.pending, 'Waiting for a node'], [POD.leaving, 'Leaving its node']];
+const PODS = [[LANE.ready, 'Ready pod'], [POD.starting, 'Starting on its node'], [POD.pending, 'Waiting for a node'], [POD.leaving, 'Leaving its node'], [POD.failing, 'Failing or in a crash loop']];
 const WAYS = [[LANE.starting, 'Moving'], [LANE.ready, 'Moved'], [LANE.pending, 'No node yet']];
-const OUT = [[VIA, 'Through an ingress controller'], [SPARK, 'Load balancer'], [BROKEN, "Can't reach a pod"]];
+const OUT = [[VIA, 'Through an ingress controller'], [LB, 'Load balancer'], [BROKEN, "Can't reach a pod"]];
 
 // Steps is the progress in nodes: a block for each one that is upgraded, busy or still to go.
-function Steps({ name, d, state, moves, percent, error, focus }) {
+const ORDER = ['done', 'joining', 'away', 'draining', 'down', 'waiting'];
+function Steps({ name, d, state, moves, percent, error, focus, go, unmet, mark }) {
   const title = focus ? html`<button class="up-name" title="Zoom to this cluster" onClick=${focus}>${name}</button>` : html`<b>${name}</b>`;
   if (!d || d.status !== 'ok') return html`<div class="up-steps" data-cluster=${name}><div class="up-row-top">${title}<span class="small muted">${error || (d && d.error) || 'Loading…'}</span></div></div>`;
   const kind = (n) => (n.surge ? '' : n.phase === 'done' ? 'done' : ['draining', 'drained', 'replacing'].includes(n.phase) ? 'draining' : n.phase === 'joining' || n.phase === 'down' ? n.phase : n.phase === 'waiting' || d.state === 'draining' ? 'waiting' : '');
   const all = ['done', 'joining', 'draining', 'down', 'waiting'].flatMap((k) => d.nodeList.filter((n) => kind(n) === k).map((n) => [k, n]));
+  for (const name of d.away || []) all.push(['away', { name, phase: 'replacing' }]); // gone for now: only counted
+  all.sort((a, b) => ORDER.indexOf(a[0]) - ORDER.indexOf(b[0]));
   const n = (k) => all.filter(([x]) => x === k).length;
-  const rest = [[n('draining'), 'being upgraded'], [n('joining'), 'joining'], [n('down'), 'not ready'], [n('waiting'), 'to go'], [d.surge, d.surge === 1 ? 'surge node' : 'surge nodes']].filter(([v]) => v);
+  const rest = [[n('draining'), 'being upgraded'], [n('away'), 'being replaced'], [n('joining'), 'joining'], [n('down'), 'not ready'], [n('waiting'), 'to go'], [d.surge, d.surge === 1 ? 'surge node' : 'surge nodes']].filter(([v]) => v);
   return html`<div class="up-steps" data-cluster=${name}>
-    <div class="up-row-top">${title}<span class="small">${state}</span><span class="spacer"></span><span class="small">${moves}</span></div>
+    <div class="up-row-top">${title}<span class="small">${state}</span><span class="spacer"></span><span class="small">${moves}</span><button type="button" class="btn small" data-mark=${name} title="Take this cluster out of the view. Nothing changes in the cluster, and it comes back when something new happens." onClick=${mark}>Mark completed</button></div>
     <div class="up-row-top"><b>${n('done')} of ${all.length} worker nodes upgraded</b><span class="small muted">${rest.map(([v, l]) => `${v} ${l}`).join(' · ') || (all.length ? 'none left' : '')}</span></div>${error || d.error ? html`<div class="small muted">Couldn't refresh just now: showing what was last known.</div>` : null}
-    <div class="up-blocks" role="progressbar" aria-label="Worker nodes upgraded" aria-valuemin="0" aria-valuemax=${all.length} aria-valuenow=${n('done')}>${all.map(([k, x]) => html`<i key=${x.name} class=${k === 'draining' ? 'busy' : ''} style=${`background:${k === 'waiting' ? 'var(--border)' : PHASE[k][0]}`} title=${`${x.name}: ${k === 'waiting' ? 'still to go' : PHASE[x.phase][1]}`}></i>`)}</div>
+    <div class="up-blocks" role="progressbar" aria-label="Worker nodes upgraded" aria-valuemin="0" aria-valuemax=${all.length} aria-valuenow=${n('done')}>${all.map(([k, x]) => html`<i key=${x.name} class=${k === 'draining' || k === 'away' ? 'busy' : ''} style=${`background:${k === 'waiting' ? 'var(--border)' : PHASE[x.phase][0]}`} title=${`${x.name}: ${k === 'waiting' ? 'still to go' : PHASE[x.phase][1]}`}></i>`)}</div>
     <div class="up-pods" title="Pod moves done"><i style=${`width:${percent}%`}></i></div>
+    <div class="up-row-top small up-short">${d.unmet.length ? html`<span class="muted">Not at the desired state:</span>${d.unmet.slice(0, 4).map((w) => html`<button type="button" key=${w.kind + w.namespace + '/' + w.name} class=${`pill ${w.ready ? 'warn' : 'bad'}`} title=${`${w.kind.slice(0, -1)} in ${w.namespace}: ${w.ready} of ${w.desired} pods ready${w.old ? `, ${w.old} still to be replaced by its rollout` : ''}`} onClick=${() => go(name, w.kind, w.namespace, w.name)}>${w.name} ${w.ready}/${w.desired}</button>`)}${d.unmet.length > 4 ? html`<button type="button" class="pill" onClick=${unmet}>+${d.unmet.length - 4} more</button>` : null}`
+      : html`<span class="muted">${d.unread.length ? `Can't read ${d.unread.join(', ')}` : `All ${d.workloads} workloads are at their desired state`}</span>`}</div>
   </div>`;
+}
+
+// said is what the access log adds to the tooltip of a controller, or of a service behind it.
+function said(s, o) {
+  const log = s && s.hits(o);
+  if (!log) return [];
+  if (o.door) return [`Last 5 minutes: ${share(log)}, ${log.errors} of ${log.requests} requests`, log.errors ? 'Click for the failing requests' : ''].filter(Boolean);
+  if (!log.readable) return [log.problem || 'No access log lines k8s-buddy can read, so no error rate'];
+  return [`Last 5 minutes: ${share(log.recent)}, ${log.recent.errors} of ${log.recent.requests} requests`, `Since ${new Date(log.since).toLocaleTimeString()}: ${log.total.errors} of ${log.total.requests}`, log.problem, 'Click for the failing requests'].filter(Boolean);
 }
 
 let view = { z: 1 }; // kept here, so that leaving the page or the Galaxy doesn't undo it
@@ -711,7 +719,7 @@ let view = { z: 1 }; // kept here, so that leaving the page or the Galaxy doesn'
 // there while the upgrades go on, until it is unpinned. Each entry has name, d (the last answer),
 // error, state and moves (texts), percent. events is what happened in all of them.
 // Galaxy fills the window. Closing it goes back to the panels.
-export function Galaxy({ list, go, events, close }) {
+export function Galaxy({ list, go, requests, unmet, mark, events, close }) {
   const canvas = useRef(null), sky = useRef(null), drag = useRef(null);
   const [tip, setTip] = useState(null);
   const [see, setSee] = useState(view);
@@ -724,12 +732,13 @@ export function Galaxy({ list, go, events, close }) {
     if (old.pinned) s.restore = old;
     s.onSize = (w) => setWide(w >= 900);
     s.onView = () => keep(s.view());
+    s.side = log && s.c.clientWidth >= 900 ? 320 : 0;
     s.show(list.map((c) => c.name));
     s.size();
     const wheel = (e) => {
       e.preventDefault();
-      const b = s.c.getBoundingClientRect();
-      s.zoom(Math.exp(-clamp(e.deltaY * (e.deltaMode ? 16 : 1), -60, 60) * (e.ctrlKey ? 0.012 : 0.004)), e.clientX - b.left, e.clientY - b.top);
+      const b = s.c.getBoundingClientRect(), q = cssZoom();
+      s.zoom(Math.exp(-clamp(e.deltaY * (e.deltaMode ? 16 : 1), -60, 60) * (e.ctrlKey ? 0.012 : 0.004)), (e.clientX - b.left) / q, (e.clientY - b.top) / q);
       setTip(null);
     };
     s.c.addEventListener('wheel', wheel, { passive: false });
@@ -743,9 +752,10 @@ export function Galaxy({ list, go, events, close }) {
     for (const c of list) {
       const say = c.d && c.d.status === 'ok' ? `${c.state} · ${c.moves || `${c.percent}%`}` : c.error || (c.d && c.d.error) || 'Loading…';
       const s = sky.current.skies.get(c.name), old = seen.current.get(c.name);
+      if (s) s.logs = new Map((c.errors || []).map((e) => [e.namespace + '/' + e.name, e]));
       if (old && old.s === s && old.d === c.d && old.say === say) continue;
       seen.current.set(c.name, { s, d: c.d, say });
-      sky.current.update(c.name, c.d, say);
+      sky.current.update(c.name, c.d, say, !!c.error);
     }
   });
   useEffect(() => {
@@ -756,7 +766,7 @@ export function Galaxy({ list, go, events, close }) {
     window.addEventListener('keydown', key, true);
     return () => window.removeEventListener('keydown', key, true);
   }, []);
-  const find = (e) => { const b = canvas.current.getBoundingClientRect(), x = e.clientX - b.left, y = e.clientY - b.top; return [...sky.current.hit(x, y), x, y, b.width, b.height]; };
+  const find = (e) => { const b = canvas.current.getBoundingClientRect(), q = cssZoom(), x = (e.clientX - b.left) / q, y = (e.clientY - b.top) / q; return [...sky.current.hit(x, y), x, y, b.width / q, b.height / q]; };
   const down = (e) => { if (e.button) return; drag.current = { x: e.clientX, y: e.clientY, far: false }; canvas.current.setPointerCapture(e.pointerId); };
   const up = () => { const m = drag.current; drag.current = null; if (m && m.far) { canvas.current.dataset.dragged = '1'; setTimeout(() => { if (canvas.current) delete canvas.current.dataset.dragged; }); } };
   const move = (e) => {
@@ -764,17 +774,17 @@ export function Galaxy({ list, go, events, close }) {
     if (m) {
       if (!m.far && Math.hypot(e.clientX - m.x, e.clientY - m.y) < 5) return;
       m.far = true; setTip(null);
-      sky.current.pan(e.clientX - m.x, e.clientY - m.y);
+      sky.current.pan((e.clientX - m.x) / cssZoom(), (e.clientY - m.y) / cssZoom());
       m.x = e.clientX; m.y = e.clientY;
       return;
     }
     const [o, cluster, x, y, w, h] = find(e);
     if (!o) { setTip(null); return; }
-    const hosts = (l) => (l.length ? l.slice(0, 4).join(', ') + (l.length > 4 ? ` and ${l.length - 4} more` : '') : '');
-    const lines = o.head ? [o.head, list.length > 1 ? 'Click to zoom to this cluster' : ''].filter(Boolean) : o.t ? [o.t.name, `${DOOR[o.t.kind]} in ${o.t.namespace}${o.t.internal ? ' · internal' : ''}`, o.t.addresses.join(', '), o.t.problem || (o.t.total ? `${o.t.ready} of ${o.t.total} pods ready` : ''), o.t.services.length ? `${o.t.services.length} services behind it, ${o.t.services.filter((s) => s.pods.length).length} with a ready pod` : ''].filter(Boolean)
-      : o.door ? [o.s.name, `Service in ${o.s.namespace}`, o.s.missing ? 'This service doesn\'t exist' : !o.s.total ? 'It has no pods' : o.s.pods.length ? `${o.s.pods.length} of ${o.s.total} pods ready` : `None of its ${o.s.total} pods is ready: requests from outside fail`, o.s.ingresses.length ? `Ingress ${o.s.ingresses.join(', ')}` : '', hosts(o.s.hosts)].filter(Boolean)
-      : o.p ? [o.p.name, o.p.namespace, `${{ ready: 'Ready', starting: 'Starting', pending: 'Waiting for a node', leaving: 'Leaving, being shut down' }[o.gone ? 'leaving' : o.p.state]}${o.p.node ? ` on ${o.p.node}` : ''}`]
+    const lines = o.head ? [o.head, list.length > 1 ? 'Click to zoom to this cluster' : ''].filter(Boolean) : o.t ? [o.t.name, `${DOOR[o.t.kind]} in ${o.t.namespace}${o.t.internal ? ' · internal' : ''}`, ...(o.t.dns || []).slice(0, 4), o.t.addresses.length ? `${/[a-z]/i.test(o.t.addresses[0]) && !o.t.addresses[0].includes(':') ? 'Address' : 'IP'} ${o.t.addresses.join(', ')}` : '', o.t.problem || (o.t.total ? `${o.t.ready} of ${o.t.total} pods ready` : ''), o.t.services.length ? `${o.t.services.length} services behind it, ${o.t.services.filter((s) => s.pods.length).length} with a ready pod` : ''].filter(Boolean)
+      : o.door ? [o.s.urls[0] || o.s.name, ...o.s.urls.slice(1, 6), o.s.urls.length > 6 ? `and ${o.s.urls.length - 6} more` : '', `Service ${o.s.name} in ${o.s.namespace}`, o.s.missing ? 'This service doesn\'t exist' : !o.s.total ? 'It has no pods' : o.s.pods.length ? `${o.s.pods.length} of ${o.s.total} pods ready` : `None of its ${o.s.total} pods is ready: requests from outside fail`, o.s.ingresses.length ? `Ingress ${o.s.ingresses.join(', ')}` : ''].filter(Boolean)
+      : o.p ? [o.p.name, o.p.namespace, `${{ ready: 'Ready', starting: 'Starting', pending: 'Waiting for a node', leaving: 'Leaving, being shut down', failing: o.p.reason }[o.gone ? 'leaving' : o.p.state]}${o.p.node ? ` on ${o.p.node}` : ''}`, o.p.restarts && !o.gone ? `Restarted ${o.p.restarts} time${o.p.restarts === 1 ? '' : 's'}` : ''].filter(Boolean)
       : [o.d.name, `Pool ${o.d.pool}${o.d.zone ? ` · zone ${o.d.zone}` : ''}`, `${o.d.kubelet}${o.d.image ? ` · ${o.d.image}` : ''}`, `${o.d.pods} pods${PHASE[o.d.phase][1] ? ` · ${PHASE[o.d.phase][1]}` : ''}${o.d.surge ? '' : o.fresh ? ' · joined during this upgrade' : ''}`, o.d.surge ? 'Surge node: an extra one that holds pods during the upgrade, normally removed at the end' : ''].filter(Boolean);
+    if (o.t || o.door) lines.push(...said(sky.current.skies.get(cluster), o));
     if (list.length > 1 && !o.head) lines.push(`Cluster ${cluster}`);
     setTip({ x, y, right: x > w * 0.6, low: y > h * 0.55, lines });
   };
@@ -784,7 +794,9 @@ export function Galaxy({ list, go, events, close }) {
     if (!o) return;
     if (o.head) { sky.current.focus(o.head); return; }
     const to = (kind, ns, name) => go(cluster, kind, ns, name);
-    if (o.t) { if (o.t.kind !== 'gateway') to('services', o.t.namespace, o.t.name); }
+    const log = (o.t || o.door) && sky.current.skies.get(cluster).hits(o);
+    if (log && (o.t || log.errors)) { const at = (o.t ? o : o.door).t; requests(cluster, at.namespace, at.name, o.door ? o.s.namespace + '/' + o.s.name : ''); }
+    else if (o.t) { if (o.t.kind !== 'gateway') to('services', o.t.namespace, o.t.name); }
     else if (o.door) to('services', o.s.namespace, o.s.name);
     else if (o.p) to('pods', o.p.namespace, o.p.name);
     else to('nodes', '', o.d.name);
@@ -795,20 +807,20 @@ export function Galaxy({ list, go, events, close }) {
   return html`<section class="card up-panel full up-galaxy big" data-panel="galaxy">
     <div class="up-bar">
       <b>${list.length > 1 ? `${list.length} clusters upgrading` : 'Galaxy'}</b><span class="spacer"></span>
-      ${btn('out', '−', 'Zoom out', undefined, () => sky.current.zoom(1 / 1.35), see.z <= 1.001)}
+      ${btn('out', '−', 'Zoom out', undefined, () => sky.current.zoom(1 / 1.35), see.min)}
       <span class="small up-zoom">${Math.round(see.z * 100)}%</span>
       ${btn('in', '+', `Zoom in. Pinching or scrolling works too, and dragging moves the view.`, undefined, () => sky.current.zoom(1.35), see.max)}
       ${btn('pin', see.pinned ? 'Pinned' : 'Pin', see.pinned ? 'The view stays where you put it. Click to show everything again.' : 'Keep the view as it is while nodes come and go', !!see.pinned, () => (see.pinned ? sky.current.reset() : sky.current.pin()))}
       ${btn('log', 'What happened', log ? 'Hide what happened' : 'Show what happened', log, () => keep({ log: !log }))}
       ${btn('close', 'Close', 'Back to the panels (Esc)', undefined, close)}
     </div>
-    <div class="up-steps-all">${list.map((c) => html`<${Steps} key=${c.name} ...${c} focus=${list.length > 1 ? () => sky.current.focus(c.name) : null} />`)}</div>
+    <div class="up-steps-all">${list.map((c) => html`<${Steps} key=${c.name} ...${c} go=${go} unmet=${() => unmet(c.name)} mark=${() => mark(c.name)} focus=${list.length > 1 ? () => sky.current.focus(c.name) : null} />`)}</div>
     <div class="up-sky">
-      <canvas ref=${canvas} role="img" class=${tip ? 'hit' : ''} aria-label=${`${nodes} nodes, ${count('ready')} pods ready, ${count('starting')} starting, ${count('pending')} waiting for a node. The panels show the same as text.`}
+      <canvas ref=${canvas} role="img" class=${tip ? 'hit' : ''} aria-label=${`${nodes} nodes, ${count('ready')} pods ready, ${count('starting')} starting, ${count('pending')} waiting for a node, ${count('failing')} failing. The panels show the same as text.`}
         onPointerDown=${down} onPointerMove=${move} onPointerUp=${up} onPointerCancel=${up} onPointerLeave=${() => { sky.current.leave(); setTip(null); }} onClick=${click}></canvas>
       ${log ? html`<aside class="up-log" aria-label="What happened"><b>What happened</b><div>${events}</div></aside>` : null}
       ${tip ? html`<div class=${`up-tip ${tip.right ? 'left' : ''} ${tip.low ? 'up' : ''}`} style=${`left:${tip.x}px;top:${tip.y}px`}>${tip.lines.map((l, i) => html`<div key=${i}>${i ? l : html`<b>${l}</b>`}</div>`)}</div>` : null}
     </div>
-    <div class="up-key small muted">${KEY.map(([c, l]) => html`<span key=${l}><i class="ring" style=${`border-color:${c}`}></i>${l}</span>`)}${WAYS.map(([c, l]) => html`<span key=${l}><i class="way" style=${`background:${c}`}></i>${l}</span>`)}<span class="spacer"></span>${PODS.map(([c, l]) => html`<span key=${l}><i style=${`background:${c}`}></i>${l}</span>`)}${traffic ? html`<span class="up-out" title="From addresses and pod readiness. k8s-buddy doesn't send or measure traffic.">From outside: ${OUT.map(([c, l]) => html`<span key=${l}><i style=${`background:${c}`}></i>${l}</span>`)}</span>` : null}</div>
+    <div class="up-key small muted">${KEY.map(([c, l]) => html`<span key=${l}><i class="ring" style=${`border-color:${c}`}></i>${l}</span>`)}${WAYS.map(([c, l]) => html`<span key=${l}><i class="way" style=${`background:${c}`}></i>${l}</span>`)}<span class="spacer"></span>${PODS.map(([c, l]) => html`<span key=${l}><i style=${`background:${c}`}></i>${l}</span>`)}${traffic ? html`<span class="up-out" title="From addresses and pod readiness. Error rates come from the access logs of nginx ingress controllers. k8s-buddy sends no traffic.">From outside: ${OUT.map(([c, l]) => html`<span key=${l}><i style=${`background:${c}`}></i>${l}</span>`)}</span>` : null}</div>
   </section>`;
 }

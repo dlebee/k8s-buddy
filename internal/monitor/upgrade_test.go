@@ -14,6 +14,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+
+	"github.com/dlebee/k8s-buddy/internal/alert"
 )
 
 var upNow = time.Date(2030, 1, 1, 12, 0, 0, 0, time.UTC)
@@ -470,7 +472,7 @@ func TestUpgradePods(t *testing.T) {
 	done := upPod("Job", "job", "e-done", "n1", "1m")
 	done.Status.Phase = corev1.PodSucceeded
 	var got []string
-	for _, p := range upgradePods([]*corev1.Pod{pending, done, starting, gone, upPod("ReplicaSet", "web", "a", "n1", "1m"), upPod("DaemonSet", "agent", "f-agent", "n1", "1m"), upPod("DaemonSet", "ingress", "g-ingress", "n1", "1m")}, map[string]bool{"g-ingress": true}) {
+	for _, p := range upgradePods([]*corev1.Pod{pending, done, starting, gone, upPod("ReplicaSet", "web", "a", "n1", "1m"), upPod("DaemonSet", "agent", "f-agent", "n1", "1m"), upPod("DaemonSet", "ingress", "g-ingress", "n1", "1m"), upPod("ReplicaSet", "web", "h-left-behind", "removed", "1m")}, []*corev1.Node{{ObjectMeta: metav1.ObjectMeta{Name: "n1"}}}, map[string]bool{"g-ingress": true}) {
 		got = append(got, p.Name+" "+p.State+" "+p.Node)
 		if p.Workload != "web" && p.Workload != "ingress" {
 			t.Errorf("%s is a pod of %q", p.Name, p.Workload)
@@ -489,7 +491,7 @@ func TestTrafficDoors(t *testing.T) {
 	}
 	entry := func(change func(*ExposureEntry)) []ExposureEntry {
 		e := ExposureEntry{Kind: "controller", Namespace: "edge", Name: "ingress", Type: "LoadBalancer", Addresses: []string{"192.0.2.1"}, Workloads: wl("in", true),
-			Ingresses: []ExposureIngress{{Name: "one", Hosts: []string{"a.example.com"}, Services: []ExposureService{{Namespace: "shop", Name: "api", Workloads: wl("api", false)}}},
+			Ingresses: []ExposureIngress{{Name: "one", TLS: true, Hosts: []string{"a.example.com", "*"}, Services: []ExposureService{{Namespace: "shop", Name: "api", Workloads: wl("api", false)}}},
 				{Name: "two", Hosts: []string{"b.example.com"}, Services: []ExposureService{{Namespace: "shop", Name: "api", Workloads: wl("api", false)}}}}}
 		change(&e)
 		return []ExposureEntry{e, {Kind: "class", Name: "unused"}}
@@ -499,7 +501,7 @@ func TestTrafficDoors(t *testing.T) {
 	if len(doors) != 1 || doors[0].Problem != "" || !slices.Equal(doors[0].Pods, []string{"in-1"}) || !used["in-1"] || !used["api-1"] {
 		t.Fatalf("got %+v %v", doors, used)
 	}
-	if s := doors[0].Services; len(s) != 1 || len(s[0].Hosts) != 2 || !slices.Equal(s[0].Ingresses, []string{"one", "two"}) || s[0].Total != 1 || len(s[0].Pods) != 0 {
+	if s := doors[0].Services; len(s) != 1 || !slices.Equal(s[0].URLs, []string{"https://a.example.com", "http://b.example.com"}) || !slices.Equal(s[0].Ingresses, []string{"one", "two"}) || s[0].Total != 1 || len(s[0].Pods) != 0 {
 		t.Errorf("a service whose only pod isn't ready: %+v", s)
 	}
 	for want, change := range map[string]func(*ExposureEntry){
@@ -668,5 +670,115 @@ func TestNodeImageUpgradeReplacesNodes(t *testing.T) {
 	tr.nodeGone(n1, at(0))
 	if got := tr.away([]*corev1.Node{n0}, at(1)); len(got) != 0 {
 		t.Error("a node removed by a scale down is expected back")
+	}
+}
+
+func TestLoadBalancerNames(t *testing.T) {
+	const ext, label, inside = "external-dns.alpha.kubernetes.io/hostname", "service.beta.kubernetes.io/azure-dns-label-name", "service.beta.kubernetes.io/azure-load-balancer-internal"
+	for name, c := range map[string]struct {
+		kind   corev1.ServiceType
+		region string
+		notes  map[string]string
+		want   []string
+	}{
+		"none":                {"LoadBalancer", "examplewest", nil, nil},
+		"external-dns":        {"LoadBalancer", "", map[string]string{ext: "a.example.com., b.example.com,"}, []string{"a.example.com", "b.example.com"}},
+		"Azure label":         {"LoadBalancer", "examplewest", map[string]string{label: "shop"}, []string{"shop.examplewest.cloudapp.azure.com"}},
+		"both":                {"LoadBalancer", "examplewest", map[string]string{label: "shop", ext: "a.example.com"}, []string{"a.example.com", "shop.examplewest.cloudapp.azure.com"}},
+		"label, no region":    {"LoadBalancer", "", map[string]string{label: "shop"}, nil},
+		"label, internal":     {"LoadBalancer", "examplewest", map[string]string{label: "shop", inside: "true"}, nil},
+		"not a load balancer": {"NodePort", "examplewest", map[string]string{label: "shop"}, nil},
+		"Azure in US gov":     {"LoadBalancer", "usgovexample", map[string]string{label: "shop"}, []string{"shop.usgovexample.cloudapp.usgovcloudapi.net"}},
+	} {
+		svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "web", Annotations: c.notes}, Spec: corev1.ServiceSpec{Type: c.kind}}
+		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1", Labels: map[string]string{"topology.kubernetes.io/region": c.region}}}
+		doors := []TrafficDoor{{Kind: "lb", Namespace: "shop", Name: "web"}}
+		if nameDoors(doors, []*corev1.Service{svc}, []*corev1.Node{node}); !slices.Equal(doors[0].DNS, c.want) {
+			t.Errorf("%s: got %v, want %v", name, doors[0].DNS, c.want)
+		}
+	}
+}
+
+func TestFailingPods(t *testing.T) {
+	now := time.Now()
+	ran := func(d time.Duration) *corev1.ContainerStateRunning {
+		return &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(now.Add(-d))}
+	}
+	crashed := corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"}}
+	for name, c := range map[string]struct {
+		status corev1.ContainerStatus
+		want   string
+	}{
+		"waiting":               {corev1.ContainerStatus{RestartCount: 4, State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}}, LastTerminationState: crashed}, "CrashLoopBackOff"},
+		"between two crashes":   {corev1.ContainerStatus{RestartCount: 4, Ready: true, State: corev1.ContainerState{Running: ran(5 * time.Second)}, LastTerminationState: crashed}, "CrashLoopBackOff"},
+		"just crashed":          {corev1.ContainerStatus{RestartCount: 4, State: crashed, LastTerminationState: crashed}, "CrashLoopBackOff"},
+		"recovered":             {corev1.ContainerStatus{RestartCount: 4, Ready: true, State: corev1.ContainerState{Running: ran(5 * time.Minute)}, LastTerminationState: crashed}, ""},
+		"restarted once":        {corev1.ContainerStatus{RestartCount: 1, State: corev1.ContainerState{Running: ran(5 * time.Second)}, LastTerminationState: crashed}, ""},
+		"image can't be pulled": {corev1.ContainerStatus{State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}}}, "ImagePullBackOff"},
+		"starting":              {corev1.ContainerStatus{State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ContainerCreating"}}}, ""},
+	} {
+		p := upPod("DaemonSet", "agent", "agent-1", "n1", "1m")
+		p.Status.Phase, p.Status.ContainerStatuses = corev1.PodRunning, []corev1.ContainerStatus{c.status}
+		n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1"}}
+		got := upgradePods([]*corev1.Pod{p}, []*corev1.Node{n}, nil) // a DaemonSet's pod is only listed when it fails
+		if c.want == "" && len(got) != 0 || c.want != "" && (len(got) != 1 || got[0].State != "failing" || got[0].Reason != c.want) {
+			t.Errorf("%s: got %+v, want %q", name, got, c.want)
+		}
+	}
+}
+
+func TestInitContainerThatMadeIt(t *testing.T) {
+	p := upPod("ReplicaSet", "web", "web-1", "n1", "1m")
+	p.Status.InitContainerStatuses = []corev1.ContainerStatus{{RestartCount: 3, Ready: true, // waited for a database
+		State:                corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Reason: "Completed"}},
+		LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"}}}}
+	p.Status.ContainerStatuses = []corev1.ContainerStatus{{Ready: true, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}}
+	if got := upgradePods([]*corev1.Pod{p}, []*corev1.Node{upNode("n1", "z1", "v1.33.5")}, nil); len(got) != 1 || got[0].State != "ready" {
+		t.Errorf("got %+v, want a ready pod", got)
+	}
+}
+
+func TestReplacementEvictedBeforeReady(t *testing.T) {
+	tr, now := newUpgradeTracker(), upNow
+	pod := func(name, node string, at time.Time) *corev1.Pod {
+		p := upPod("Widget", "web", name, node, "1m") // run by an operator: how many it wants isn't known
+		p.CreationTimestamp = metav1.NewTime(at)
+		p.Status.Conditions = nil
+		return p
+	}
+	tr.podLeft(pod("web-1", "n1", now.Add(-time.Hour)), now)
+	two := pod("web-2", "n2", now.Add(time.Second))
+	tr.podSeen(two, now.Add(time.Second))
+	tr.podLeft(two, now.Add(time.Minute))
+	tr.podLeft(two, now.Add(time.Minute)) // its deletion is seen twice
+	three := pod("web-3", "n3", now.Add(time.Minute))
+	three.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+	tr.podSeen(three, now.Add(2*time.Minute))
+	open := 0
+	for _, l := range tr.open {
+		open += len(l)
+	}
+	if open != 0 || tr.moved != 2 {
+		t.Errorf("%d moves still open, want 0; %d moved, want 2", open, tr.moved)
+	}
+}
+
+func TestVersionFromTwoServers(t *testing.T) {
+	c := newCluster("demo-shop", "", nil, alert.NewStore())
+	var got []string
+	for _, v := range []string{"v1.33.5", "v1.34.1", "v1.33.5", "v1.34.1", "v1.33.5", "v1.33.5", "v1.34.1", "v1.33.5", "v1.33.5", "v1.33.5"} {
+		c.onVersion(v)
+		got = append(got, c.version[3:5])
+	}
+	if want := []string{"33", "34", "34", "34", "34", "34", "34", "34", "34", "33"}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestUpgradeErrorsBeforeLoaded(t *testing.T) {
+	c := newCluster("demo-shop", "", nil, alert.NewStore())
+	m := &Manager{running: map[string]*running{"demo-shop": {c: c}}}
+	if _, err := m.UpgradeErrors(t.Context(), "demo-shop"); err == nil {
+		t.Error("a cluster that isn't loaded yet must say so")
 	}
 }

@@ -126,9 +126,11 @@ type UpgradeSummary struct {
 	Done     int           `json:"done"`
 	Scope    int           `json:"scope"`           // nodes of the pools being upgraded, without surge nodes
 	Surge    int           `json:"surge,omitempty"` // extra nodes, there only for the upgrade
+	Away     []string      `json:"away,omitempty"`  // removed for now, to come back new
 	Settling int           `json:"settling"`        // pods that had to move and aren't ready again
 	Pools    []UpgradePool `json:"pools"`
 	Run      *UpgradeRun   `json:"run,omitempty"`
+	Marked   *time.Time    `json:"marked,omitempty"` // someone marked it as completed, and nothing new happened since
 	Moves    *UpgradeMoves `json:"progress,omitempty"`
 
 	phases map[string]string
@@ -375,13 +377,49 @@ type UpgradePod struct {
 	Name      string `json:"name"`
 	Workload  string `json:"workload"` // what it is a pod of, for a name without random letters
 	Node      string `json:"node,omitempty"`
-	State     string `json:"state"` // ready | starting | pending (no node yet) | leaving
+	State     string `json:"state"`            // ready | starting | pending (no node yet) | leaving | failing
+	Reason    string `json:"reason,omitempty"` // failing: CrashLoopBackOff, ImagePullBackOff, …
+	Restarts  int32  `json:"restarts,omitempty"`
 }
 
-func upgradePods(pods []*corev1.Pod, used map[string]bool) []UpgradePod {
+// failing says why a pod on a node can't run, if that is so. In a crash loop a container runs for a
+// moment between two crashes: that is still the same loop.
+func failing(p *corev1.Pod, now time.Time) (reason string, restarts int32) {
+	if p.DeletionTimestamp != nil || p.Spec.NodeName == "" {
+		return "", 0
+	}
+	for _, cs := range slices.Concat(p.Status.InitContainerStatuses, p.Status.ContainerStatuses) {
+		restarts = max(restarts, cs.RestartCount)
+		if t := cs.State.Terminated; t != nil && t.ExitCode == 0 {
+			continue // an init container that made it in the end
+		}
+		last, run := cs.LastTerminationState.Terminated, cs.State.Running
+		if reason == "" && cs.RestartCount >= 2 && last != nil && last.ExitCode != 0 && (run == nil || now.Sub(run.StartedAt.Time) < time.Minute) {
+			reason = "CrashLoopBackOff"
+		}
+	}
+	if status, health := podStatus(p); reason == "" && health == HealthBad {
+		reason = strings.TrimPrefix(status, "Init:")
+	}
+	return reason, restarts
+}
+
+func upgradePods(pods []*corev1.Pod, nodes []*corev1.Node, used map[string]bool) []UpgradePod {
+	live := map[string]bool{}
+	for _, n := range nodes {
+		live[n.Name] = true
+	}
 	out := []UpgradePod{}
 	for _, p := range pods {
-		if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed || staysOnDrain(p) && !used[string(p.UID)] {
+		// Pods of a removed node stay listed until Kubernetes cleans them up.
+		if p.Spec.NodeName != "" && !live[p.Spec.NodeName] {
+			continue
+		}
+		if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		reason, restarts := failing(p, time.Now())
+		if staysOnDrain(p) && !used[string(p.UID)] && reason == "" {
 			continue
 		}
 		u := UpgradePod{ID: string(p.UID), Namespace: p.Namespace, Name: p.Name, Node: p.Spec.NodeName, State: "starting"}
@@ -391,6 +429,8 @@ func upgradePods(pods []*corev1.Pod, used map[string]bool) []UpgradePod {
 			u.State = "leaving"
 		case p.Spec.NodeName == "":
 			u.State = "pending"
+		case reason != "":
+			u.State, u.Reason, u.Restarts = "failing", reason, restarts
 		case podIsReady(p):
 			u.State = "ready"
 		}
@@ -413,6 +453,9 @@ type UpgradeDetail struct {
 	Moves       []PodMove       `json:"moves"`
 	Events      []UpgradeEvent  `json:"events"`
 	Unavailable []Unavailable   `json:"unavailable"` // Cluster holds what couldn't be read
+	Unmet       []UnmetWorkload `json:"unmet"`       // workloads that don't have what they ask for
+	Workloads   int             `json:"workloads"`   // of this many
+	Unread      []string        `json:"unread"`      // kinds of workloads that couldn't be read
 }
 
 // upgradeLazy are kinds only watched once someone looks at this view.
@@ -446,11 +489,18 @@ func (c *cluster) upgradeSummary(now time.Time) (UpgradeSummary, []*corev1.Node,
 	}
 	t.mu.Unlock()
 	f.settling = c.settling(now)
-	nodes = append(slices.Clone(nodes), t.away(nodes, now)...)
-	f.surge = t.surge(nodes)
-	s := upgradeState(nodes, f, now)
+	// Nodes removed to come back new still count, but only live ones are shown.
+	away := t.away(nodes, now)
+	all := append(slices.Clone(nodes), away...)
+	f.surge = t.surge(all)
+	s := upgradeState(all, f, now)
 	s.surge = f.surge
+	for _, n := range away {
+		s.Away = append(s.Away, n.Name)
+	}
+	slices.Sort(s.Away)
 	s.Cluster = c.name
+	s.Marked = t.marked(nodes, version)
 	t.mu.Lock()
 	if t.run != nil {
 		r := *t.run
@@ -531,6 +581,7 @@ func (s UpgradeSummary) next() UpgradeSummary {
 		return s
 	}
 	s.State, s.Run, s.Signals, s.Done, s.Settling, s.Scope = phaseIdle, nil, []string{}, 0, 0, s.Nodes
+	s.Nodes, s.Scope, s.Away = s.Nodes-len(s.Away), s.Nodes-len(s.Away), nil
 	s.phases, s.apart, s.surge, s.Surge = map[string]string{}, map[string]bool{}, nil, 0
 	s.Pools = slices.Clone(s.Pools)
 	for i := range s.Pools {
@@ -596,7 +647,7 @@ func (m *Manager) Upgrade(clusterName, node string, simulate, withPods, fresh bo
 	now := time.Now()
 	c.askVersion(now, fresh)
 	d := UpgradeDetail{Risks: []UpgradeRisk{}, Zones: []string{}, NodeList: []UpgradeNode{}, Budgets: []UpgradeBudget{}, Disks: []UpgradeDisks{}, Entries: []UpgradeEntry{},
-		Moves: []PodMove{}, Events: []UpgradeEvent{}, Unavailable: []Unavailable{}}
+		Moves: []PodMove{}, Events: []UpgradeEvent{}, Unavailable: []Unavailable{}, Unmet: []UnmetWorkload{}, Unread: []string{}}
 	var nodes []*corev1.Node
 	var pods []*corev1.Pod
 	d.UpgradeSummary, nodes, pods = c.upgradeSummary(now)
@@ -606,7 +657,9 @@ func (m *Manager) Upgrade(clusterName, node string, simulate, withPods, fresh bo
 	if withPods {
 		var used map[string]bool
 		d.Traffic, used = trafficDoors(c.exposure().Entries, pods)
-		d.Pods = upgradePods(pods, used)
+		svcs, _ := c.services.List(labels.Everything())
+		nameDoors(d.Traffic, svcs, nodes)
+		d.Pods = upgradePods(pods, nodes, used)
 	}
 	if simulate {
 		d.UpgradeSummary = d.UpgradeSummary.next()
@@ -619,6 +672,7 @@ func (m *Manager) Upgrade(clusterName, node string, simulate, withPods, fresh bo
 			d.Unavailable = append(d.Unavailable, u)
 		}
 	}
+	d.fillUnmet(c)
 	st := c.drainState(nodes, pods)
 	d.Budgets = st.budgetRows(d.phases)
 	d.fillNodes(c, st, nodes, pods, node)

@@ -39,6 +39,7 @@ type upgradeTracker struct {
 	emptied  map[string]bool      // nodes drained during this run
 	served   map[string]time.Time // services with a way in from outside → since when no pod is ready, zero while one is
 	pools    map[string]bool      // pools that got a new version during this run
+	done     *doneMark            // set when someone marked the upgrade as completed
 }
 
 const (
@@ -216,6 +217,14 @@ func (t *upgradeTracker) podLeft(p *corev1.Pod, now time.Time) {
 	defer t.mu.Unlock()
 	if slices.ContainsFunc(t.moves, func(m *PodMove) bool { return m.uid == p.UID }) {
 		return // seen when its deletion started
+	}
+	for _, m := range t.open[workloadKey(p)] {
+		if m.newUID == p.UID { // it left again before it was ready: still the same place to fill
+			m.Pod, m.From, m.uid, m.newUID, m.NewPod, m.To = p.Name, p.Spec.NodeName, p.UID, "", "", ""
+			t.moved++
+			t.emptied[m.From] = true
+			return
+		}
 	}
 	m := &PodMove{Namespace: p.Namespace, Kind: kind, Workload: wl, Pod: p.Name, From: p.Spec.NodeName, LeftAt: now, uid: p.UID, claims: podClaims(p)}
 	t.moves = append(t.moves, m)

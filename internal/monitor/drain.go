@@ -167,6 +167,12 @@ type drainState struct {
 	classes  map[string]*storagev1.StorageClass
 	budgets  []budget
 	anti     map[*corev1.Pod][]antiTerm
+	// Where the pods are now, shared by all the simulated drains.
+	at      map[*corev1.Pod]*corev1.Node
+	inNS    map[string][]*corev1.Pod // those in at, by namespace
+	keep    []*corev1.Pod            // those in at with required anti-affinity
+	matched map[string][]*corev1.Pod // namespace and selector → those in at that match
+	away    map[string][]keeper      // namespace and labels → what keeps such a pod away
 }
 
 func workloadKey(p *corev1.Pod) string {
@@ -177,7 +183,8 @@ func workloadKey(p *corev1.Pod) string {
 func newDrainState(nodes []*corev1.Node, pods []*corev1.Pod, pvcs []*corev1.PersistentVolumeClaim, pvs []*corev1.PersistentVolume,
 	classes []*storagev1.StorageClass, pdbs []*policyv1.PodDisruptionBudget, csi func(string) *storagev1.CSINode) *drainState {
 	s := &drainState{now: time.Now(), byNode: map[string][]*corev1.Pod{}, owned: map[string]int{}, pvcs: map[string]*corev1.PersistentVolumeClaim{},
-		pvs: map[string]*corev1.PersistentVolume{}, classes: map[string]*storagev1.StorageClass{}, anti: map[*corev1.Pod][]antiTerm{}}
+		pvs: map[string]*corev1.PersistentVolume{}, classes: map[string]*storagev1.StorageClass{}, anti: map[*corev1.Pod][]antiTerm{},
+		at: map[*corev1.Pod]*corev1.Node{}, inNS: map[string][]*corev1.Pod{}, matched: map[string][]*corev1.Pod{}, away: map[string][]keeper{}}
 	for _, p := range pvcs {
 		s.pvcs[p.Namespace+"/"+p.Name] = p
 	}
@@ -214,6 +221,11 @@ func newDrainState(nodes []*corev1.Node, pods []*corev1.Pod, pvcs []*corev1.Pers
 		s.byNode[p.Spec.NodeName] = append(s.byNode[p.Spec.NodeName], p)
 		if dn := byName[p.Spec.NodeName]; dn != nil {
 			dn.add(p)
+			s.at[p] = dn.n
+			s.inNS[p.Namespace] = append(s.inNS[p.Namespace], p)
+			if len(s.antiOf(p)) > 0 {
+				s.keep = append(s.keep, p)
+			}
 		}
 	}
 	return s
@@ -421,9 +433,64 @@ func requiredAnti(p *corev1.Pod) []corev1.PodAffinityTerm {
 type placement struct {
 	s     *drainState
 	nodes []*drainNode
-	at    map[*corev1.Pod]*corev1.Node
-	// anti are the pods with required anti-affinity, which also keeps others away from them.
-	anti map[*corev1.Pod][]antiTerm
+	moved map[*corev1.Pod]*corev1.Node // where a pod is that isn't where it was: nil when it is nowhere
+	added []*corev1.Pod                // placed pods that weren't on a node before
+}
+
+// node is where a pod is now, or nil.
+func (pl *placement) node(p *corev1.Pod) *corev1.Node {
+	if n, ok := pl.moved[p]; ok {
+		return n
+	}
+	return pl.s.at[p]
+}
+
+func (pl *placement) remove(p *corev1.Pod) { pl.moved[p] = nil }
+
+func (pl *placement) put(p *corev1.Pod, n *corev1.Node) {
+	if _, ok := pl.moved[p]; !ok && pl.s.at[p] == nil {
+		pl.added = append(pl.added, p)
+	}
+	pl.moved[p] = n
+}
+
+// keeper is a pod whose required anti-affinity keeps another one out of its topology.
+type keeper struct {
+	pod *corev1.Pod
+	key string
+}
+
+// keepers are those that keep p away, of the pods on a node to begin with. Pods with the same labels
+// have the same ones.
+func (s *drainState) keepers(p *corev1.Pod) []keeper {
+	k := p.Namespace + " " + labels.Set(p.Labels).String()
+	l, ok := s.away[k]
+	if !ok {
+		for _, o := range s.keep {
+			for _, t := range s.antiOf(o) {
+				if t.matches(p) {
+					l = append(l, keeper{o, t.key})
+				}
+			}
+		}
+		s.away[k] = l
+	}
+	return l
+}
+
+// matching are the pods of a namespace that a selector picks, of those on a node to begin with.
+func (s *drainState) matching(ns string, sel labels.Selector) []*corev1.Pod {
+	k := ns + " " + sel.String()
+	l, ok := s.matched[k]
+	if !ok {
+		for _, p := range s.inNS[ns] {
+			if sel.Matches(labels.Set(p.Labels)) {
+				l = append(l, p)
+			}
+		}
+		s.matched[k] = l
+	}
+	return l
 }
 
 // antiOf compiles each pod's anti-affinity once for all the simulated drains.
@@ -437,20 +504,10 @@ func (s *drainState) antiOf(p *corev1.Pod) []antiTerm {
 }
 
 func (s *drainState) placement() *placement {
-	pl := &placement{s: s, at: make(map[*corev1.Pod]*corev1.Node, len(s.pods)), anti: map[*corev1.Pod][]antiTerm{}}
-	byName := map[string]*corev1.Node{}
+	pl := &placement{s: s, moved: map[*corev1.Pod]*corev1.Node{}}
 	for _, n := range s.nodes {
 		cp := *n
 		pl.nodes = append(pl.nodes, &cp)
-		byName[n.n.Name] = n.n
-	}
-	for _, p := range s.pods {
-		if n := byName[p.Spec.NodeName]; n != nil {
-			pl.at[p] = n
-			if t := s.antiOf(p); len(t) > 0 {
-				pl.anti[p] = t
-			}
-		}
 	}
 	return pl
 }
@@ -487,18 +544,42 @@ func (pl *placement) fit(p *corev1.Pod, vols []*corev1.PersistentVolume, disks i
 	f := podFit{p: p, vols: vols, disks: disks, nodes: nodeaffinity.GetRequiredNodeAffinity(p), taken: map[[2]string]bool{}}
 	f.cpu, f.mem = podNeeds(p)
 	if own := pl.s.antiOf(p); len(own) > 0 {
-		for o, on := range pl.at {
-			for _, t := range own {
-				if v, ok := on.Labels[t.key]; ok && t.matches(o) {
-					f.taken[[2]string{t.key, v}] = true
+		for _, t := range own {
+			take := func(o *corev1.Pod) {
+				if on := pl.node(o); on != nil {
+					if v, ok := on.Labels[t.key]; ok {
+						f.taken[[2]string{t.key, v}] = true
+					}
+				}
+			}
+			for ns := range pl.s.inNS {
+				if t.ns(ns) {
+					for _, o := range pl.s.matching(ns, t.sel) {
+						take(o)
+					}
+				}
+			}
+			for _, o := range pl.added {
+				if t.matches(o) {
+					take(o)
 				}
 			}
 		}
 	}
-	for o, terms := range pl.anti {
-		for _, t := range terms {
-			if v, ok := pl.at[o].Labels[t.key]; ok && t.matches(p) {
-				f.taken[[2]string{t.key, v}] = true
+	// Required anti-affinity also keeps others away from the pods that have it.
+	for _, k := range pl.s.keepers(p) {
+		if on := pl.node(k.pod); on != nil {
+			if v, ok := on.Labels[k.key]; ok {
+				f.taken[[2]string{k.key, v}] = true
+			}
+		}
+	}
+	for _, o := range pl.added {
+		if on := pl.node(o); on != nil {
+			for _, t := range pl.s.antiOf(o) {
+				if v, ok := on.Labels[t.key]; ok && t.matches(p) {
+					f.taken[[2]string{t.key, v}] = true
+				}
 			}
 		}
 	}
@@ -538,13 +619,21 @@ func (pl *placement) spreadFit(p *corev1.Pod, c corev1.TopologySpreadConstraint,
 			sf.count[v] += 0
 		}
 	}
-	for o, on := range pl.at {
-		if o.Namespace == p.Namespace && sel.Matches(labels.Set(o.Labels)) {
+	count := func(o *corev1.Pod) {
+		if on := pl.node(o); on != nil {
 			if v := on.Labels[c.TopologyKey]; v != "" {
 				if _, counted := sf.count[v]; counted {
 					sf.count[v]++
 				}
 			}
+		}
+	}
+	for _, o := range pl.s.matching(p.Namespace, sel) {
+		count(o)
+	}
+	for _, o := range pl.added {
+		if o.Namespace == p.Namespace && sel.Matches(labels.Set(o.Labels)) {
+			count(o)
 		}
 	}
 	least := -1
@@ -627,10 +716,7 @@ func (pl *placement) place(p *corev1.Pod, vols []*corev1.PersistentVolume, disks
 	if best != nil {
 		best.add(p)
 		best.disks += disks
-		pl.at[p] = best.n
-		if t := pl.s.antiOf(p); len(t) > 0 {
-			pl.anti[p] = t
-		}
+		pl.put(p, best.n)
 	}
 	return best, why
 }
@@ -771,8 +857,7 @@ func (s *drainState) drain(name string) NodeDrain {
 	for _, p := range s.byNode[name] {
 		if !staysOnDrain(p) {
 			moving = append(moving, p)
-			delete(pl.at, p)
-			delete(pl.anti, p)
+			pl.remove(p)
 		}
 	}
 	for _, n := range pl.nodes {

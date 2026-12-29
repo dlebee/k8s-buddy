@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 )
@@ -13,6 +14,7 @@ type TrafficDoor struct {
 	Namespace string           `json:"namespace"`
 	Name      string           `json:"name"`
 	Addresses []string         `json:"addresses"`
+	DNS       []string         `json:"dns,omitempty"` // names given to its load balancer
 	Internal  bool             `json:"internal,omitempty"`
 	Problem   string           `json:"problem,omitempty"` // why nothing gets in
 	Ready     int              `json:"ready"`
@@ -25,10 +27,53 @@ type TrafficService struct {
 	Namespace string   `json:"namespace"`
 	Name      string   `json:"name"`
 	Ingresses []string `json:"ingresses"` // the ingresses or routes that lead to it
-	Hosts     []string `json:"hosts"`
+	URLs      []string `json:"urls"`      // where its ingresses answer
 	Missing   bool     `json:"missing,omitempty"`
 	Total     int      `json:"total"` // 0: scaled to nothing, or its pods aren't in this cluster
 	Pods      []string `json:"pods"`  // UIDs of its ready pods
+}
+
+// lbNames are the DNS names a load balancer service asks for: from external-dns, and the label Azure
+// puts in front of its own domain for the region. They come from annotations; nothing is looked up.
+func lbNames(s *corev1.Service, region string) []string {
+	if s.Spec.Type != corev1.ServiceTypeLoadBalancer {
+		return nil
+	}
+	var names []string
+	for _, n := range strings.Split(s.Annotations["external-dns.alpha.kubernetes.io/hostname"], ",") {
+		if n = strings.TrimSuffix(strings.TrimSpace(n), "."); n != "" && !slices.Contains(names, n) {
+			names = append(names, n)
+		}
+	}
+	label := strings.TrimSpace(s.Annotations["service.beta.kubernetes.io/azure-dns-label-name"])
+	if label != "" && region != "" && !isInternalLB(s) { // it belongs to a public address
+		domain := "cloudapp.azure.com"
+		switch {
+		case strings.HasPrefix(region, "china"):
+			domain = "cloudapp.chinacloudapi.cn"
+		case strings.HasPrefix(region, "usgov"), strings.HasPrefix(region, "usdod"):
+			domain = "cloudapp.usgovcloudapi.net"
+		}
+		names = append(names, label+"."+region+"."+domain)
+	}
+	return names
+}
+
+// nameDoors gives the doors that are load balancer services their DNS names.
+func nameDoors(doors []TrafficDoor, svcs []*corev1.Service, nodes []*corev1.Node) {
+	region := ""
+	for _, n := range nodes {
+		region = firstNonEmpty(region, strings.ToLower(n.Labels["topology.kubernetes.io/region"]))
+	}
+	at := map[string]*corev1.Service{}
+	for _, s := range svcs {
+		at[s.Namespace+"/"+s.Name] = s
+	}
+	for i, d := range doors {
+		if s := at[d.Namespace+"/"+d.Name]; s != nil && d.Kind != "gateway" {
+			doors[i].DNS = lbNames(s, region)
+		}
+	}
 }
 
 // trafficDoors turns the exposure map into doors. used holds the UIDs of all the pods it goes through.
@@ -82,7 +127,7 @@ func trafficDoors(entries []ExposureEntry, pods []*corev1.Pod) (doors []TrafficD
 				if !ok {
 					i = len(d.Services)
 					at[k] = i
-					t := TrafficService{Namespace: s.Namespace, Name: s.Name, Ingresses: []string{}, Hosts: []string{}, Missing: s.Missing}
+					t := TrafficService{Namespace: s.Namespace, Name: s.Name, Ingresses: []string{}, URLs: []string{}, Missing: s.Missing}
 					t.Pods, t.Total = resolve(s.Namespace, s.Workloads)
 					d.Services = append(d.Services, t)
 				}
@@ -90,8 +135,15 @@ func trafficDoors(entries []ExposureEntry, pods []*corev1.Pod) (doors []TrafficD
 					d.Services[i].Ingresses = append(d.Services[i].Ingresses, ing.Name)
 				}
 				for _, h := range ing.Hosts {
-					if !slices.Contains(d.Services[i].Hosts, h) {
-						d.Services[i].Hosts = append(d.Services[i].Hosts, h)
+					if h == "" || h == "*" {
+						continue // any name: there is no URL to show
+					}
+					u := "http://" + h
+					if ing.TLS {
+						u = "https://" + h
+					}
+					if !slices.Contains(d.Services[i].URLs, u) {
+						d.Services[i].URLs = append(d.Services[i].URLs, u)
 					}
 				}
 			}

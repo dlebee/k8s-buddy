@@ -24,6 +24,7 @@ type LogOptions struct {
 	Follow    bool
 	Previous  bool
 	Since     time.Time // when set, lines from this time on instead of the last Tail lines
+	Newest    bool      // with Since: no more than the last Tail of them
 }
 
 type LogLine struct {
@@ -120,6 +121,9 @@ func streamLogs(ctx context.Context, cs kubernetes.Interface, ns string, s LogSt
 		po.TailLines = &tail
 	} else {
 		po.SinceTime = &metav1.Time{Time: o.Since}
+		if o.Newest {
+			po.TailLines = &o.Tail
+		}
 	}
 	req := cs.CoreV1().Pods(ns).GetLogs(s.Pod, po)
 	rc, err := req.Stream(ctx)

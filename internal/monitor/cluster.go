@@ -130,6 +130,7 @@ type cluster struct {
 	metricsCache  *metricsCacheEntry
 	nodeMetricsMu sync.Mutex
 	nodeMetrics   *nodeMetricsCacheEntry
+	requests      requestLog // what nginx controllers logged, see upgrade_errors.go
 	retry         chan struct{}
 	lastRecheck   time.Time // last connection check a failed watch asked for
 	azureCLI      bool
@@ -150,6 +151,7 @@ type cluster struct {
 	pvs            corelisters.PersistentVolumeLister
 	storageClasses storagelisters.StorageClassLister
 	up             *upgradeTracker
+	lowerSeen      int       // answers in a row with a lower version than the one known
 	versionAsked   time.Time // last version check the upgrade view asked for
 }
 
@@ -301,6 +303,14 @@ func (c *cluster) serverVersion() (string, error) {
 func (c *cluster) onVersion(v string) {
 	c.mu.Lock()
 	prev := c.version
+	// While several API servers are upgraded one by one, old and new ones answer in turn. A lower
+	// version only counts once it was the answer three times in a row.
+	if prev != "" && compareVersions(v, prev) < 0 && c.lowerSeen < 2 {
+		c.lowerSeen++
+		v = prev
+	} else {
+		c.lowerSeen = 0
+	}
 	c.version = v
 	c.failures = 0
 	c.lastErr = ""

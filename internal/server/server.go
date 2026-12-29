@@ -201,6 +201,21 @@ func (s *Server) Handler() http.Handler {
 		}
 		writeJSON(w, d)
 	})
+	mux.HandleFunc("POST /api/upgrade/done", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.mgr.MarkUpgrade(r.URL.Query().Get("cluster"), r.URL.Query().Get("undo") != "1"); err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /api/upgrade/errors", func(w http.ResponseWriter, r *http.Request) {
+		d, err := s.mgr.UpgradeErrors(r.Context(), r.URL.Query().Get("cluster"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		writeJSON(w, d)
+	})
 	mux.HandleFunc("GET /api/kinds", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, monitor.Kinds()) })
 	mux.HandleFunc("GET /api/lists", s.lists.handleGet)
 	mux.HandleFunc("PUT /api/lists", s.lists.handlePut)

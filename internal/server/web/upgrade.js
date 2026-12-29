@@ -2,7 +2,7 @@
 // drain up, and where each node's pods and disks could go. During it: which node is being drained,
 // where its pods went, and whether the ingress controllers and gateways keep answering. Only for
 // watching: the upgrade is started elsewhere.
-import { api, ago } from '/static/common.js';
+import { api, ago, post } from '/static/common.js';
 import { inScope } from '/static/scope.js';
 import { html, mountScreen, useState, useRef, useEffect } from '/static/ui.js';
 import { Galaxy } from '/static/galaxy.js';
@@ -10,7 +10,7 @@ import { Head, ScopeChip, Pickers } from '/static/components.js';
 
 const TITLE = 'Upgrading k8s';
 const SUB = 'Preview what draining each node would do, then follow the upgrade. k8s-buddy only watches.';
-const EVERY = 5000, EVERY_GALAXY = 2000; // pods in flight are followed more closely
+const EVERY = 5000, EVERY_GALAXY = 2000, EVERY_LOGS = 10000; // pods in flight are followed more closely
 const plural = (n, w, many = `${w}s`) => `${n} ${n === 1 ? w : many}`;
 const dur = (s) => (s < 60 ? `${Math.round(s)}s` : s < 3600 ? `${Math.floor(s / 60)}m ${Math.round(s % 60)}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`);
 const clean = (e) => e.message.replace(/^\d+ /, '');
@@ -52,10 +52,10 @@ let picked = { tab: 'live', simulate: '', look: 'panels' }; // the open tab, the
 try { picked = { ...picked, ...JSON.parse(sessionStorage.getItem(PICK)) }; } catch { /* no storage */ }
 
 let gen = 0;
-export async function upgradeView(view, { current, monitored, open }) {
+export async function upgradeView(view, { current, monitored, open, drawer, toast, count }) {
   const g = ++gen;
   const clusters = monitored.filter((n) => inScope('clusters', n));
-  mountScreen(view, html`<${Upgrade} key=${g} clusters=${clusters} monitored=${monitored} current=${current} open=${open} />`);
+  mountScreen(view, html`<${Upgrade} key=${g} clusters=${clusters} monitored=${monitored} current=${current} open=${open} drawer=${drawer} toast=${toast} count=${count} />`);
 }
 
 // usePoll asks for url every few seconds and keeps the last good answer when one fails. Another url
@@ -82,7 +82,7 @@ function usePoll(url, turn, every = EVERY) {
   return got.url === url ? got : {};
 }
 
-function Upgrade({ clusters, monitored, open }) {
+function Upgrade({ clusters, monitored, open, drawer, toast, count }) {
   const scope = clusters.join(',');
   const [turn, setTurn] = useState(0);
   const { data: list, error, at, turn: answered } = usePoll(clusters.length ? '/api/upgrades?' + new URLSearchParams({ cluster: scope }) : null, turn);
@@ -96,7 +96,14 @@ function Upgrade({ clusters, monitored, open }) {
   if (!list.length) return shell(html`<div class="card empty">No cluster is connected yet.</div>`);
   const names = list.map((c) => c.cluster).sort((a, b) => a.localeCompare(b));
   // Being upgraded: also one stopped halfway, and one whose last node was replaced a moment ago.
-  const active = list.filter((c) => ['upgrading', 'draining', 'finishing', 'mixed'].includes(c.state) || (c.run && !c.run.ended));
+  const going = list.filter((c) => ['upgrading', 'draining', 'finishing', 'mixed'].includes(c.state) || (c.run && !c.run.ended));
+  const active = going.filter((c) => !c.marked), marked = going.filter((c) => c.marked).sort((a, b) => a.cluster.localeCompare(b.cluster));
+  // Marking only takes it out of this view. It comes back by itself when something new happens.
+  const mark = async (name, undo) => {
+    try { await post('/api/upgrade/done?' + new URLSearchParams({ cluster: name, ...(undo ? { undo: 1 } : {}) })); } catch (e) { toast(clean(e)); return; }
+    if (!undo) toast(`${name} is marked as completed. It comes back if another node is drained, joins or changes version.`);
+    setTurn((n) => n + 1); count();
+  };
   const sim = names.includes(mine.simulate) ? mine.simulate : names.length === 1 ? names[0] : '';
   const galaxy = mine.look === 'galaxy';
   const tabs = html`<div class="tabs up-tabs" role="tablist">${[['live', 'Upgrading', active.length], ['simulate', 'Simulate']].map(([k, l, n]) => html`<button key=${k} type="button" role="tab" data-uptab=${k}
@@ -107,10 +114,11 @@ function Upgrade({ clusters, monitored, open }) {
       <span class="muted small">Drains each node on paper, with the pods and budgets as they are now. Nothing is changed.</span></div>
     ${sim ? html`<${Cluster} key=${'sim ' + sim} name=${sim} open=${open} turn=${turn} sim=${true} />` : null}`);
   active.sort((a, b) => a.cluster.localeCompare(b.cluster)); // each stays where it is while states change
-  if (!active.length) return shell(html`${tabs}<div class="card empty">No cluster is being upgraded right now. One shows up here by itself once a node is being drained or replaced.</div>`);
-  return shell(html`${tabs}
+  const hidden = marked.length ? html`<div class="up-marked small muted">Marked as completed: ${marked.map((c) => html`<span key=${c.cluster}>${c.cluster} <button type="button" class="btn small" data-unmark=${c.cluster} onClick=${() => mark(c.cluster, true)}>Show again</button></span>`)}</div>` : null;
+  if (!active.length) return shell(html`${tabs}${hidden}<div class="card empty">No cluster is being upgraded right now. One shows up here by itself once a node is being drained or replaced.</div>`);
+  return shell(html`${tabs}${hidden}
     <div class="up-look"><div class="seg">${[['panels', 'Panels'], ['galaxy', 'Galaxy']].map(([k, l]) => html`<button key=${k} type="button" data-look=${k} aria-pressed=${String(mine.look === k)} class=${mine.look === k ? 'on' : ''} onClick=${() => pick({ look: k })}>${l}</button>`)}</div></div>
-    ${galaxy ? html`<${Galaxies} names=${active.map((c) => c.cluster)} open=${open} turn=${turn} close=${() => pick({ look: 'panels' })} />` : html`<div class="up-all">${active.map((c) => html`<div class="up-one" key=${c.cluster} data-cluster=${c.cluster}><${Cluster} name=${c.cluster} open=${open} turn=${turn} /></div>`)}</div>`}`);
+    ${galaxy ? html`<${Galaxies} names=${active.map((c) => c.cluster)} open=${open} drawer=${drawer} mark=${mark} turn=${turn} close=${() => pick({ look: 'panels' })} />` : html`<div class="up-all">${active.map((c) => html`<div class="up-one" key=${c.cluster} data-cluster=${c.cluster}><${Cluster} name=${c.cluster} open=${open} turn=${turn} mark=${mark} /></div>`)}</div>`}`);
 }
 
 function Progress({ s }) {
@@ -140,13 +148,14 @@ function movesTip(s) {
 function nodesText(s) {
   if (s.state === 'idle') return s.progress && s.progress.moved ? 'the drain is over, moved pods ready' : plural(s.nodes, 'node');
   if (s.state === 'complete') return `all ${plural(s.scope, 'node')} upgraded, moved pods ready`;
-  if (s.state !== 'finishing') return `${s.done} of ${s.scope} nodes done`;
+  if (s.state !== 'finishing') return `${s.done} of ${s.scope} nodes done${(s.away || []).length ? `, ${s.away.length} being replaced` : ''}`;
   const at = (ph) => (s.nodeList || []).filter((n) => n.phase === ph).map((n) => n.name).join(', ');
+  const back = [at('replacing'), ...(s.away || [])].filter(Boolean).join(', ');
   const leaving = (s.nodeList || []).filter((n) => n.phase === 'draining');
   return [s.done && (s.done === s.scope ? `all ${plural(s.scope, 'node')} upgraded` : `${s.done} of ${s.scope} nodes ready`),
     s.settling && `${plural(s.settling, 'moved pod')} not ready yet`,
     leaving.length && `${plural(leaving.reduce((t, n) => t + n.pods, 0), 'pod')} still to leave ${leaving.map((n) => n.name).join(', ')}`,
-    at('drained') && `${at('drained')} emptied, still closed to pods`, at('replacing') && `${at('replacing')} being replaced`, at('down') && `${at('down')} not ready`, at('joining') && `${at('joining')} joining`].filter(Boolean).join(' · ');
+    at('drained') && `${at('drained')} emptied, still closed to pods`, back && `${back} being replaced`, at('down') && `${at('down')} not ready`, at('joining') && `${at('joining')} joining`].filter(Boolean).join(' · ');
 }
 
 function movesText(s) {
@@ -159,29 +168,62 @@ function movesText(s) {
   return `${percent(s)}% · about ${Math.max(0, p.moved + p.unseen - s.settling)} of ${p.moved + p.unseen + p.toGo} pod moves`;
 }
 
+// Failing is what the access log of an ingress controller says, in the side drawer. With a service, only
+// what failed for that one.
+function Failing({ door, service, open }) {
+  if (!door) return html`<div class="empty">This ingress controller isn't there any more.</div>`;
+  const time = (t) => new Date(t).toLocaleTimeString(), of = (c) => (c.requests ? `${c.errors} of ${c.requests} requests failed` : 'no requests');
+  const list = door.failures.filter((f) => !service || f.service === service), [ns, name] = service ? service.split('/') : [door.namespace, door.name];
+  const row = (f, i, what) => html`<div class="up-fail" key=${i}>${what}<span class="small muted">×${f.count}<br />${ago(f.last)} ago</span></div>`;
+  return html`<div class="up-fails">
+    ${door.readable ? html`<dl class="kv"><dt>Last 5 minutes</dt><dd>${of(service ? door.services[service] || {} : door.recent)}</dd>${service ? html`<dt>Service</dt><dd>${service}</dd>` : html`<dt>Since ${time(door.since)}</dt><dd>${of(door.total)}</dd>`}</dl>` : null}
+    ${door.problem || !door.readable ? html`<p>${door.problem || 'No access log lines that k8s-buddy can read. The access log may be turned off, or have a format of its own, so there is no error rate to show.'}</p>` : null}
+    <p><button class="btn small" onClick=${() => open(ns, name)}>Open the service</button></p>
+    ${door.readable ? html`<div class="section-title">Answered with a 5xx</div>${list.length ? list.map((f, i) => row(f, i, html`<span class="pill bad">${f.status}</span><span><b>${f.method || 'Unreadable request'} ${f.path}</b><br /><span class="small muted">${[f.host, f.service].filter(Boolean).join(' · ')}</span></span>`)) : html`<p class="muted">None since ${time(door.since)}.</p>`}` : null}
+    ${door.reasons.length ? html`<div class="section-title">What nginx wrote in its error log${service ? ', for all services' : ''}</div>${door.reasons.map((f, i) => row(f, i, html`<span><b>${f.reason}</b><br /><span class="small muted">${f.host}</span></span>`))}` : null}
+    <p class="small muted">Read from the controller's own logs while Galaxy is open, and kept for an hour in memory only. Client addresses and whatever follows a ? in a request are left out.${door.sampled ? ' This controller is too busy to read every line: these are counts of the newest ones.' : ''}</p>
+  </div>`;
+}
+
 // Feed keeps asking about one cluster and hands its answers on. It shows nothing itself.
 function Feed({ name, turn, give }) {
   const { data, error } = usePoll('/api/upgrade?' + new URLSearchParams({ cluster: name, node: '', pods: 1 }), turn, EVERY_GALAXY);
-  useEffect(() => { if (data || error) give(name, data, error); }, [data, error]);
+  const { data: errors } = usePoll('/api/upgrade/errors?' + new URLSearchParams({ cluster: name }), turn, EVERY_LOGS);
+  useEffect(() => { if (data || error) give(name, { ...(data ? { d: data } : {}), error }); }, [data, error]);
+  useEffect(() => { if (errors) give(name, { errors }); }, [errors]);
   return null;
 }
 
 // Galaxies shows all the clusters being upgraded in one sky.
-function Galaxies({ names, open, turn, close }) {
+function Galaxies({ names, open, drawer, mark, turn, close }) {
   const [got, setGot] = useState({});
-  const give = (name, d, error) => setGot((old) => ({ ...old, [name]: { d: d || (old[name] || {}).d, error } }));
+  const give = (name, news) => setGot((old) => ({ ...old, [name]: { ...old[name], ...news } }));
   const list = names.map((name) => {
-    const { d, error } = got[name] || {};
-    return d && d.status === 'ok' ? { name, d, error, state: STATE[d.state][1], moves: movesText(d), percent: percent(d) } : { name, d, error };
+    const { d, error, errors } = got[name] || {};
+    return d && d.status === 'ok' ? { name, d, error, errors, state: STATE[d.state][1], moves: movesText(d), percent: percent(d) } : { name, d, error };
   });
   const known = list.filter((c) => c.state), many = names.length > 1;
   const events = known.flatMap((c) => c.d.events.map((e) => ({ ...e, cluster: many ? c.name : '' }))).sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, 200);
   const go = (cluster, kind, namespace, name) => open(kind, { cluster, namespace, name });
+  const unmet = (cluster) => drawer({
+    eyebrow: html`<span class="pill warn">Workloads</span>${cluster}`, title: 'Not at the desired state',
+    tabs: [{ label: 'Workloads', live: true, load: async () => {
+      const d = await api('/api/upgrade?' + new URLSearchParams({ cluster }));
+      return d.status === 'ok' ? html`<${UnmetList} d=${d} go=${(kind, ns, n) => go(cluster, kind, ns, n)} />` : html`<div class="empty">${d.error || 'Still loading this cluster…'}</div>`;
+    } }],
+  });
+  const requests = (cluster, namespace, name, service) => drawer({
+    eyebrow: html`<span class="pill accent">Ingress controller</span>${cluster} · ${namespace}`, title: name,
+    tabs: [{ label: 'Failing requests', live: true, load: async () => {
+      const door = (await api('/api/upgrade/errors?' + new URLSearchParams({ cluster }))).find((e) => e.namespace === namespace && e.name === name);
+      return html`<${Failing} door=${door} service=${service} open=${(ns, n) => go(cluster, 'services', ns, n)} />`;
+    } }],
+  });
   return html`${names.map((n) => html`<${Feed} key=${n} name=${n} turn=${turn} give=${give} />`)}
-    <${Galaxy} list=${list} go=${go} events=${eventList({ events }, true)} close=${close} />`;
+    <${Galaxy} list=${list} go=${go} requests=${requests} unmet=${unmet} mark=${mark} events=${eventList({ events }, true)} close=${close} />`;
 }
 
-function Cluster({ name, open, sim, turn }) {
+function Cluster({ name, open, sim, turn, mark }) {
   const [node, setNode] = useState('');
   const url = '/api/upgrade?' + new URLSearchParams({ cluster: name, node, ...(sim ? { simulate: 1 } : {}) });
   const { data, error } = usePoll(url, turn);
@@ -203,7 +245,8 @@ function Cluster({ name, open, sim, turn }) {
   return html`
     ${notes.length ? html`<div class="q-banner" title=${d.error || ''}><div>${notes.map((t) => html`<div key=${t}>${t}</div>`)}</div></div>` : null}
     <div class="up-grid">
-      <${Status} d=${d} sim=${sim} />
+      <${Status} d=${d} sim=${sim} mark=${mark} />
+      ${sim ? null : html`<${Unmet} d=${d} go=${go} />`}
       ${sim ? html`<${Risks} d=${d} go=${go} />` : html`<${Holding} d=${d} go=${go} />`}
       <${Nodes} d=${d} sim=${sim} node=${sel ? node : ''} pick=${pick} />
       <${Doors} d=${d} />
@@ -229,7 +272,7 @@ function Row({ name, sub, pill, right, why, onClick }) {
   return onClick ? html`<button type="button" class="up-row" onClick=${onClick}>${inner}</button>` : html`<div class="up-row">${inner}</div>`;
 }
 
-function Status({ d, sim }) {
+function Status({ d, sim, mark }) {
   const ahead = d.nodeList.filter((n) => n.phase !== 'done' && n.phase !== 'joining');
   const sum = (k) => ahead.reduce((t, n) => t + n[k], 0);
   const run = d.run;
@@ -241,7 +284,7 @@ function Status({ d, sim }) {
   ];
   return html`<section class="card up-panel full up-status" data-panel="status">
     <div class="up-now" title=${[STATE_TEXT[d.state], ...d.signals].join('\n')}>
-      <div class="up-row-top"><${Pill} p=${STATE[d.state]} /><b>${d.cluster}</b><span class="muted small">${nodesText(d)}</span><span class="spacer"></span><span class="small" title=${movesTip(d)}>${movesText(d)}</span></div>
+      <div class="up-row-top"><${Pill} p=${STATE[d.state]} /><b>${d.cluster}</b><span class="muted small">${nodesText(d)}</span><span class="spacer"></span><span class="small" title=${movesTip(d)}>${movesText(d)}</span>${sim ? null : html`<button type="button" class="btn small" data-mark=${d.cluster} title="Take this cluster out of the view. Nothing changes in the cluster, and it comes back when something new happens." onClick=${() => mark(d.cluster)}>Mark completed</button>`}</div>
       ${d.state === 'idle' ? null : html`<${Progress} s=${d} />`}
       <div class="muted small up-cut">${d.version}${run ? (run.ended ? ` · ended ${ago(run.ended)} ago, took ${dur((new Date(run.ended) - new Date(run.started)) / 1000)}` : ` · watched for ${ago(run.started)}`) : ''}${d.signals.length ? ` · ${d.signals[0]}` : ''}</div>
     </div>
@@ -261,6 +304,20 @@ function Risks({ d, go }) {
 }
 
 // Holding is what stops a drain that is going on right now: budgets that refuse to let its pods go.
+// Unmet lists the workloads that don't have what they ask for, whether or not the upgrade is why.
+const KIND = { deployments: 'Deployment', statefulsets: 'StatefulSet', daemonsets: 'DaemonSet' };
+function UnmetList({ d, go }) {
+  return html`${d.unread.length ? html`<p class="small muted">Can't read ${d.unread.join(', ')}: they are left out.</p>` : null}
+    ${d.unmet.map((w) => html`<button type="button" class="up-unmet" key=${`${w.kind}/${w.namespace}/${w.name}`} onClick=${() => go(w.kind, w.namespace, w.name)}>
+      <span class=${`pill ${w.ready ? 'warn' : 'bad'}`}>${w.ready}/${w.desired}</span><span><b>${w.name}</b> <span class="small muted">${KIND[w.kind]} · ${w.namespace}</span></span>
+      <span class="small muted">${[w.ready < w.desired && `${plural(w.desired - w.ready, 'pod')} not ready`, w.old && `${plural(w.old, 'old pod')} to replace`].filter(Boolean).join(' · ')}</span></button>`)}
+    ${d.unmet.length ? null : html`<p class="small muted">${d.workloads ? `All ${d.workloads} have the pods they ask for.` : 'Nothing to show.'}</p>`}`;
+}
+function Unmet({ d, go }) {
+  if (!d.unmet.length && !d.unread.length) return null;
+  return html`<${Panel} id="unmet" full=${true} title="Not at the desired state" info=${d.unmet.length ? `${d.unmet.length} of ${d.workloads} workloads` : ''} tip="Workloads without all the ready pods they ask for, or still rolling out, whether or not the upgrade is why"><${UnmetList} d=${d} go=${go} /><//>`;
+}
+
 function Holding({ d, go }) {
   const draining = d.nodeList.filter((n) => n.phase === 'draining').map((n) => n.name);
   const risks = d.risks.filter((r) => r.kind === 'budget').map((r) => ({ ...r, nodes: r.nodes.filter((n) => draining.includes(n)) })).filter((r) => r.nodes.length);

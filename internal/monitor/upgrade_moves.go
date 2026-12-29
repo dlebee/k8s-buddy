@@ -85,8 +85,7 @@ func (s *drainState) rollingMoves(phases map[string]string, apart map[string]boo
 		evicted := parked
 		for _, p := range out {
 			moves[p.UID]++
-			delete(pl.at, p)
-			delete(pl.anti, p)
+			pl.remove(p)
 			if kind, _ := workloadOf(p); kind != "Pod" { // nothing starts a bare pod again
 				evicted = append(evicted, p)
 			}

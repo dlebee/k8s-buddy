@@ -1252,14 +1252,14 @@ async function upgradePage() {
   if (current !== 'upgrade') return;
   const monitored = ov.clusters.filter((c) => c.status !== 'excluded').map((c) => c.name);
   pruneClusters(monitored);
-  await upgradeView(view, { current: () => current, monitored, open: openRelated });
+  await upgradeView(view, { current: () => current, monitored, open: openRelated, drawer: openDrawer, toast, count: refreshUpgrades });
 }
 
 // The sidebar counts the clusters being upgraded, whatever screen is open.
 async function refreshUpgrades() {
   if (document.hidden) return;
   try {
-    const n = (await api('/api/upgrades')).filter((c) => ['upgrading', 'draining', 'finishing'].includes(c.state)).length;
+    const n = (await api('/api/upgrades')).filter((c) => !c.marked && ['upgrading', 'draining', 'finishing'].includes(c.state)).length;
     document.getElementById('navUpgrade').textContent = n ? String(n) : '';
   } catch { /* the next one */ }
 }
