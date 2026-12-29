@@ -224,6 +224,7 @@ function AlertRow({ a, after = render }) {
         ${' '}<span>${a.resolved ? 'resolved ' + ago(a.resolvedAt) + ' ago' : 'seen ' + ago(a.lastSeen) + ' ago'}</span>${a.count > 1 && html`<span>×${a.count}</span>`}${a.snoozed && html`<span class="pill">snoozed</span>`}${a.muted && html`<span class="pill" title=${a.mutedUntil ? `Until ${untilText(a.mutedUntil)}` : 'For good'}>muted${a.mutedUntil && ` · ${timeLeft(new Date(a.mutedUntil))} left`}</span>`}</div>
       <div class="title">${a.title}</div>
       ${a.detail && html`<div class="detail">${a.detail}</div>`}
+      ${a.mutedNote && html`<div class="detail">Muted because: <i>${a.mutedNote}</i></div>`}
     </div>
     <div class="actions">
       <button class="btn sm primary" data-act="open" onClick=${(e) => act(e, 'open')}>Open</button>
@@ -1233,6 +1234,7 @@ function alertDrawer(a) {
       <dt>First seen</dt><dd>${new Date(a.firstSeen).toLocaleString()} (${ago(a.firstSeen)} ago)</dd>
       <dt>Last seen</dt><dd>${ago(a.lastSeen)} ago${a.count > 1 && ` · ×${a.count}`}</dd>
       <dt>State</dt><dd>${a.resolved ? 'resolved ' + ago(a.resolvedAt) + ' ago' : a.muted ? (a.mutedUntil ? `muted until ${untilText(a.mutedUntil)}` : 'muted for good') : a.snoozed ? 'snoozed' : 'open'}</dd>
+      ${a.mutedNote && html`<dt>Muted because</dt><dd>${a.mutedNote}</dd>`}
     </dl>
     ${a.detail && html`<pre class="code">${a.detail}</pre>`}
     ${a.source === 'azure' && !a.resolved && html`<p><button class="btn primary" data-azure-login>Sign in to Azure</button></p>`}
@@ -1410,18 +1412,20 @@ function askForm(form, focus) {
 
 function MuteForm({ a, done }) {
   const [days, setDays] = useState(7);
+  const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const submit = async (e) => {
     e.preventDefault();
     if (days === null || busy) return;
     setBusy(true); setErr('');
-    try { await post(`/api/alerts/${a.id}/mute${days ? `?days=${days}` : ''}`); done(days ? plural(days, 'day') : 'good'); } catch (e2) { setErr(e2.message.replace(/^\d+ /, '')); setBusy(false); }
+    try { await api(`/api/alerts/${a.id}/mute${days ? `?days=${days}` : ''}`, { method: 'POST', body: JSON.stringify({ note: note.trim() }) }); done(days ? plural(days, 'day') : 'good'); } catch (e2) { setErr(e2.message.replace(/^\d+ /, '')); setBusy(false); }
   };
   return html`<form class="tag-box ask-box ack-box" role="dialog" aria-modal="true" aria-labelledby="muteT" onSubmit=${submit}>
     <div class="tag-head"><b id="muteT">Mute ${a.title}</b>
       <span class="muted">${days === 0 ? 'Hidden and not counted from now on.' : 'Hidden and not counted for a while. If the problem is still there when the mute ends, it comes back by itself.'} Show muted lists it in the meantime.</span></div>
     <div class="ack-body"><${DayPicker} value=${days} forGood=${true} onPick=${setDays} />
+      <input class="input" id="muteNote" maxlength="500" placeholder="Reason (optional), e.g. fixed in the next release" value=${note} onInput=${(e) => setNote(e.currentTarget.value)} />
       ${days === null && html`<span class="muted" style="color:var(--bad)">Mute for 1 to 365 days.</span>`}
       ${err && html`<span style="color:var(--bad)">${err}</span>`}</div>
     <div class="tag-foot"><span class="spacer"></span><button type="button" class="btn sm" onClick=${() => done(false)}>Cancel</button>
@@ -1431,7 +1435,7 @@ function MuteForm({ a, done }) {
 
 // muteAlert asks for how long, and mutes the alert. True when done.
 async function muteAlert(a) {
-  const how = await askForm((done) => html`<${MuteForm} a=${a} done=${done} />`, '#muteOk');
+  const how = await askForm((done) => html`<${MuteForm} a=${a} done=${done} />`, '#muteNote');
   if (how) toast(`Muted for ${how}`);
   return !!how;
 }
@@ -1835,7 +1839,7 @@ function Settings({ s, ov, startTab }) {
       ${row('clusters', 'Ignored namespaces', html`One per line. Globs work, e.g. <code>preview-*</code>.`, html`
         <textarea class="input" id="ignoredNamespaces" placeholder="kube-system" value=${form.ignoredNamespaces} onInput=${field('ignoredNamespaces')}></textarea>`)}
       ${row('alerts', 'Muted alerts', 'Alerts you muted, for some days or for good.', html`
-        <div id="muted">${form.muted.length ? form.muted.map((k) => html`<div key=${k} style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><code style="flex:1;word-break:break-all">${k}</code><span class="muted" style="white-space:nowrap;font-size:12px">${s.mutedUntil?.[k] ? `until ${untilText(s.mutedUntil[k])}` : 'for good'}</span><button class="btn sm" data-unmute=${k} onClick=${() => set((f) => ({ muted: f.muted.filter((x) => x !== k) }))}>Unmute</button></div>`) : html`<span class="muted">None</span>`}</div>`)}
+        <div id="muted">${form.muted.length ? form.muted.map((k) => html`<div key=${k} style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><div style="flex:1;min-width:0;overflow-wrap:anywhere"><code>${k}</code>${s.mutedNotes?.[k] && html`<div class="muted" style="font-size:12px"><i>${s.mutedNotes[k]}</i></div>`}</div><span class="muted" style="white-space:nowrap;font-size:12px">${s.mutedUntil?.[k] ? `until ${untilText(s.mutedUntil[k])}` : 'for good'}</span><button class="btn sm" data-unmute=${k} onClick=${() => set((f) => ({ muted: f.muted.filter((x) => x !== k) }))}>Unmute</button></div>`) : html`<span class="muted">None</span>`}</div>`)}
     </div>
     <div class="save-bar"><span class="muted" id="dirty">${dirty ? 'Unsaved changes' : ''}</span><button class="btn primary" id="save" disabled=${dead} onClick=${() => save()}>Save changes</button></div>`;
 }

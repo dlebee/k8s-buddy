@@ -190,6 +190,7 @@ func (s *Settings) ForgetContext(name string) {
 	s.ExcludedContexts = slices.DeleteFunc(s.ExcludedContexts, func(n string) bool { return n == name })
 	s.MutedKeys = slices.DeleteFunc(s.MutedKeys, func(k string) bool { return clusterOf(k) == name })
 	maps.DeleteFunc(s.MutedUntil, func(k string, _ time.Time) bool { return clusterOf(k) == name })
+	maps.DeleteFunc(s.MutedNotes, func(k, _ string) bool { return clusterOf(k) == name })
 	maps.DeleteFunc(s.MutedOOMs, func(k string, _ time.Time) bool { return clusterOf(k) == name })
 	maps.DeleteFunc(s.DoctorAcks, func(_ string, a DoctorAck) bool { return a.Cluster == name })
 	delete(s.ClusterTags, name)
@@ -219,6 +220,12 @@ func (s *Settings) MoveContext(from, to string) {
 				delete(s.MutedUntil, old)
 				if !slices.Contains(s.MutedKeys, k) {
 					s.MutedUntil[k] = t
+				}
+			}
+			if n, ok := s.MutedNotes[old]; ok {
+				delete(s.MutedNotes, old)
+				if !slices.Contains(s.MutedKeys, k) {
+					s.MutedNotes[k] = n
 				}
 			}
 		}

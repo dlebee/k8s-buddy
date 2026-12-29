@@ -8,7 +8,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"net"
@@ -169,10 +171,10 @@ func (s *Server) Handler() http.Handler {
 			Muted:    r.URL.Query().Get("muted") == "1",
 			Limit:    limit,
 		})
-		until := s.settings.Get().MutedUntil
+		st := s.settings.Get()
 		for i := range list {
 			if a := &list[i]; a.Muted {
-				a.MutedUntil = until[a.FullKey()]
+				a.MutedUntil, a.MutedNote = st.MutedUntil[a.FullKey()], st.MutedNotes[a.FullKey()]
 			}
 		}
 		writeJSON(w, list)
@@ -200,7 +202,16 @@ func (s *Server) Handler() http.Handler {
 			}
 			until = time.Now().AddDate(0, 0, days)
 		}
-		if err := s.settings.Update(func(st *config.Settings) { st.Mute(a.FullKey(), until) }); err != nil {
+		var req struct{ Note string } // optional, and so is the body
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if utf8.RuneCountInString(req.Note) > config.MaxMuteNote {
+			http.Error(w, fmt.Sprintf("The reason can be %d characters at most.", config.MaxMuteNote), http.StatusBadRequest)
+			return
+		}
+		if err := s.settings.Update(func(st *config.Settings) { st.Mute(a.FullKey(), until, req.Note) }); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -608,7 +619,7 @@ func (s *Server) Handler() http.Handler {
 		if err := s.settings.Update(func(st *config.Settings) {
 			// The page can only unmute. Its list may be older than a mute that has ended since.
 			in.MutedKeys = slices.DeleteFunc(slices.Clone(st.MutedKeys), func(k string) bool { return !slices.Contains(in.MutedKeys, k) })
-			in.MutedUntil = st.MutedUntil
+			in.MutedUntil, in.MutedNotes = st.MutedUntil, st.MutedNotes
 			in.MutedOOMs = st.MutedOOMs
 			in.DoctorAcks = st.DoctorAcks
 			in.Contexts = st.Contexts
