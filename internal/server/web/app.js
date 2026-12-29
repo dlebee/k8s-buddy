@@ -1521,10 +1521,10 @@ function Doctor({ rep }) {
         ${(rep.acknowledged || []).length > 0 && html`<p class="muted">${plural(rep.acknowledged.length, 'finding')} ignored or snoozed, not counted. <a href="#" onClick=${(e) => { e.preventDefault(); doctorOpen.add('acknowledged'); doctor(); setTimeout(() => document.querySelector('[data-check="acknowledged"]')?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 50); }}>See them</a></p>`}
         <p>${rep.running ? 'Looking for dangling services, broken ingresses, disruption budgets that block drains, orphaned volumes and more.'
           : ran ? `Last run ${ago(rep.finishedAt)} ago${rep.scheduled ? ' (automatic)' : ''}, took ${Math.max(1, Math.round((new Date(rep.finishedAt) - new Date(rep.startedAt)) / 1000))}s.${doctorNext(rep)}`
-          : 'Looks for dangling services and ingresses, PDBs that will block upgrades, orphaned disks, unused claims and leftover pods. Read-only.'}</p>
-        ${rep.running && !rep.scheduled && rep.progress && html`<${ScanProgress} p=${rep.progress} />`}</div>
+          : 'Looks for dangling services and ingresses, PDBs that will block upgrades, orphaned disks, unused claims and leftover pods. Read-only.'}</p></div>
       <div class="spacer"></div>
       <button class="btn primary" id="runDoctor" disabled=${!!rep.running} onClick=${async () => { await post('/api/doctor'); doctor(); }}>${rep.running ? html`<span class="spinner"></span>Running…` : ran ? 'Run again' : 'Run checkup'}</button>
+      ${rep.running && !rep.scheduled && rep.progress && html`<${ScanProgress} p=${rep.progress} />`}
     </div>
     ${ran && clusters.length > 0 && html`<div class="toolbar" style="margin-top:16px"><div class="seg" id="docOrder">${DOCTOR_ORDERS.map(([v, l]) => html`<button data-v=${v} class=${doctorOrder === v ? 'on' : ''} onClick=${() => setOrder(v)}>${l}</button>`)}</div>
       <${Pickers} clusters=${clusters} namespaces=${[...new Set(rep.findings.map((x) => x.namespace).filter(Boolean))].sort()} />

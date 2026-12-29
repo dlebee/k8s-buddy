@@ -685,7 +685,9 @@ td.dkc.bad { color: var(--bad); font-weight: 600; }
 .skipped p { margin: 0 0 8px; }
 
 /* How far a checkup is */
-.scan { max-width: 640px; }
-.scan .bar { height: 6px; border-radius: 3px; background: var(--border); }
+.hero:has(.scan) .spacer { display: none; }
+.hero:has(.scan) > div:first-child { flex: 1; min-width: 0; }
+.hero .scan { flex: 0 0 100%; }
+.scan .bar { height: 6px; border-radius: 3px; margin-top: 0; background: var(--border); }
 .scan .bar span { background: var(--accent); transition: width .3s; }
-.scan p { margin-top: 6px; font-size: 12px; }
+.hero .scan p { max-width: none; margin-top: 6px; font-size: 12px; }
