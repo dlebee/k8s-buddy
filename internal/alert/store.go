@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"slices"
 	"sync"
@@ -38,6 +39,7 @@ type Summary struct {
 type Store struct {
 	mu          sync.Mutex
 	active      map[string]*Alert
+	muted       map[string]*Alert // muted problems that are still true: only listed when asked for
 	history     []*Alert
 	filters     []Filter
 	historySize int
@@ -51,6 +53,7 @@ type Store struct {
 func NewStore() *Store {
 	return &Store{
 		active:      map[string]*Alert{},
+		muted:       map[string]*Alert{},
 		historySize: 1000,
 		snooze:      4 * time.Hour,
 		nudgeLevel:  Notice,
@@ -65,14 +68,7 @@ func (s *Store) Configure(filters []Filter, historySize int, snooze time.Duratio
 	s.historySize = historySize
 	s.snooze = snooze
 	s.nudgeLevel = nudge
-	var dropped []*Alert
-	for k, a := range s.active {
-		if !s.allowLocked(*a) {
-			s.resolveLocked(a)
-			delete(s.active, k)
-			dropped = append(dropped, a)
-		}
-	}
+	dropped := s.refilterLocked()
 	s.pruneLocked()
 	s.mu.Unlock()
 	for _, a := range dropped {
@@ -81,13 +77,76 @@ func (s *Store) Configure(filters []Filter, historySize int, snooze time.Duratio
 	s.publish(Event{Type: EventChanged})
 }
 
-func (s *Store) allowLocked(a Alert) bool {
-	for _, f := range s.filters {
-		if !f.Allow(context.Background(), a) {
-			return false
+// refilterLocked applies the filters to the alerts there are, and returns those no longer open.
+func (s *Store) refilterLocked() []*Alert {
+	var dropped []*Alert
+	for k, a := range s.active {
+		allowed, muted := s.allowLocked(*a)
+		if allowed && !muted {
+			continue
+		}
+		if muted {
+			cp := *a
+			s.muted[k] = &cp
+		}
+		s.resolveLocked(a)
+		delete(s.active, k)
+		dropped = append(dropped, a)
+		s.dirty = true
+	}
+	for k, a := range s.muted {
+		allowed, muted := s.allowLocked(*a)
+		if allowed && muted {
+			continue
+		}
+		delete(s.muted, k)
+		if allowed {
+			s.unmuteLocked(k, a)
 		}
 	}
-	return true
+	return dropped
+}
+
+// allowLocked reports whether the alert may be kept at all, and whether the user muted it.
+func (s *Store) allowLocked(a Alert) (allowed, muted bool) {
+	for _, f := range s.filters {
+		if f.Allow(context.Background(), a) {
+			continue
+		}
+		if _, ok := f.(muteFilter); !ok {
+			return false, false
+		}
+		muted = true
+	}
+	return true, muted
+}
+
+// unmuteLocked makes a muted alert that is still true an open one again, without announcing it as
+// new: the user just asked for it. The history entry it had before it was muted continues.
+func (s *Store) unmuteLocked(key string, a *Alert) {
+	s.dirty = true
+	for _, h := range s.history {
+		if h.ID == a.ID {
+			*h = *a
+			s.active[key] = h
+			return
+		}
+	}
+	s.active[key] = a
+	s.history = append(s.history, a)
+}
+
+// observeMutedLocked keeps a muted alert up to date. Nobody is told about it.
+func (s *Store) observeMutedLocked(a Alert, add bool) {
+	a.Count = max(a.Count, 1)
+	a.ID, a.FirstSeen, a.LastSeen = newID(), s.now(), s.now()
+	if cur, ok := s.muted[a.FullKey()]; ok {
+		a.ID, a.FirstSeen, a.AckedAt = cur.ID, cur.FirstSeen, cur.AckedAt
+		if add {
+			a.Count += cur.Count
+		}
+	}
+	s.muted[a.FullKey()] = &a
 }
 
 // Observe asserts a state alert is currently true.
@@ -104,7 +163,10 @@ func (s *Store) Record(a Alert) {
 
 func (s *Store) upsert(a Alert, add bool) {
 	s.mu.Lock()
-	if !s.allowLocked(a) {
+	if allowed, muted := s.allowLocked(a); !allowed || muted {
+		if allowed {
+			s.observeMutedLocked(a, add)
+		}
 		s.mu.Unlock()
 		return
 	}
@@ -174,6 +236,7 @@ func (s *Store) resolveWhere(match func(*Alert) bool) {
 			resolved = append(resolved, &cp)
 		}
 	}
+	maps.DeleteFunc(s.muted, func(_ string, a *Alert) bool { return match(a) })
 	if len(resolved) > 0 {
 		s.dirty = true
 		s.pruneLocked()
@@ -213,6 +276,7 @@ func (s *Store) RetainClusters(names []string) {
 		keep[n] = true
 	}
 	s.mu.Lock()
+	maps.DeleteFunc(s.muted, func(_ string, a *Alert) bool { return !keep[a.Cluster] })
 	var drop []string
 	seen := map[string]bool{}
 	for _, a := range s.history {
@@ -253,8 +317,21 @@ func (s *Store) RenameCluster(from, to string) {
 			changed = true
 		}
 	}
+	for k, a := range s.muted {
+		if a.Cluster != from {
+			continue
+		}
+		delete(s.muted, k)
+		if _, dup := s.muted[to+"|"+a.Key]; !dup {
+			a.Cluster = to
+			s.muted[a.FullKey()] = a
+		}
+		changed = true
+	}
 	if changed {
 		s.dirty = true
+		// The settings, mutes included, moved to the new name before the alerts did.
+		s.refilterLocked()
 	}
 	s.mu.Unlock()
 	if changed {
@@ -294,6 +371,7 @@ func (s *Store) PurgeClusters(names []string) {
 			delete(s.active, k)
 		}
 	}
+	maps.DeleteFunc(s.muted, func(_ string, a *Alert) bool { return drop[a.Cluster] })
 	changed := len(s.history) != n
 	if changed {
 		s.dirty = true
@@ -339,6 +417,11 @@ func (s *Store) ackWhere(match func(*Alert) bool) bool {
 func (s *Store) Get(id string) (Alert, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	for _, a := range s.muted {
+		if a.ID == id {
+			return *a, true
+		}
+	}
 	for _, a := range s.history {
 		if a.ID == id {
 			return *a, true
@@ -351,6 +434,7 @@ type Query struct {
 	Clusters []string // empty means all
 	// Scope: "pending" (default), "active" (unresolved incl. snoozed) or "all" (history).
 	Scope string
+	Muted bool // also the muted problems that are still true
 	Limit int
 }
 
@@ -376,6 +460,13 @@ func (s *Store) List(q Query) []Alert {
 		c := *a
 		c.Snoozed = !a.Resolved && !a.Pending(now, s.snooze)
 		out = append(out, c)
+	}
+	for _, a := range s.muted {
+		if q.Muted && (len(q.Clusters) == 0 || slices.Contains(q.Clusters, a.Cluster)) {
+			c := *a
+			c.Muted = true
+			out = append(out, c)
+		}
 	}
 	s.mu.Unlock()
 	slices.SortStableFunc(out, func(x, y Alert) int {

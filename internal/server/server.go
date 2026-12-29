@@ -166,6 +166,7 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, s.store.List(alert.Query{
 			Clusters: listParam(r, "cluster"),
 			Scope:    r.URL.Query().Get("scope"),
+			Muted:    r.URL.Query().Get("muted") == "1",
 			Limit:    limit,
 		}))
 	})
@@ -184,6 +185,20 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		if err := s.settings.Update(func(st *config.Settings) { st.MutedKeys = append(st.MutedKeys, a.FullKey()) }); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /api/alerts/{id}/unmute", func(w http.ResponseWriter, r *http.Request) {
+		a, ok := s.store.Get(r.PathValue("id"))
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		if err := s.settings.Update(func(st *config.Settings) {
+			st.MutedKeys = slices.DeleteFunc(st.MutedKeys, func(k string) bool { return k == a.FullKey() })
+		}); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}

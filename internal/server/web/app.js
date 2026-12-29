@@ -208,22 +208,27 @@ function AlertRow({ a, after = render }) {
   const act = async (e, name) => {
     e.stopPropagation();
     if (name === 'open') return alertDrawer(a);
-    await post(`/api/alerts/${a.id}/${name}`);
-    toast(name === 'ack' ? 'Snoozed' : 'Muted — undo in Settings');
+    try { await post(`/api/alerts/${a.id}/${name}`); } catch (ex) {
+      // A muted alert that just ended is gone from the list; anything else is a real failure.
+      toast(name === 'unmute' && ex.message.startsWith('404') ? 'It just ended. Unmute it in Settings' : ex.message.replace(/^\d+ /, ''));
+      return after();
+    }
+    toast({ ack: 'Snoozed', mute: 'Muted — undo with Show muted on the Alerts page', unmute: 'Unmuted' }[name]);
     after();
   };
   return html`<div class=${`alert ${a.severity} ${a.resolved ? 'resolved' : ''}`} data-id=${a.id} style="cursor:pointer" onClick=${() => alertDrawer(a)}>
     <div class="stripe"></div>
     <div>
       <div class="meta"><span class=${`pill ${SEV_PILL[a.severity]}`}>${a.severity}</span><b style="color:var(--text)">${a.cluster}</b>${a.namespace && html`<span>${a.namespace}</span>`}
-        ${' '}<span>${a.resolved ? 'resolved ' + ago(a.resolvedAt) + ' ago' : 'seen ' + ago(a.lastSeen) + ' ago'}</span>${a.count > 1 && html`<span>×${a.count}</span>`}${a.snoozed && html`<span class="pill">snoozed</span>`}</div>
+        ${' '}<span>${a.resolved ? 'resolved ' + ago(a.resolvedAt) + ' ago' : 'seen ' + ago(a.lastSeen) + ' ago'}</span>${a.count > 1 && html`<span>×${a.count}</span>`}${a.snoozed && html`<span class="pill">snoozed</span>`}${a.muted && html`<span class="pill">muted</span>`}</div>
       <div class="title">${a.title}</div>
       ${a.detail && html`<div class="detail">${a.detail}</div>`}
     </div>
     <div class="actions">
       <button class="btn sm primary" data-act="open" onClick=${(e) => act(e, 'open')}>Open</button>
-      ${!a.resolved && !a.snoozed && html`<button class="btn sm" data-act="ack" onClick=${(e) => act(e, 'ack')}>Snooze</button>`}
-      <button class="btn sm" data-act="mute" title="Never show this exact alert again" onClick=${(e) => act(e, 'mute')}>Mute</button>
+      ${!a.resolved && !a.snoozed && !a.muted && html`<button class="btn sm" data-act="ack" onClick=${(e) => act(e, 'ack')}>Snooze</button>`}
+      ${a.muted ? html`<button class="btn sm" data-act="unmute" title="Show and count this alert again" onClick=${(e) => act(e, 'unmute')}>Unmute</button>`
+        : html`<button class="btn sm" data-act="mute" title="Never show this exact alert again" onClick=${(e) => act(e, 'mute')}>Mute</button>`}
     </div></div>`;
 }
 
@@ -1226,7 +1231,7 @@ function alertDrawer(a) {
       ${a.kind && html`<dt>Object</dt><dd>${a.kind}${a.name && ' / ' + a.name}</dd>`}
       <dt>First seen</dt><dd>${new Date(a.firstSeen).toLocaleString()} (${ago(a.firstSeen)} ago)</dd>
       <dt>Last seen</dt><dd>${ago(a.lastSeen)} ago${a.count > 1 && ` · ×${a.count}`}</dd>
-      <dt>State</dt><dd>${a.resolved ? 'resolved ' + ago(a.resolvedAt) + ' ago' : a.snoozed ? 'snoozed' : 'open'}</dd>
+      <dt>State</dt><dd>${a.resolved ? 'resolved ' + ago(a.resolvedAt) + ' ago' : a.muted ? 'muted' : a.snoozed ? 'snoozed' : 'open'}</dd>
     </dl>
     ${a.detail && html`<pre class="code">${a.detail}</pre>`}
     ${a.source === 'azure' && !a.resolved && html`<p><button class="btn primary" data-azure-login>Sign in to Azure</button></p>`}
@@ -1252,9 +1257,9 @@ const SEVERITIES = [['', 'All'], ['notice', 'Notice+'], ['warning', 'Warning+'],
 
 async function alertsView(scope) {
   const p = route().params;
-  const f = { sev: p.get('sev') || '', q: p.get('q') || '', snoozed: p.get('snoozed') || '' };
+  const f = { sev: p.get('sev') || '', q: p.get('q') || '', snoozed: p.get('snoozed') || '', muted: p.get('muted') || '' };
   const ov = clustersCache || await loadClusters();
-  const all = await api('/api/alerts?' + new URLSearchParams({ scope, limit: '3000', cluster: scopeParam('clusters') }));
+  const all = await api('/api/alerts?' + new URLSearchParams({ scope, muted: scope === 'all' ? '' : '1', limit: '3000', cluster: scopeParam('clusters') }));
   const name = scope === 'all' ? 'history' : 'alerts';
   if (current !== name) return;
   mountScreen(view, html`<${AlertsScreen} key=${name} name=${name} all=${all} f=${f} ov=${ov} />`);
@@ -1266,12 +1271,13 @@ function AlertsScreen({ name, all, f, ov }) {
   const namespaces = [...new Set(all.map((a) => a.namespace).filter(Boolean))].sort();
   const matching = all.filter((a) => inScope('namespaces', a.namespace) && (!f.sev || RANK[a.severity] >= RANK[f.sev]) &&
     (!needle || [a.cluster, a.namespace, a.title, a.detail, a.category].join(' ').toLowerCase().includes(needle)));
-  // Snoozed alerts stay off the Alerts page until asked for; History always lists them.
+  // Snoozed and muted alerts stay off the Alerts page until asked for. History lists the snoozed ones.
   const snoozed = history ? 0 : matching.filter((a) => a.snoozed).length;
-  const items = history || f.snoozed ? matching : matching.filter((a) => !a.snoozed);
+  const muted = matching.filter((a) => a.muted).length;
+  const items = history ? matching : matching.filter((a) => (f.snoozed || !a.snoozed) && (f.muted || !a.muted));
   const upd = (patch) => go(name, { ...f, ...patch });
-  // Show snoozed adds alerts instead of leaving any out, so it isn't one of the filters to clear: the
-  // Clear filters button showing up would push the checkbox away from the mouse.
+  // These two add alerts instead of leaving any out, so they aren't filters to clear: the
+  // Clear filters button showing up would push the checkboxes away from the mouse.
   const search = useMemo(() => debounce((q) => go(name, { ...Object.fromEntries(route().params), q }), 300), [name]);
   const ackAll = async () => { await post('/api/alerts/ack-all?' + new URLSearchParams({ cluster: scopeParam('clusters') })); toast('Snoozed'); render(); };
   return html`
@@ -1280,10 +1286,11 @@ function AlertsScreen({ name, all, f, ov }) {
     <//>
     <div class="toolbar">
       <${Pickers} clusters=${ov.clusters.filter((c) => c.status !== 'excluded').map((c) => c.name)} namespaces=${namespaces}
-        filtered=${!!f.sev || !!f.q} onClear=${() => { search.cancel(); window.history.replaceState(null, '', '#' + name + (f.snoozed ? '?snoozed=1' : '')); }} />
+        filtered=${!!f.sev || !!f.q} onClear=${() => { search.cancel(); window.history.replaceState(null, '', '#' + name + '?' + ['snoozed', 'muted'].filter((k) => f[k]).map((k) => k + '=1').join('&')); }} />
       <div class="seg" id="aSev">${SEVERITIES.map(([v, l]) => html`<button data-v=${v} class=${f.sev === v ? 'on' : ''} onClick=${() => upd({ sev: v })}>${l}</button>`)}</div>
       <${SearchInput} class="input search" id="aQ" placeholder="Search alerts…" value=${f.q} onInput=${search} />
-      ${!history && html`<label class="toggle"><input type="checkbox" id="aSnoozed" checked=${!!f.snoozed} onChange=${(e) => upd({ snoozed: e.target.checked ? '1' : '' })} /> Show snoozed${snoozed > 0 && ` (${snoozed})`}</label>`}
+      ${!history && html`<label class="toggle"><input type="checkbox" id="aSnoozed" checked=${!!f.snoozed} onChange=${(e) => upd({ snoozed: e.target.checked ? '1' : '' })} /> Show snoozed${snoozed > 0 && ` (${snoozed})`}</label>
+        <label class="toggle" title="Muted problems that are still going on"><input type="checkbox" id="aMuted" checked=${!!f.muted} onChange=${(e) => upd({ muted: e.target.checked ? '1' : '' })} /> Show muted${muted > 0 && ` (${muted})`}</label>`}
       <span class="spacer" style="flex:1"></span><span class="muted" style="min-width:80px;text-align:right">${plural(items.length, 'alert')}${pairing.request ? ' · 1 pairing request' : ''}</span>
     </div>
     <div class="card alerts">${pairing.request && html`<${PairAlertRow} key=${'pair-' + pairing.request.id} kr=${pairing.request} />`}${items.length ? items.map((a) => html`<${AlertRow} key=${a.id} a=${a} />`)
